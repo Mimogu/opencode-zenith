@@ -706,6 +706,28 @@ if content:
     with open(config_env, 'w', encoding='utf-8') as f:
         f.write(content)
 
+# If NVIDIA_API_KEY was skipped and opencode.json still defaults to nvidia/*,
+# switch default model to a working free model so the first turn doesn't 401.
+try:
+    has_nv = bool(os.environ.get('NVIDIA_API_KEY', '') or get_key('NVIDIA_API_KEY'))
+    has_or = bool(os.environ.get('OPENROUTER_API_KEY', '') or get_key('OPENROUTER_API_KEY'))
+    oc_cfg_path = os.path.join(config_dir, 'opencode.json')
+    if not has_nv and os.path.isfile(oc_cfg_path):
+        with open(oc_cfg_path, 'r', encoding='utf-8') as f:
+            oc_cfg = json.load(f)
+        fallback_model = 'openrouter/nvidia/nemotron-3.5-super-vl:free' if has_or else 'opencode/deepseek-v4.1-flash-free'
+        changed = False
+        for field in ('model', 'small_model'):
+            if isinstance(oc_cfg.get(field), str) and oc_cfg[field].startswith('nvidia/'):
+                oc_cfg[field] = fallback_model
+                changed = True
+        if changed:
+            with open(oc_cfg_path, 'w', encoding='utf-8') as f:
+                json.dump(oc_cfg, f, indent=2)
+            print(f'  [✓] NVIDIA skipped; default model set to {fallback_model}.')
+except Exception:
+    pass
+
 # --- 3. OmniRoute Combos ---
 if has_omniroute:
     combos_file = ''
@@ -744,7 +766,42 @@ if has_omniroute:
 echo ""
 echo "To view or update your free model keys anytime: ${CONFIG_ENV}"
 
-# Restart OpenCode background services so new MCP servers and config take effect
+# Persist free-models.env loading into user shell configs (bash, zsh, profile, fish)
+# and load it now so restarted background services immediately inherit the keys.
+if [ -r "$CONFIG_ENV" ]; then
+  set -a; . "$CONFIG_ENV" 2>/dev/null || true; set +a
+  for profile in "${HOME}/.bashrc" "${HOME}/.profile" "${HOME}/.zshrc"; do
+    if [ -f "$profile" ] && ! grep -q "free-models\.env" "$profile" 2>/dev/null; then
+      cat >> "$profile" <<'ENVEOF'
+
+# OpenCode Zenith: load provider API keys
+if [ -r "$HOME/.config/opencode/free-models.env" ]; then
+  set -a; . "$HOME/.config/opencode/free-models.env"; set +a
+fi
+ENVEOF
+    fi
+  done
+  if has_cmd fish || [ -d "${HOME}/.config/fish" ] || [[ "${SHELL:-}" == *fish* ]]; then
+    mkdir -p "${HOME}/.config/fish/conf.d"
+    cat > "${HOME}/.config/fish/conf.d/opencode-zenith-env.fish" <<'FISHEOF'
+# OpenCode Zenith: ensure local bin paths and provider API keys are loaded
+for dir in "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME/.bun/bin" "$HOME/.opencode/bin"
+  if test -d "$dir"
+    fish_add_path -g "$dir"
+  end
+end
+if test -r "$HOME/.config/opencode/free-models.env"
+  for line in (string match -r '^[A-Za-z_][A-Za-z0-9_]*=.+' < "$HOME/.config/opencode/free-models.env")
+    set -l kv (string split -m1 '=' -- $line)
+    set -gx $kv[1] $kv[2]
+  end
+end
+FISHEOF
+  fi
+  echo "  [✓] Shell environment configured to load free-models.env automatically."
+fi
+
+# Restart OpenCode background services so new MCP servers, config, and env keys take effect
 if has_cmd opencode; then
   SERVICE_STATUS="$(timeout 2 opencode service status 2>/dev/null || echo 'stopped')"
   if [[ "$SERVICE_STATUS" == http* ]]; then
@@ -807,4 +864,4 @@ echo ""
 echo "=================================================="
 echo "          Opencode Zenith Ready to Use!           "
 echo "=================================================="
-echo "Run 'opencode' in your terminal to start."
+echo "Run 'opencode' in a new terminal to start (or reload your shell first if you just added API keys)."

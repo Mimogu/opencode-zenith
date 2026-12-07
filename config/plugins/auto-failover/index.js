@@ -178,7 +178,8 @@ export function classify(status, errType, errMsg) {
   return { media, overflow };
 }
 
-export const MISSING_KEY = /authorization.{0,20}(missing|required)|no api key|api key.{0,20}(missing|not (set|provided|found))/i;
+export const MISSING_KEY = /authorization.{0,20}(missing|required)|no api key|api key.{0,20}(missing|not (set|provided|found))|no cookie auth credentials|no active credentials/i;
+export const MODEL_UNAVAILABLE = /model unavailable|no endpoints found|not available in the active live catalog|model.{0,30}(not found|does not exist)/i;
 const missingKeyTold = new Set();
 function missingKeyNotice(provider, errMsg) {
   if (missingKeyTold.has(provider)) return;
@@ -410,6 +411,7 @@ export default {
         // not put in cooldown; the user is told once per provider, and this session moves on.
         const isMissingKey = status === 401 && MISSING_KEY.test(errMsg);
         if (isMissingKey) missingKeyNotice(String(event.model?.providerID || event.providerID || "provider"), errMsg);
+        const isModelUnavailable = status === 404 || MODEL_UNAVAILABLE.test(errMsg);
         const isQuota = status === 429 || /rate limit|quota|too many/i.test(errMsg);
         const isBlocked = status === 403 || /abusive traffic|not available.*network|forbidden/i.test(errMsg);
         const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness/i.test(errMsg);
@@ -461,14 +463,17 @@ export default {
         // A 4xx that is not about quota, auth-blocking or context is a bad
         // request: another model will reject it too, so let the CLI surface it.
         const isClientError = status >= 400 && status < 500 &&
-          !isQuota && !isBlocked && !isContextOverflow && !isTooLargeForModel && !isMissingKey && status !== 408;
+          !isQuota && !isBlocked && !isContextOverflow && !isTooLargeForModel && !isMissingKey && !isModelUnavailable && status !== 408;
         // a missing key fails every model of that provider in this process: rest them all for 10 min so the
         // next pick is another provider (2026-11-18 review: the 401 matched no trigger, so nothing moved on)
         if (isMissingKey && attempt >= 1) {
           const prov = String(event.model?.providerID || currentModel.split("/")[0] || "");
           if (prov) coolAll(allKnownModels().filter((m) => m.startsWith(`${prov}/`)), errMsg, 600);
         }
-        const shouldFailover = isFreeCap || (isMissingKey && attempt >= 1) || (attempt >= 2 && !isClientError) ||
+        if (isModelUnavailable && attempt >= 1) {
+          coolAll([currentModel], errMsg, 21600);
+        }
+        const shouldFailover = isFreeCap || (isMissingKey && attempt >= 1) || (isModelUnavailable && attempt >= 1) || (attempt >= 2 && !isClientError) ||
           (attempt >= 1 && (isQuota || isBlocked || isInternal || isStall || isContextOverflow || isTooLargeForModel ||
                             isConnRefused || isThoughtSignature));
         if (!shouldFailover) return;

@@ -75,3 +75,13 @@ test("stall guard: empty-delta streams are ended, real output passes through unt
   const out = await new Response(watchStream(fin, { stallMs: 100, tickMs: 20 })).text();
   expect(out).toBe(real + real + "data: [DONE]\n\n");
 });
+
+test("missing key and retired/unavailable model patterns trigger failover", async () => {
+  const { MISSING_KEY, MODEL_UNAVAILABLE } = await import("../plugins/auto-failover/index.js");
+  expect(MISSING_KEY.test("No cookie auth credentials found")).toBe(true);
+  expect(MISSING_KEY.test("No active credentials for provider: sambanova.")).toBe(true);
+  expect(MISSING_KEY.test("Header of type `authorization` was missing")).toBe(true);
+  expect(MODEL_UNAVAILABLE.test("Error: Model unavailable: openrouter/baidu/ernie-5.5-flash-preview:free")).toBe(true);
+  expect(MODEL_UNAVAILABLE.test("No endpoints found matching your data policy")).toBe(true);
+  expect(MODEL_UNAVAILABLE.test("Model 'claude-opus-4-6-thinking' is not available in the active live catalog")).toBe(true);
+});
