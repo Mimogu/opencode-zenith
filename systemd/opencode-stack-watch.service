@@ -1,0 +1,12 @@
+[Unit]
+Description=Stop the OpenCode stack (omniroute, sentinel, camofox, opencode service) when no OpenCode is open
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/opencode-stack watch
+Restart=always
+RestartSec=5
+Environment="PATH=%h/.local/bin:%h/.npm-global/bin:%h/.bun/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
+
+[Install]
+WantedBy=default.target

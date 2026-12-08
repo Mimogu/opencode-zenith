@@ -26,7 +26,7 @@ ask_yes_no() {
 # 1. Stop and disable systemd user services
 echo "[1/5] Stopping background services..."
 if command -v systemctl >/dev/null 2>&1; then
-  for unit in opencode-benchmark.timer opencode-benchmark.service opencode-sentinel.service omniroute.service; do
+  for unit in opencode-stack-watch.service opencode-benchmark.timer opencode-benchmark.service opencode-sentinel.service omniroute.service; do
     if systemctl --user is-active --quiet "$unit" 2>/dev/null || systemctl --user is-enabled --quiet "$unit" 2>/dev/null; then
       echo "  [-] Stopping and disabling $unit..."
       systemctl --user stop "$unit" 2>/dev/null || true
@@ -35,7 +35,7 @@ if command -v systemctl >/dev/null 2>&1; then
   done
 
   SYSTEMD_USER="${HOME}/.config/systemd/user"
-  for unit in opencode-benchmark.timer opencode-benchmark.service opencode-sentinel.service omniroute.service; do
+  for unit in opencode-stack-watch.service opencode-benchmark.timer opencode-benchmark.service opencode-sentinel.service omniroute.service; do
     if [ -f "${SYSTEMD_USER}/${unit}" ]; then
       rm -f "${SYSTEMD_USER}/${unit}"
       echo "  [-] Removed ${SYSTEMD_USER}/${unit}"
@@ -54,6 +54,10 @@ echo "[2/5] Removing Zenith binaries..."
 if [ -f "${HOME}/.local/bin/browser-ctl" ]; then
   rm -f "${HOME}/.local/bin/browser-ctl"
   echo "  [-] Removed ${HOME}/.local/bin/browser-ctl"
+fi
+if [ -f "${HOME}/.local/bin/opencode-stack" ]; then
+  rm -f "${HOME}/.local/bin/opencode-stack"
+  echo "  [-] Removed ${HOME}/.local/bin/opencode-stack"
 fi
 
 # 3. Clean configuration folder

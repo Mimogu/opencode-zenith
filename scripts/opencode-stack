@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# opencode-stack — run the OpenCode background stack only while OpenCode is open.
+#
+#   opencode-stack up       start omniroute, sentinel (and camofox if installed)
+#   opencode-stack down     stop them, the OpenCode background server, and unload Ollama embed model
+#   opencode-stack watch    loop (opencode-stack-watch.service): stop the stack
+#                           GRACE seconds after the last OpenCode client closes,
+#                           start it automatically when a client appears
+#   opencode-stack status
+set -uo pipefail
+
+export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${HOME}/.bun/bin:${HOME}/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
+
+CANDIDATE_UNITS=(omniroute.service opencode-sentinel.service camofox-browser.service)
+UNITS=()
+USER_UNIT_DIR="${HOME}/.config/systemd/user"
+for u in "${CANDIDATE_UNITS[@]}"; do
+    if [ -f "${USER_UNIT_DIR}/${u}" ] || systemctl --user list-unit-files "$u" 2>/dev/null | grep -q "^${u}"; then
+        UNITS+=("$u")
+    fi
+done
+
+resolve_cli() {
+    if [ -x /usr/lib/opencode-desktop/opencode-cli ]; then
+        printf '%s\n' /usr/lib/opencode-desktop/opencode-cli
+        return
+    fi
+    local cand
+    for cand in "${HOME}/.npm-global/bin/opencode" "${HOME}/.bun/bin/opencode" "${HOME}/.opencode/bin/opencode" "$(command -v opencode 2>/dev/null || true)"; do
+        if [ -n "$cand" ] && [ -x "$cand" ] && [ "$cand" != "${HOME}/.local/bin/opencode" ]; then
+            printf '%s\n' "$cand"
+            return
+        fi
+    done
+    command -v opencode 2>/dev/null || true
+}
+
+CLI="$(resolve_cli)"
+GRACE=${OPENCODE_STACK_GRACE:-45}
+INTERVAL=5
+OWN_CGROUPS='/(omniroute|opencode-sentinel|camofox-browser|opencode-benchmark|opencode-stack-watch)\.service$'
+SIDEBAR_LEASE_FILE="/run/user/$(id -u)/omniroute-sidebar.lease"
+SIDEBAR_LEASE=${OPENCODE_STACK_SIDEBAR_LEASE:-600}
+
+log() { printf '%s\n' "$*"; }
+
+clients() { # prints pids of active OpenCode clients (CLI or desktop app)
+    local d pid exe args cg self_pid=$$
+    for pid in $(pgrep -u "$(id -u)" -f "opencode" 2>/dev/null || true); do
+        [ "$pid" = "$self_pid" ] && continue
+        d="/proc/$pid"
+        [ -r "$d/cmdline" ] || continue
+        args=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null)
+        # Skip our own scripts, service daemons, sentinel, and grep/watch wrappers
+        case "$args" in
+            *opencode-stack*|*sentinel.py*|*" serve "*|*"--service"*|*"service status"*|*"service stop"*|*"service start"*)
+                continue ;;
+        esac
+        exe=$(readlink "$d/exe" 2>/dev/null) || continue
+        case "$exe" in
+            */opencode-cli|*/opencode)
+                ;;
+            */electron*)
+                [[ "$args" == *"opencode-desktop"* ]] || continue
+                [[ "$args" == *"--type="* ]] && continue ;;
+            */node|*/bun)
+                [[ "$args" == *"@opencode/cli"* || "$args" == *"/opencode"* ]] || continue ;;
+            *)
+                continue ;;
+        esac
+        cg=$(sed -n 's/^0:://p' "$d/cgroup" 2>/dev/null)
+        [[ "$cg" =~ $OWN_CGROUPS ]] && continue
+        printf '%s\n' "$pid"
+    done
+}
+
+service_running() {
+    pgrep -u "$(id -u)" -f "opencode(-cli)? serve --service" >/dev/null 2>&1
+}
+
+any_up() {
+    local u
+    for u in "${UNITS[@]}"; do
+        systemctl --user is-active --quiet "$u" 2>/dev/null && return 0
+    done
+    service_running && return 0
+    return 1
+}
+
+all_up() {
+    [ "${#UNITS[@]}" -eq 0 ] && return 0
+    local u
+    for u in "${UNITS[@]}"; do
+        systemctl --user is-active --quiet "$u" 2>/dev/null || return 1
+    done
+    return 0
+}
+
+unload_ollama_embed() {
+    # Immediately free Ollama's loaded embedding model from RAM/VRAM without needing sudo.
+    if command -v curl >/dev/null 2>&1 && curl -s -m 1 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+        curl -s -m 2 http://127.0.0.1:11434/api/embed \
+            -H 'Content-Type: application/json' \
+            -d '{"model":"embeddinggemma","keep_alive":0}' >/dev/null 2>&1 || true
+    fi
+    if systemctl --user is-active --quiet ollama.service 2>/dev/null; then
+        systemctl --user stop ollama.service 2>/dev/null || true
+    fi
+}
+
+cmd_up() {
+    [ "${#UNITS[@]}" -eq 0 ] && return 0
+    all_up && return 0
+    systemctl --user start "${UNITS[@]}" 2>/dev/null || true
+}
+
+cmd_down() {
+    command -v browser-ctl >/dev/null 2>&1 && browser-ctl release >/dev/null 2>&1 || true
+    [ -n "$CLI" ] && "$CLI" service stop >/dev/null 2>&1 || true
+    [ "${#UNITS[@]}" -gt 0 ] && systemctl --user stop "${UNITS[@]}" 2>/dev/null || true
+    pkill -u "$(id -u)" -f "opencode(-cli)? serve --service" 2>/dev/null || true
+    unload_ollama_embed
+    return 0
+}
+
+sidebar_lease_fresh() {
+    [ -f "$SIDEBAR_LEASE_FILE" ] && (( $(date +%s) - $(stat -c %Y "$SIDEBAR_LEASE_FILE") < SIDEBAR_LEASE ))
+}
+
+others_up() {
+    local u
+    for u in "${UNITS[@]}"; do
+        [ "$u" = "omniroute.service" ] && continue
+        systemctl --user is-active --quiet "$u" 2>/dev/null && return 0
+    done
+    service_running && return 0
+    return 1
+}
+
+cmd_down_keep_omniroute() {
+    others_up || return 0
+    command -v browser-ctl >/dev/null 2>&1 && browser-ctl release >/dev/null 2>&1 || true
+    [ -n "$CLI" ] && "$CLI" service stop >/dev/null 2>&1 || true
+    local u
+    for u in "${UNITS[@]}"; do
+        [ "$u" = "omniroute.service" ] && continue
+        systemctl --user stop "$u" 2>/dev/null || true
+    done
+    pkill -u "$(id -u)" -f "opencode(-cli)? serve --service" 2>/dev/null || true
+    unload_ollama_embed
+    return 0
+}
+
+cmd_watch() {
+    local idle_since=0 now
+    while :; do
+        now=$(date +%s)
+        if [ -n "$(clients)" ] || systemctl --user is-active --quiet opencode-benchmark.service 2>/dev/null; then
+            idle_since=0
+            all_up || { log "client open, starting stack"; cmd_up; }
+        elif any_up; then
+            (( idle_since == 0 )) && idle_since=$now
+            if (( now - idle_since >= GRACE )); then
+                if sidebar_lease_fresh; then
+                    others_up && log "no OpenCode client for ${GRACE}s, sidebar still using omniroute: stopping the rest"
+                    cmd_down_keep_omniroute
+                else
+                    log "no OpenCode client for ${GRACE}s, stopping stack"
+                    cmd_down
+                fi
+                idle_since=0
+            fi
+        else
+            idle_since=0
+        fi
+        sleep "$INTERVAL"
+    done
+}
+
+cmd_status() {
+    local u st
+    for u in "${UNITS[@]}"; do
+        st=$(systemctl --user is-active "$u" 2>/dev/null || true)
+        printf '%-28s %s\n' "$u" "${st:-inactive}"
+    done
+    printf '%-28s %s\n' "opencode-service" "$(service_running && echo active || echo inactive)"
+    printf '%-28s %s\n' "clients" "$(clients | tr '\n' ' ' | sed 's/ $//')"
+}
+
+case "${1:-status}" in
+    up)     cmd_up ;;
+    down)   cmd_down ;;
+    watch)  cmd_watch ;;
+    status) cmd_status ;;
+    *)      echo "Usage: $0 {up|down|watch|status}" >&2; exit 2 ;;
+esac

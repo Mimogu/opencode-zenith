@@ -301,6 +301,103 @@ if [ -f "${CONFIG_DIR}/retired-skills.txt" ]; then
   done
 fi
 
+# Progressive-disclosure skill vault (~/.agent-vault/):
+# Keep only the 8 universal core skills auto-loaded in ~/.config/opencode/skills/
+# and store all domain skills in ~/.agent-vault/skills/<domain>/ indexed by INDEX.md.
+python3 - "$CONFIG_DIR" "${SCRIPT_DIR}/config/skills" "${HOME}/.agent-vault" <<'VAULT_SYNC'
+import os, shutil, sys
+
+config_dir, bundled_dir, vault_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+if not os.path.isdir(bundled_dir):
+    sys.exit(0)
+
+CORE = {
+    "brainstorming", "code-review", "find-skills", "git-workflow",
+    "plans", "skill-creator", "systematic-debugging", "verification-before-completion",
+}
+DOMAINS = {
+    "academic": {"academic-paper", "academic-paper-reviewer", "academic-pipeline", "deep-research", "sr-screener", "web-research"},
+    "blender-3d": {"blender-animation", "blender-modeling", "design-game-encounters", "story-sense"},
+    "data-science": {
+        "data-analyze", "data-build-dashboard", "data-context-extractor", "data-create-viz",
+        "data-explore-data", "data-science-tutor", "data-sql-queries", "data-statistical-analysis",
+        "data-validate-data", "data-visualization", "data-write-query", "docx",
+        "experiment-and-inference", "markitdown", "ml-workflow", "pdf",
+        "portfolio-project-builder", "pptx", "xlsx",
+    },
+    "godot": {"godot-effekseer", "godot-jolt-physics", "godot-navigation-recast", "godot-terrain3d", "godot-voxel-tools", "godot4-dev"},
+    "media-audio": {"algorithmic-art", "canvas-design", "edge-tts", "ffmpeg", "image-gen", "line-art-animation", "video-gen"},
+    "minecraft": {"dual-viewport-ui", "mcfunction-builder", "minecraft-datapack", "minecraft-modding", "minecraft-resource-pack", "voxel-craft-cad"},
+    "web-dev": {
+        "browser-automation", "create-design-md", "design-quality", "frontend-design",
+        "modern-web-guidance", "schema-to-type", "supabase", "typescript-best-practices",
+        "web-artifacts-builder", "web-design-guidelines",
+    },
+}
+
+def domain_for(name):
+    if name in CORE:
+        return "core"
+    if name.startswith(("omni-", "cli-")) or name == "config-codex-cli":
+        return "omniroute"
+    for dom, names in DOMAINS.items():
+        if name in names:
+            return dom
+    return "engineering"
+
+vault_skills = os.path.join(vault_dir, "skills")
+oc_skills = os.path.join(config_dir, "skills")
+os.makedirs(vault_skills, exist_ok=True)
+os.makedirs(oc_skills, exist_ok=True)
+
+bundled_names = sorted(
+    n for n in os.listdir(bundled_dir)
+    if os.path.isdir(os.path.join(bundled_dir, n))
+)
+
+for name in bundled_names:
+    dom = domain_for(name)
+    src = os.path.join(bundled_dir, name)
+    dst = os.path.join(vault_skills, dom, name)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.islink(dst) or os.path.isfile(dst):
+        os.unlink(dst)
+    elif os.path.isdir(dst):
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+
+    live = os.path.join(oc_skills, name)
+    if os.path.islink(live) or os.path.isfile(live):
+        os.unlink(live)
+    elif os.path.isdir(live):
+        shutil.rmtree(live)
+
+    if name in CORE:
+        os.symlink(dst, live)
+
+# Generate ~/.agent-vault/INDEX.md from everything currently in the vault
+lines = [
+    "# Agent Skill Vault Index (~/.agent-vault/)",
+    "",
+    "Global auto-loaded skills are kept lean (`core/` only). Read any domain skill on-demand at:",
+    "`~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md`",
+    "",
+    "## Domains",
+]
+for dom in sorted(os.listdir(vault_skills)):
+    dom_dir = os.path.join(vault_skills, dom)
+    if not os.path.isdir(dom_dir):
+        continue
+    items = sorted(n for n in os.listdir(dom_dir) if os.path.isdir(os.path.join(dom_dir, n)))
+    if items:
+        lines.append(f"- **`{dom}/`** ({len(items)}): " + ", ".join(items))
+
+with open(os.path.join(vault_dir, "INDEX.md"), "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+
+print(f"  [✓] Skill vault ready at {vault_dir} ({len(bundled_names)} skills indexed; {len(CORE)} core skills auto-loaded).")
+VAULT_SYNC
+
 # Setup OpenCode Browse CLI & MCP (drives real desktop browsers via browser extension)
 echo "  [+] Setting up OpenCode Browse (real browser automation)..."
 if ! has_cmd browse; then
@@ -408,6 +505,10 @@ if [ -f "${SCRIPT_DIR}/scripts/browser-ctl" ]; then
   cp "${SCRIPT_DIR}/scripts/browser-ctl" "${HOME}/.local/bin/"
   chmod +x "${HOME}/.local/bin/browser-ctl"
 fi
+if [ -f "${SCRIPT_DIR}/scripts/opencode-stack" ]; then
+  cp "${SCRIPT_DIR}/scripts/opencode-stack" "${HOME}/.local/bin/"
+  chmod +x "${HOME}/.local/bin/opencode-stack"
+fi
 
 for f in "${CONFIG_DIR}/lib/"agy_*.py; do
   [ -f "$f" ] && cp "$f" "${HOME}/.local/lib/" 2>/dev/null || true
@@ -473,13 +574,18 @@ if [ -d "${SCRIPT_DIR}/systemd" ] && has_cmd systemctl; then
   [ -f "${SCRIPT_DIR}/systemd/opencode-sentinel.service" ] && cp "${SCRIPT_DIR}/systemd/opencode-sentinel.service" "$SYSTEMD_USER/"
   [ -f "${SCRIPT_DIR}/systemd/opencode-benchmark.service" ] && cp "${SCRIPT_DIR}/systemd/opencode-benchmark.service" "$SYSTEMD_USER/"
   [ -f "${SCRIPT_DIR}/systemd/opencode-benchmark.timer" ] && cp "${SCRIPT_DIR}/systemd/opencode-benchmark.timer" "$SYSTEMD_USER/"
+  [ -f "${SCRIPT_DIR}/systemd/opencode-stack-watch.service" ] && cp "${SCRIPT_DIR}/systemd/opencode-stack-watch.service" "$SYSTEMD_USER/"
   systemctl --user daemon-reload 2>/dev/null || true
   systemd_ok=0
-  if systemctl --user enable --now omniroute.service opencode-sentinel.service opencode-benchmark.timer 2>/dev/null; then
+  # Keep omniroute and sentinel on-demand via opencode-stack-watch (auto-stops 45s after last OpenCode closes)
+  systemctl --user disable omniroute.service opencode-sentinel.service 2>/dev/null || true
+  if systemctl --user enable --now opencode-stack-watch.service opencode-benchmark.timer 2>/dev/null; then
     systemd_ok=1
+    # Start omniroute temporarily so step 5 can configure keys and combos; watcher stops it when idle
+    systemctl --user start omniroute.service 2>/dev/null || true
   fi
   if [ "$systemd_ok" -eq 1 ]; then
-    echo "  [✓] Systemd user services (omniroute, sentinel, benchmark timer) enabled."
+    echo "  [✓] Systemd user services enabled (on-demand stack watcher + benchmark timer; auto-stops 45s after OpenCode closes)."
   else
     echo "  [i] Systemd user services not active (skipped; start services manually or via login script)."
   fi
