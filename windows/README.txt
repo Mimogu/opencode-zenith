@@ -6,10 +6,11 @@ What this installs
 - OpenCode (the AI coding assistant for the terminal), plus Git, Node.js,
   Python, ripgrep and fd if they are missing (via winget, Windows may ask
   for permission).
-- A ready-made OpenCode configuration: rules, specialised agents, slash
-  commands, a large skill library, a skill router (picks the right skill for
-  each prompt automatically) and an auto-failover plugin (switches to the
-  next model when one fails or hits its limit).
+- A ready-made OpenCode configuration: lean Tier-1 AGENTS.md (full directive in
+  docs/FULL_DIRECTIVE.md), specialised agents, 27 slash commands, 140 curated
+  skills in on-demand manual mode (0 upfront token overhead), and an
+  auto-failover plugin (switches to the next model on rate limits, missing keys,
+  or retired models).
 - Automatic model ranking: every day at 04:00 (or as soon as the PC is on
   after that) a short benchmark tests the free models and ranks them for
   each kind of task. A small background helper moves back to the better

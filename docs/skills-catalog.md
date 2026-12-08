@@ -89,15 +89,15 @@ When you want OpenCode to quietly browse documentation, search for bug fixes, or
 
 ---
 
-### 4. How to Invoke Any Skill in OpenCode
+### 4. How to Invoke Any Skill in OpenCode (Progressive-Disclosure Vault)
 
-OpenCode runs in **Manual On-Demand Invocation Mode**. This ensures that skill prompts do not consume valuable token budget until you explicitly ask for them.
+OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosure vault** at `~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md`, indexed by `~/.agent-vault/INDEX.md`. Only **8 universal `core/` skills** are auto-loaded in `~/.config/opencode/skills/` — the other 132 domain skills consume **zero upfront token budget** until you invoke them.
 
-1. **Direct Invocation:** Simply mention the skill using `@<skill-name>`:
+1. **Direct Invocation:** Mention any skill with `@<skill-name>`:
    ```text
    @docx create a summary report from notes.txt
-   @code-review review my branch diff
-   @systematic-debugging find why the login fails
+   @test-driven-development build a sliding-window rate limiter
+   @godot-shaders write a stylized water shader for Godot 4
    @web-research search for the latest release notes of Astro 5.0
    ```
 2. **Combining Slash Commands & Skills:**
@@ -105,6 +105,7 @@ OpenCode runs in **Manual On-Demand Invocation Mode**. This ensures that skill p
    /plan @docx create an executive financial report
    /goal @ponytail simplify and refactor our auth middleware
    ```
+3. **Browsing the Vault:** Open `~/.agent-vault/INDEX.md` (or ask the agent to check it) to discover domain skills across `verification-debugging/`, `gamedev-core/`, `godot/`, `unity/`, `unreal/`, `threejs/`, `minecraft/`, `data-science/`, `web-dev/`, `academic/`, `media-audio/`, and `engineering/`.
 
 ---
 
@@ -113,14 +114,14 @@ OpenCode runs in **Manual On-Demand Invocation Mode**. This ensures that skill p
 1. [Document, Office & Content Creation](#document-office-content-creation) *(6 skills)* — Tools for generating, editing, and converting Word, PowerPoint, Excel, PDF, and Markdown files.
 2. [Web, Frontend & UI/UX Design](#web-frontend-ui-ux-design) *(7 skills)* — Tools and design standards for modern HTML/CSS, UI polish, design systems, and web widgets.
 3. [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) *(10 skills)* — Engineering principles, minimalist architectures, TypeScript practices, and code cleaners.
-4. [Testing, Verification & Debugging](#testing-verification-debugging) *(6 skills)* — Root-cause debugging, test suites, benchmarks, and pre-completion proof enforcers.
+4. [Testing, Verification & Debugging](#testing-verification-debugging) *(13 skills)* — Root-cause debugging, TDD, Playwright E2E, verification loops, benchmarks, and profiling.
 5. [Code Review, Auditing & Security](#code-review-auditing-security) *(7 skills)* — Deep branch audits, OWASP security checks, impact analysis, and critical objective reviews.
 6. [Git, DevOps, Containers & Deployment](#git-devops-containers-deployment) *(7 skills)* — Git workflows, merge conflict resolutions, Docker optimization, and CI/CD pipelines.
 7. [Database, Backend & Cloud](#database-backend-cloud) *(4 skills)* — Safe migrations, high-performance SQL, query tuning, and Supabase integrations.
 8. [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) *(12 skills)* — Exploratory data analysis, statistics, A/B testing, dashboards, machine learning, and plotting.
 9. [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) *(8 skills)* — Web queries, deep research dossiers, academic paper pipelines, and photo geolocation.
 10. [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) *(7 skills)* — Lifecycle planning, subagent task execution, prompt sharpening, and structured ideation.
-11. [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) *(13 skills)* — AI image/video generation, video editing with FFmpeg, line-art animation, generative art, posters, Godot 4 game development (Jolt physics, navigation, Terrain3D, Voxel Tools, Effekseer VFX) and 3D voxel modelling.
+11. [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) *(50 skills)* — Game design & core systems, Godot 4 + add-ons, Unity, Unreal Engine, Three.js/WebGL, voxel/Minecraft tooling, AI image/video generation, FFmpeg, line-art animation, and generative art.
 12. [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) *(9 skills)* — Linux desktop control, browser automation, knowledge graphs, MCP builders, and memory tools.
 
 ---
@@ -526,13 +527,25 @@ OpenCode runs in **Manual On-Demand Invocation Mode**. This ensures that skill p
 <a id="skill-verification-before-completion"></a>
 #### `verification-before-completion` — Strict Pre-Completion Proof Enforcer
 - **Source Folder:** [verification-before-completion](../config/skills/verification-before-completion)
-- **Upstream Repository:** [anthropics/skills](https://github.com/anthropics/skills)
+- **Upstream Repository:** [obra/superpowers](https://github.com/obra/superpowers)
 - **What It Does:** Requires running tests, linters, or build commands and verifying positive output before asserting that a task is finished or working.
 - **When to Use:** When you want absolute proof that everything compiles and passes tests before finishing a turn.
 - **Example Prompt:**
   ```text
   @verification-before-completion run test suites and verify all checks pass
   ```
+
+### Additional Verification & Debugging Skills (Vault: `verification-debugging/`)
+
+| Skill | Source Folder | Upstream Repository | What It Does |
+| :--- | :--- | :--- | :--- |
+| <a id="skill-test-driven-development"></a>**`test-driven-development`** | [test-driven-development](../config/skills/test-driven-development) | [obra/superpowers](https://github.com/obra/superpowers) | Strict Red-Green-Refactor TDD workflow: write failing tests before production code. |
+| <a id="skill-webapp-testing"></a>**`webapp-testing`** | [webapp-testing](../config/skills/webapp-testing) | [anthropics/skills](https://github.com/anthropics/skills) | Automated browser-level verification of local web apps, forms, and flows. |
+| <a id="skill-playwright-best-practices"></a>**`playwright-best-practices`** | [playwright-best-practices](../config/skills/playwright-best-practices) | [currents-dev/playwright-best-practices-skill](https://github.com/currents-dev/playwright-best-practices-skill) | Flake-free Playwright E2E patterns, resilient locators, auth fixtures, and debugging. |
+| <a id="skill-debugging-and-error-recovery"></a>**`debugging-and-error-recovery`** | [debugging-and-error-recovery](../config/skills/debugging-and-error-recovery) | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Structured error triage, minimal reproductions, and safe recovery loops. |
+| <a id="skill-verification-loop"></a>**`verification-loop`** | [verification-loop](../config/skills/verification-loop) | [affaan-m/ecc](https://github.com/affaan-m/ecc) | End-to-end build, type, lint, test, security, and diff verification loop. |
+| <a id="skill-debugging-strategies"></a>**`debugging-strategies`** | [debugging-strategies](../config/skills/debugging-strategies) | [wshobson/agents](https://github.com/wshobson/agents) | Binary search, bisection, log tracing, and multi-layer debugging methodologies. |
+| <a id="skill-parallel-debugging"></a>**`parallel-debugging`** | [parallel-debugging](../config/skills/parallel-debugging) | [wshobson/agents](https://github.com/wshobson/agents) | Parallel hypothesis testing and isolation for complex or intermittent bugs. |
 
 ---
 
@@ -1356,6 +1369,30 @@ OpenCode runs in **Manual On-Demand Invocation Mode**. This ensures that skill p
   @voxel-craft-cad generate a procedural spiral castle tower in voxels
   ```
 
+### Cross-Engine Game Development Suite (Vault: `gamedev-core/`, `godot/`, `unity/`, `unreal/`, `threejs/`)
+
+#### Game Design & Core Systems (`gamedev-core/` — [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills))
+- <a id="skill-game-feel"></a>**[`game-feel`](../config/skills/game-feel)** — Camera shake, hitstop, particles, easing, and responsive tactile juice.
+- <a id="skill-game-ui-ux"></a>**[`game-ui-ux`](../config/skills/game-ui-ux)** — HUDs, menus, focus/gamepad navigation, and responsive UI flow.
+- <a id="skill-level-design"></a>**[`level-design`](../config/skills/level-design)** — Pacing, sightlines, encounter flow, and blockout iteration.
+- <a id="skill-audio-design"></a>**[`audio-design`](../config/skills/audio-design)** — Adaptive music, SFX layering, spatial audio, and bus mixing.
+- <a id="skill-performance-optimization"></a>**[`performance-optimization`](../config/skills/performance-optimization)** — Frame budgets, draw-call reduction, pooling, and profiling.
+- <a id="skill-create-game-assets"></a>**[`create-game-assets`](../config/skills/create-game-assets)** — Art direction briefs, raster/3D pipelines, and asset manifests.
+- <a id="skill-game-ai"></a>**[`game-ai`](../config/skills/game-ai)** — Finite state machines, perception, steering, and pathfinding.
+- <a id="skill-camera-systems"></a>**[`camera-systems`](../config/skills/camera-systems)** — Follow cameras, framing, damping, and collision avoidance.
+
+#### Godot 4 Core (`godot/` — [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills))
+- <a id="skill-godot-gdscript"></a>**[`godot-gdscript`](../config/skills/godot-gdscript)**, <a id="skill-godot-nodes-scenes"></a>**[`godot-nodes-scenes`](../config/skills/godot-nodes-scenes)**, <a id="skill-godot-signals-groups"></a>**[`godot-signals-groups`](../config/skills/godot-signals-groups)**, <a id="skill-godot-resources"></a>**[`godot-resources`](../config/skills/godot-resources)**, <a id="skill-godot-ui-control"></a>**[`godot-ui-control`](../config/skills/godot-ui-control)**, <a id="skill-godot-animation"></a>**[`godot-animation`](../config/skills/godot-animation)**, <a id="skill-godot-physics"></a>**[`godot-physics`](../config/skills/godot-physics)**, <a id="skill-godot-shaders"></a>**[`godot-shaders`](../config/skills/godot-shaders)**, <a id="skill-godot-3d-essentials"></a>**[`godot-3d-essentials`](../config/skills/godot-3d-essentials)**.
+
+#### Unity (`unity/` — [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills))
+- <a id="skill-unity-csharp-scripting"></a>**[`unity-csharp-scripting`](../config/skills/unity-csharp-scripting)**, <a id="skill-unity-scriptableobjects"></a>**[`unity-scriptableobjects`](../config/skills/unity-scriptableobjects)**, <a id="skill-unity-input-system"></a>**[`unity-input-system`](../config/skills/unity-input-system)**, <a id="skill-unity-animation"></a>**[`unity-animation`](../config/skills/unity-animation)**, <a id="skill-unity-physics"></a>**[`unity-physics`](../config/skills/unity-physics)**.
+
+#### Unreal Engine (`unreal/` — [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills))
+- <a id="skill-unreal-blueprints"></a>**[`unreal-blueprints`](../config/skills/unreal-blueprints)**, <a id="skill-unreal-cpp-gameplay"></a>**[`unreal-cpp-gameplay`](../config/skills/unreal-cpp-gameplay)**, <a id="skill-unreal-behavior-trees"></a>**[`unreal-behavior-trees`](../config/skills/unreal-behavior-trees)**, <a id="skill-unreal-niagara"></a>**[`unreal-niagara`](../config/skills/unreal-niagara)**, <a id="skill-unreal-enhanced-input"></a>**[`unreal-enhanced-input`](../config/skills/unreal-enhanced-input)**, <a id="skill-unreal-packaging"></a>**[`unreal-packaging`](../config/skills/unreal-packaging)**.
+
+#### Three.js & WebGL (`threejs/` — [cloudai-x/threejs-skills](https://github.com/cloudai-x/threejs-skills))
+- <a id="skill-threejs-fundamentals"></a>**[`threejs-fundamentals`](../config/skills/threejs-fundamentals)**, <a id="skill-threejs-geometry"></a>**[`threejs-geometry`](../config/skills/threejs-geometry)**, <a id="skill-threejs-materials"></a>**[`threejs-materials`](../config/skills/threejs-materials)**, <a id="skill-threejs-lighting"></a>**[`threejs-lighting`](../config/skills/threejs-lighting)**, <a id="skill-threejs-shaders"></a>**[`threejs-shaders`](../config/skills/threejs-shaders)**, <a id="skill-threejs-animation"></a>**[`threejs-animation`](../config/skills/threejs-animation)**, <a id="skill-threejs-postprocessing"></a>**[`threejs-postprocessing`](../config/skills/threejs-postprocessing)**, <a id="skill-threejs-interaction"></a>**[`threejs-interaction`](../config/skills/threejs-interaction)**, <a id="skill-threejs-loaders"></a>**[`threejs-loaders`](../config/skills/threejs-loaders)**.
+
 ---
 
 <a id="system-desktop-browser-tooling"></a>
@@ -1518,103 +1555,147 @@ OpenCode runs in **Manual On-Demand Invocation Mode**. This ensures that skill p
 
 ---
 
-## Alphabetical Index of All 96 Skills
+## Alphabetical Index of All 140 Skills
 
-| Skill | Category | Quick Purpose |
-| :--- | :--- | :--- |
-| [`academic-paper`](#skill-academic-paper) | [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) | Full academic manuscript writing assistant supporting 11 modes (literature reviews, outlines, drafts, citations, LaTeX/Pandoc formatting).. |
-| [`academic-paper-reviewer`](#skill-academic-paper-reviewer) | [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) | Simulates a rigorous 5-seat journal peer review panel (Journal-Fit Reviewer + 3 domain experts + Devil's Advocate) providing actionable critiques.. |
-| [`academic-pipeline`](#skill-academic-pipeline) | [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) | Orchestrates the entire academic journey: literature search, paper drafting, integrity/citation checks, peer review simulation, and revision.. |
-| [`agentskills`](#skill-agentskills) | [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) | Orchestrates the software development lifecycle: detects whether you are Planning, Coding, Testing, or Releasing and applies the right disciplined workflow.. |
-| [`algorithmic-art`](#skill-algorithmic-art) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Creates interactive generative art, flow fields, particle simulations, and geometric patterns using p5.js and canvas code.. |
-| [`anti-sycophancy`](#skill-anti-sycophancy) | [Code Review, Auditing & Security](#code-review-auditing-security) | Forces the assistant to remain rigorously truthful, challenging flawed assumptions, false claims, and invalid logic instead of politely agreeing.. |
-| [`benchmark-checklist`](#skill-benchmark-checklist) | [Testing, Verification & Debugging](#testing-verification-debugging) | Vets performance measurements against systematic criteria: warm-up runs, system limits, measurement noise, and statistical significance.. |
-| [`blast-radius`](#skill-blast-radius) | [Code Review, Auditing & Security](#code-review-auditing-security) | Calculates downstream dependencies and side effects of a code change to reveal what elsewhere could break before you ship.. |
-| [`brainstorming`](#skill-brainstorming) | [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) | Facilitates structured brainstorming: explores multiple technical approaches, weighs pros and cons, and clarifies requirements before deciding.. |
-| [`browser-automation`](#skill-browser-automation) | [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) | Drives the user's real desktop browser via the OpenCode Browse extension with saved logins and CAPTCHA hand-off.. |
-| [`canvas-design`](#skill-canvas-design) | [Document, Office & Content Creation](#document-office-content-creation) | Generates visual artwork, posters, infographics, and book covers rendered into high-resolution PNG or PDF files.. |
-| [`chisle`](#skill-chisle) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | A hyper-efficient, minimal-overhead development and audit mode designed to execute changes cleanly with the least tokens possible.. |
-| [`code-review`](#skill-code-review) | [Code Review, Auditing & Security](#code-review-auditing-security) | Conducts thorough code reviews examining correctness, security vulnerabilities, edge cases, maintainability, and code style.. |
-| [`codebase-design`](#skill-codebase-design) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | Guides the design of deep classes and modules (simple public interfaces hiding powerful internal complexity) based on clean architecture principles.. |
-| [`codebase-onboarding`](#skill-codebase-onboarding) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | Scans an unfamiliar codebase, maps its architecture, entry points, data flows, and key abstractions, and writes a clear developer onboarding guide.. |
-| [`context-budget`](#skill-context-budget) | [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) | Audits token overhead consumed by system prompts, AGENTS.md, active skills, tools, and commands, providing optimization tips for smaller models.. |
-| [`correct`](#skill-correct) | [Testing, Verification & Debugging](#testing-verification-debugging) | Analyzes recurring coding or configuration errors made by AI agents in your repository and encodes preventative rules so they never happen again.. |
-| [`create-design-md`](#skill-create-design-md) | [Web, Frontend & UI/UX Design](#web-frontend-ui-ux-design) | Inspects an existing website or code repository and generates a comprehensive DESIGN.md documenting its typography, colors, spacing, and components.. |
-| [`data-analyze`](#skill-data-analyze) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Conducts complete data analyses from raw CSV/database records: data cleaning, summarization, trend detection, and answering business questions.. |
-| [`data-build-dashboard`](#skill-data-build-dashboard) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Builds interactive, self-contained HTML dashboards containing charts, date range filters, KPI cards, and sortable data tables.. |
-| [`data-context-extractor`](#skill-data-context-extractor) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Extracts organizational tribal knowledge, table definitions, and business logic from analysts into a reusable domain skill.. |
-| [`data-create-viz`](#skill-data-create-viz) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Quickly generates focused charts and plots for data exploration and reporting with minimal code.. |
-| [`data-explore-data`](#skill-data-explore-data) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Profiles raw datasets to inspect shapes, null values, distributions, anomalies, data types, and correlation structures.. |
-| [`data-science-tutor`](#skill-data-science-tutor) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | An interactive tutor that explains machine learning, math, and data science concepts in simple, intuitive terms with practical examples.. |
-| [`data-sql-queries`](#skill-data-sql-queries) | [Database, Backend & Cloud](#database-backend-cloud) | Writes accurate, high-performance SQL queries across major database engines (PostgreSQL, MySQL, SQLite, Snowflake, BigQuery, DuckDB).. |
-| [`data-statistical-analysis`](#skill-data-statistical-analysis) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Applies classical and modern statistical methods: hypothesis testing (t-tests, chi-square), ANOVA, regression models, and confidence intervals.. |
-| [`data-validate-data`](#skill-data-validate-data) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Audits data conclusions and methodologies before sharing: checks for sampling bias, survivorship bias, metric calculation errors, and outliers.. |
-| [`data-visualization`](#skill-data-visualization) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Builds clear, publication-ready charts and graphs in Python with proper labels, legible axes, clean color scales, and high DPI.. |
-| [`data-write-query`](#skill-data-write-query) | [Database, Backend & Cloud](#database-backend-cloud) | Diagnoses slow SQL queries using query execution plans (EXPLAIN ANALYZE), missing indexes, and query restructuring.. |
-| [`database-migrations`](#skill-database-migrations) | [Database, Backend & Cloud](#database-backend-cloud) | Designs safe, non-locking database migrations with zero downtime, proper rollback scripts, column defaults, and index creation.. |
-| [`deep-research`](#skill-deep-research) | [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) | Executes thorough, exhaustive research on complex topics, cross-referencing multiple authoritative sources to produce a structured dossier.. |
-| [`deployment-patterns`](#skill-deployment-patterns) | [Git, DevOps, Containers & Deployment](#git-devops-containers-deployment) | Configures end-to-end deployment workflows: GitHub Actions, automated testing pipelines, Docker publishing, and blue/green deployments.. |
-| [`design-quality`](#skill-design-quality) | [Web, Frontend & UI/UX Design](#web-frontend-ui-ux-design) | Audits, critiques, and refines visual components, UI layouts, color palettes, and typography to eliminate amateurish design flaws.. |
-| [`desktop-control`](#skill-desktop-control) | [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) | Inspects and operates the Linux desktop: captures screen regions, manipulates windows (Hyprland/Wayland), clicks buttons, and types keys.. |
-| [`deslop`](#skill-deslop) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | Cleans up repetitive, overly verbose, or hallucinated AI boilerplate, restoring idiomatic patterns and concise, clean coding style.. |
-| [`docker-infra`](#skill-docker-infra) | [Git, DevOps, Containers & Deployment](#git-devops-containers-deployment) | Creates and optimizes production-ready Dockerfiles, multi-stage builds, docker-compose.yml files, and health checks with minimal image size.. |
-| [`documentation-lookup`](#skill-documentation-lookup) | [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) | Fetches current, up-to-date documentation for libraries, frameworks, and APIs directly instead of relying on outdated training memory.. |
-| [`docx`](#skill-docx) | [Document, Office & Content Creation](#document-office-content-creation) | Creates, formats, reads, and updates Microsoft Word (.docx) documents with clean typography, styled headings, tables, callout boxes, and headers/footers.. |
-| [`dual-viewport-ui`](#skill-dual-viewport-ui) | [Web, Frontend & UI/UX Design](#web-frontend-ui-ux-design) | Architects synchronized dual-pane web interfaces that combine an interactive 3D WebGL scene with a reactive 2D parameter control panel.. |
-| [`engineering-principles`](#skill-engineering-principles) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | Enforces pragmatic software craftsmanship: subtract unnecessary code before adding, fix root causes, avoid over-engineering, and keep codebase lean.. |
-| [`experiment-and-inference`](#skill-experiment-and-inference) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Designs controlled experiments and A/B tests: sample size calculations, power analysis, randomization, and causal effect estimation.. |
-| [`ffmpeg`](#skill-ffmpeg) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Edits existing video and audio locally with FFmpeg scripts (cut, captions, reframe, loudness, exports), dry-run first and verified after. |
-| [`find-skills`](#skill-find-skills) | [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) | Discovers and installs new agent skills from online repositories (skills.sh, GitHub) matching tasks you want to accomplish.. |
-| [`frontend-design`](#skill-frontend-design) | [Web, Frontend & UI/UX Design](#web-frontend-ui-ux-design) | Helps create visually distinctive, polished, and personality-driven web interfaces with cohesive color schemes, micro-interactions, and typography.. |
-| [`geo-sleuth`](#skill-geo-sleuth) | [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) | Geolocates or chronolocates photos using tool-verified evidence: camera metadata (EXIF), landmarks, sun shadow math, street view, and OCR signs.. |
-| [`git-conflict-resolver`](#skill-git-conflict-resolver) | [Git, DevOps, Containers & Deployment](#git-devops-containers-deployment) | Resolves complex git merge conflicts, rebase collisions, and detached HEAD states systematically without losing code changes.. |
-| [`git-workflow`](#skill-git-workflow) | [Git, DevOps, Containers & Deployment](#git-devops-containers-deployment) | Guides clean Git practices: conventional commit messages, feature branch workflows, PR templates, and maintaining clean git history.. |
-| [`godot-effekseer`](#skill-godot-effekseer) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Plays particle effects made in the free Effekseer editor (slashes, hits, spells, ultimates) in Godot 4: install, importing .efkefc effects, the EffekseerEmitter3D/2D API, triggers, pooling. |
-| [`godot-jolt-physics`](#skill-godot-jolt-physics) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Godot's built-in Jolt 3D physics: switching engines, the settings that cause bugs (margins, joints, ghost collisions), character controllers, ragdolls, fast projectiles, queries. |
-| [`godot-navigation-recast`](#skill-godot-navigation-recast) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Pathfinding in Godot 4: navmesh baking in the editor and at runtime, NavigationAgent, avoidance, links for jumps and ladders, different agent sizes, large worlds. |
-| [`godot-terrain3d`](#skill-godot-terrain3d) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Large editable terrains with the Terrain3D add-on: regions, sculpting and texture painting, heightmap import, foliage, collision and height queries, navigation baking. |
-| [`godot-voxel-tools`](#skill-godot-voxel-tools) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Voxel terrain with Zylann's Voxel Tools: blocky (Minecraft-like) or smooth diggable terrain, generators, editing, saving, LOD and performance. |
-| [`godot4-dev`](#skill-godot4-dev) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Engineering guidelines and best practices for Godot 4: GDScript 2.0 static typing, scene hierarchy, state machines, physics, and shader code.. |
-| [`graphify`](#skill-graphify) | [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) | Converts an entire codebase into a persistent knowledge graph mapping all functions, classes, imports, and calls for fast architectural queries.. |
-| [`image-gen`](#skill-image-gen) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Generates images from text prompts using available free backend providers (e.g., OVH AI, Pollinations, HuggingFace Flux/SD).. |
-| [`line-art-animation`](#skill-line-art-animation) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Animated thin-pen line-art SVG scenes (walking figures, wind, day/night) with deterministic video export. |
-| [`markitdown`](#skill-markitdown) | [Document, Office & Content Creation](#document-office-content-creation) | Converts virtually any document or media format (PDF, Word, PPTX, Excel, HTML, CSV, audio, images, ZIP) into clean, readable Markdown.. |
-| [`mcfunction-builder`](#skill-mcfunction-builder) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Calculates Minecraft survival crafting stacks (64-item base stacks + remainders), chest layout math, and resource gathering quantities.. |
-| [`mcp-builder`](#skill-mcp-builder) | [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) | Guides the creation of robust, standard-compliant Model Context Protocol (MCP) servers (Python/Node.js) to give AI agents custom tools and resources.. |
-| [`memory-import`](#skill-memory-import) | [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) | Imports exported memories and chat histories from ChatGPT, Claude, or Gemini into OpenCode's local long-term memory engine.. |
-| [`ml-workflow`](#skill-ml-workflow) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Guides sound machine learning workflows: feature engineering, train/validation/test splits, cross-validation, hyperparameter tuning, and metric evaluation.. |
-| [`modern-web-guidance`](#skill-modern-web-guidance) | [Web, Frontend & UI/UX Design](#web-frontend-ui-ux-design) | Provides cutting-edge standards for HTML, CSS, and modern browser APIs (dialogs, popovers, view transitions, container queries, :has selectors).. |
-| [`no-comments`](#skill-no-comments) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | Finds and deletes redundant, obvious, or noisy comments that state what code clearly does, keeping only indispensable architectural explanations.. |
-| [`output-skill`](#skill-output-skill) | [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) | Overrides default model truncation behavior when generating massive code files or lengthy reports to ensure nothing gets cut off.. |
-| [`owasp-security`](#skill-owasp-security) | [Code Review, Auditing & Security](#code-review-auditing-security) | Audits application code against OWASP Top 10 vulnerabilities: injection, broken authentication, sensitive data exposure, and security misconfigurations.. |
-| [`pdf`](#skill-pdf) | [Document, Office & Content Creation](#document-office-content-creation) | Inspects PDF documents, extracts text and tables, merges or splits pages, fills forms, and renders visual previews of pages.. |
-| [`performance-profiling`](#skill-performance-profiling) | [Testing, Verification & Debugging](#testing-verification-debugging) | Diagnoses CPU hotspots, memory leaks, event loop delays, and unoptimized I/O loops using profilers and flamegraphs.. |
-| [`plans`](#skill-plans) | [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) | Drafts structured, phased implementation plans before writing any code: outlines architectural decisions, risks, steps, and verification criteria.. |
-| [`ponytail`](#skill-ponytail) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | Forces the simplest, laziest working solution: standard library first, zero extra dependencies, native platform features, and one line before fifty.. |
-| [`ponytail-debt`](#skill-ponytail-debt) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | Scans the codebase for deliberate shortcuts (e.g., `# ponytail:` comments) and compiles them into a prioritized technical debt roadmap.. |
-| [`portfolio-project-builder`](#skill-portfolio-project-builder) | [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) | Helps build end-to-end, interview-ready data science and analytics portfolio projects with clean code, READMEs, and executive summaries.. |
-| [`pptx`](#skill-pptx) | [Document, Office & Content Creation](#document-office-content-creation) | Designs high-quality PowerPoint slide decks (.pptx) from scratch or edits existing presentations with consistent color palettes, visual hierarchies, and modern layouts.. |
-| [`production-hardening`](#skill-production-hardening) | [Git, DevOps, Containers & Deployment](#git-devops-containers-deployment) | Audits applications before production launch: configuring crash recovery, rate limiting, secure HTTP headers, timeouts, and error handling.. |
-| [`publishing-release`](#skill-publishing-release) | [Git, DevOps, Containers & Deployment](#git-devops-containers-deployment) | Automates the release process: version bumping (SemVer), changelog generation from git commits, git tagging, and package publishing.. |
-| [`rea`](#skill-rea) | [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) | Runs automated evaluations, test suites, and capability verification benchmarks via the REA CLI tool.. |
-| [`ruflo`](#skill-ruflo) | [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) | Invokes the Ruflo multi-agent CLI system to coordinate agent teams for complex parallel tasks.. |
-| [`schema-to-type`](#skill-schema-to-type) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | Converts raw JSON data, OpenAPI specifications, or database schemas into type-safe code structures (TypeScript interfaces, Zod schemas, or Pydantic models).. |
-| [`sharpen`](#skill-sharpen) | [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) | Takes vague or broad prompts and sharpens them into concrete, actionable, deeply detailed specifications with defined boundaries.. |
-| [`skill-creator`](#skill-skill-creator) | [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) | Guides creating new SKILL.md packages, structuring tools and scripts, writing clear triggers, and benchmarking skill performance.. |
-| [`sr-screener`](#skill-sr-screener) | [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) | Screen scientific studies and papers against strict inclusion/exclusion criteria according to PRISMA protocols for systematic reviews.. |
-| [`subagent-driven-development`](#skill-subagent-driven-development) | [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) | Takes an implementation plan and executes it by dispatching focused, independent subagents for each subtask with strict verification gates.. |
-| [`supabase`](#skill-supabase) | [Database, Backend & Cloud](#database-backend-cloud) | Comprehensive guide for Supabase: PostgreSQL database, Auth, Row-Level Security (RLS) policies, Realtime, Storage, and Edge Functions.. |
-| [`systematic-debugging`](#skill-systematic-debugging) | [Testing, Verification & Debugging](#testing-verification-debugging) | Enforces disciplined debugging: reproduce the issue first, form testable hypotheses, isolate root cause, and verify fixes before writing code.. |
-| [`test-quality`](#skill-test-quality) | [Testing, Verification & Debugging](#testing-verification-debugging) | Designs and writes high-coverage unit, integration, and end-to-end tests with realistic edge cases, clean fixtures, and proper mocking.. |
-| [`thermo-nuclear-code-quality-review`](#skill-thermo-nuclear-code-quality-review) | [Code Review, Auditing & Security](#code-review-auditing-security) | A ruthless code maintainability review hunting down oversized files, abstraction sprawl, god objects, and unneeded complexity.. |
-| [`thermo-nuclear-review`](#skill-thermo-nuclear-review) | [Code Review, Auditing & Security](#code-review-auditing-security) | An exhaustive, uncompromising audit of git branch diffs looking for hidden race conditions, auth bypasses, resource leaks, and data hazards.. |
-| [`thermos`](#skill-thermos) | [Code Review, Auditing & Security](#code-review-auditing-security) | Runs both thermo-nuclear security and code-quality reviews in parallel, synthesizing their findings into a single prioritized report.. |
-| [`typescript-best-practices`](#skill-typescript-best-practices) | [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) | Enforces strict, idiomatic TypeScript practices: eliminating 'any', proper discriminated unions, type narrowing, and sound async error handling.. |
-| [`using-git-worktrees`](#skill-using-git-worktrees) | [Git, DevOps, Containers & Deployment](#git-devops-containers-deployment) | Sets up and manages Git worktrees to work on multiple branches simultaneously in isolated directories without stashing or switching branches.. |
-| [`verification-before-completion`](#skill-verification-before-completion) | [Testing, Verification & Debugging](#testing-verification-debugging) | Requires running tests, linters, or build commands and verifying positive output before asserting that a task is finished or working.. |
-| [`video-gen`](#skill-video-gen) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Generates short animated video clips from text prompts using tiered video generation models in OmniRoute.. |
-| [`voxel-craft-cad`](#skill-voxel-craft-cad) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) | Writes parametric math code to generate procedural 3D voxel structures, architectural blueprints, and voxel models.. |
-| [`web-artifacts-builder`](#skill-web-artifacts-builder) | [Web, Frontend & UI/UX Design](#web-frontend-ui-ux-design) | Builds standalone, self-contained single-page HTML/JS applications, calculators, visualizers, and interactive prototypes that run directly in any browser.. |
-| [`web-design-guidelines`](#skill-web-design-guidelines) | [Web, Frontend & UI/UX Design](#web-frontend-ui-ux-design) | Audits website code against official Web Interface Guidelines, checking accessibility (contrast, keyboard focus, screen readers) and UX design standards.. |
-| [`web-research`](#skill-web-research) | [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) | Searches the web across multiple sources, extracts key facts, and compiles concise, cited summaries with direct source URLs.. |
-| [`xlsx`](#skill-xlsx) | [Document, Office & Content Creation](#document-office-content-creation) | Builds and audits Excel spreadsheets (.xlsx) with clean formulas, formatted headers, zebra striping, currency/date number formatting, and multi-sheet workbooks.. |
+| Skill | Folder |
+| :--- | :--- |
+| [`academic-paper`](#skill-academic-paper) | [`config/skills/academic-paper`](../config/skills/academic-paper) |
+| [`academic-paper-reviewer`](#skill-academic-paper-reviewer) | [`config/skills/academic-paper-reviewer`](../config/skills/academic-paper-reviewer) |
+| [`academic-pipeline`](#skill-academic-pipeline) | [`config/skills/academic-pipeline`](../config/skills/academic-pipeline) |
+| [`agentskills`](#skill-agentskills) | [`config/skills/agentskills`](../config/skills/agentskills) |
+| [`algorithmic-art`](#skill-algorithmic-art) | [`config/skills/algorithmic-art`](../config/skills/algorithmic-art) |
+| [`anti-sycophancy`](#skill-anti-sycophancy) | [`config/skills/anti-sycophancy`](../config/skills/anti-sycophancy) |
+| [`audio-design`](#skill-audio-design) | [`config/skills/audio-design`](../config/skills/audio-design) |
+| [`benchmark-checklist`](#skill-benchmark-checklist) | [`config/skills/benchmark-checklist`](../config/skills/benchmark-checklist) |
+| [`blast-radius`](#skill-blast-radius) | [`config/skills/blast-radius`](../config/skills/blast-radius) |
+| [`brainstorming`](#skill-brainstorming) | [`config/skills/brainstorming`](../config/skills/brainstorming) |
+| [`browser-automation`](#skill-browser-automation) | [`config/skills/browser-automation`](../config/skills/browser-automation) |
+| [`camera-systems`](#skill-camera-systems) | [`config/skills/camera-systems`](../config/skills/camera-systems) |
+| [`canvas-design`](#skill-canvas-design) | [`config/skills/canvas-design`](../config/skills/canvas-design) |
+| [`chisle`](#skill-chisle) | [`config/skills/chisle`](../config/skills/chisle) |
+| [`code-review`](#skill-code-review) | [`config/skills/code-review`](../config/skills/code-review) |
+| [`codebase-design`](#skill-codebase-design) | [`config/skills/codebase-design`](../config/skills/codebase-design) |
+| [`codebase-onboarding`](#skill-codebase-onboarding) | [`config/skills/codebase-onboarding`](../config/skills/codebase-onboarding) |
+| [`context-budget`](#skill-context-budget) | [`config/skills/context-budget`](../config/skills/context-budget) |
+| [`correct`](#skill-correct) | [`config/skills/correct`](../config/skills/correct) |
+| [`create-design-md`](#skill-create-design-md) | [`config/skills/create-design-md`](../config/skills/create-design-md) |
+| [`create-game-assets`](#skill-create-game-assets) | [`config/skills/create-game-assets`](../config/skills/create-game-assets) |
+| [`data-analyze`](#skill-data-analyze) | [`config/skills/data-analyze`](../config/skills/data-analyze) |
+| [`data-build-dashboard`](#skill-data-build-dashboard) | [`config/skills/data-build-dashboard`](../config/skills/data-build-dashboard) |
+| [`data-context-extractor`](#skill-data-context-extractor) | [`config/skills/data-context-extractor`](../config/skills/data-context-extractor) |
+| [`data-create-viz`](#skill-data-create-viz) | [`config/skills/data-create-viz`](../config/skills/data-create-viz) |
+| [`data-explore-data`](#skill-data-explore-data) | [`config/skills/data-explore-data`](../config/skills/data-explore-data) |
+| [`data-science-tutor`](#skill-data-science-tutor) | [`config/skills/data-science-tutor`](../config/skills/data-science-tutor) |
+| [`data-sql-queries`](#skill-data-sql-queries) | [`config/skills/data-sql-queries`](../config/skills/data-sql-queries) |
+| [`data-statistical-analysis`](#skill-data-statistical-analysis) | [`config/skills/data-statistical-analysis`](../config/skills/data-statistical-analysis) |
+| [`data-validate-data`](#skill-data-validate-data) | [`config/skills/data-validate-data`](../config/skills/data-validate-data) |
+| [`data-visualization`](#skill-data-visualization) | [`config/skills/data-visualization`](../config/skills/data-visualization) |
+| [`data-write-query`](#skill-data-write-query) | [`config/skills/data-write-query`](../config/skills/data-write-query) |
+| [`database-migrations`](#skill-database-migrations) | [`config/skills/database-migrations`](../config/skills/database-migrations) |
+| [`debugging-and-error-recovery`](#skill-debugging-and-error-recovery) | [`config/skills/debugging-and-error-recovery`](../config/skills/debugging-and-error-recovery) |
+| [`debugging-strategies`](#skill-debugging-strategies) | [`config/skills/debugging-strategies`](../config/skills/debugging-strategies) |
+| [`deep-research`](#skill-deep-research) | [`config/skills/deep-research`](../config/skills/deep-research) |
+| [`deployment-patterns`](#skill-deployment-patterns) | [`config/skills/deployment-patterns`](../config/skills/deployment-patterns) |
+| [`design-quality`](#skill-design-quality) | [`config/skills/design-quality`](../config/skills/design-quality) |
+| [`desktop-control`](#skill-desktop-control) | [`config/skills/desktop-control`](../config/skills/desktop-control) |
+| [`deslop`](#skill-deslop) | [`config/skills/deslop`](../config/skills/deslop) |
+| [`docker-infra`](#skill-docker-infra) | [`config/skills/docker-infra`](../config/skills/docker-infra) |
+| [`documentation-lookup`](#skill-documentation-lookup) | [`config/skills/documentation-lookup`](../config/skills/documentation-lookup) |
+| [`docx`](#skill-docx) | [`config/skills/docx`](../config/skills/docx) |
+| [`dual-viewport-ui`](#skill-dual-viewport-ui) | [`config/skills/dual-viewport-ui`](../config/skills/dual-viewport-ui) |
+| [`engineering-principles`](#skill-engineering-principles) | [`config/skills/engineering-principles`](../config/skills/engineering-principles) |
+| [`experiment-and-inference`](#skill-experiment-and-inference) | [`config/skills/experiment-and-inference`](../config/skills/experiment-and-inference) |
+| [`ffmpeg`](#skill-ffmpeg) | [`config/skills/ffmpeg`](../config/skills/ffmpeg) |
+| [`find-skills`](#skill-find-skills) | [`config/skills/find-skills`](../config/skills/find-skills) |
+| [`frontend-design`](#skill-frontend-design) | [`config/skills/frontend-design`](../config/skills/frontend-design) |
+| [`game-ai`](#skill-game-ai) | [`config/skills/game-ai`](../config/skills/game-ai) |
+| [`game-feel`](#skill-game-feel) | [`config/skills/game-feel`](../config/skills/game-feel) |
+| [`game-ui-ux`](#skill-game-ui-ux) | [`config/skills/game-ui-ux`](../config/skills/game-ui-ux) |
+| [`geo-sleuth`](#skill-geo-sleuth) | [`config/skills/geo-sleuth`](../config/skills/geo-sleuth) |
+| [`git-conflict-resolver`](#skill-git-conflict-resolver) | [`config/skills/git-conflict-resolver`](../config/skills/git-conflict-resolver) |
+| [`git-workflow`](#skill-git-workflow) | [`config/skills/git-workflow`](../config/skills/git-workflow) |
+| [`godot-3d-essentials`](#skill-godot-3d-essentials) | [`config/skills/godot-3d-essentials`](../config/skills/godot-3d-essentials) |
+| [`godot-animation`](#skill-godot-animation) | [`config/skills/godot-animation`](../config/skills/godot-animation) |
+| [`godot-effekseer`](#skill-godot-effekseer) | [`config/skills/godot-effekseer`](../config/skills/godot-effekseer) |
+| [`godot-gdscript`](#skill-godot-gdscript) | [`config/skills/godot-gdscript`](../config/skills/godot-gdscript) |
+| [`godot-jolt-physics`](#skill-godot-jolt-physics) | [`config/skills/godot-jolt-physics`](../config/skills/godot-jolt-physics) |
+| [`godot-navigation-recast`](#skill-godot-navigation-recast) | [`config/skills/godot-navigation-recast`](../config/skills/godot-navigation-recast) |
+| [`godot-nodes-scenes`](#skill-godot-nodes-scenes) | [`config/skills/godot-nodes-scenes`](../config/skills/godot-nodes-scenes) |
+| [`godot-physics`](#skill-godot-physics) | [`config/skills/godot-physics`](../config/skills/godot-physics) |
+| [`godot-resources`](#skill-godot-resources) | [`config/skills/godot-resources`](../config/skills/godot-resources) |
+| [`godot-shaders`](#skill-godot-shaders) | [`config/skills/godot-shaders`](../config/skills/godot-shaders) |
+| [`godot-signals-groups`](#skill-godot-signals-groups) | [`config/skills/godot-signals-groups`](../config/skills/godot-signals-groups) |
+| [`godot-terrain3d`](#skill-godot-terrain3d) | [`config/skills/godot-terrain3d`](../config/skills/godot-terrain3d) |
+| [`godot-ui-control`](#skill-godot-ui-control) | [`config/skills/godot-ui-control`](../config/skills/godot-ui-control) |
+| [`godot-voxel-tools`](#skill-godot-voxel-tools) | [`config/skills/godot-voxel-tools`](../config/skills/godot-voxel-tools) |
+| [`godot4-dev`](#skill-godot4-dev) | [`config/skills/godot4-dev`](../config/skills/godot4-dev) |
+| [`graphify`](#skill-graphify) | [`config/skills/graphify`](../config/skills/graphify) |
+| [`image-gen`](#skill-image-gen) | [`config/skills/image-gen`](../config/skills/image-gen) |
+| [`level-design`](#skill-level-design) | [`config/skills/level-design`](../config/skills/level-design) |
+| [`line-art-animation`](#skill-line-art-animation) | [`config/skills/line-art-animation`](../config/skills/line-art-animation) |
+| [`markitdown`](#skill-markitdown) | [`config/skills/markitdown`](../config/skills/markitdown) |
+| [`mcfunction-builder`](#skill-mcfunction-builder) | [`config/skills/mcfunction-builder`](../config/skills/mcfunction-builder) |
+| [`mcp-builder`](#skill-mcp-builder) | [`config/skills/mcp-builder`](../config/skills/mcp-builder) |
+| [`memory-import`](#skill-memory-import) | [`config/skills/memory-import`](../config/skills/memory-import) |
+| [`ml-workflow`](#skill-ml-workflow) | [`config/skills/ml-workflow`](../config/skills/ml-workflow) |
+| [`modern-web-guidance`](#skill-modern-web-guidance) | [`config/skills/modern-web-guidance`](../config/skills/modern-web-guidance) |
+| [`no-comments`](#skill-no-comments) | [`config/skills/no-comments`](../config/skills/no-comments) |
+| [`output-skill`](#skill-output-skill) | [`config/skills/output-skill`](../config/skills/output-skill) |
+| [`owasp-security`](#skill-owasp-security) | [`config/skills/owasp-security`](../config/skills/owasp-security) |
+| [`parallel-debugging`](#skill-parallel-debugging) | [`config/skills/parallel-debugging`](../config/skills/parallel-debugging) |
+| [`pdf`](#skill-pdf) | [`config/skills/pdf`](../config/skills/pdf) |
+| [`performance-optimization`](#skill-performance-optimization) | [`config/skills/performance-optimization`](../config/skills/performance-optimization) |
+| [`performance-profiling`](#skill-performance-profiling) | [`config/skills/performance-profiling`](../config/skills/performance-profiling) |
+| [`plans`](#skill-plans) | [`config/skills/plans`](../config/skills/plans) |
+| [`playwright-best-practices`](#skill-playwright-best-practices) | [`config/skills/playwright-best-practices`](../config/skills/playwright-best-practices) |
+| [`ponytail`](#skill-ponytail) | [`config/skills/ponytail`](../config/skills/ponytail) |
+| [`ponytail-debt`](#skill-ponytail-debt) | [`config/skills/ponytail-debt`](../config/skills/ponytail-debt) |
+| [`portfolio-project-builder`](#skill-portfolio-project-builder) | [`config/skills/portfolio-project-builder`](../config/skills/portfolio-project-builder) |
+| [`pptx`](#skill-pptx) | [`config/skills/pptx`](../config/skills/pptx) |
+| [`production-hardening`](#skill-production-hardening) | [`config/skills/production-hardening`](../config/skills/production-hardening) |
+| [`publishing-release`](#skill-publishing-release) | [`config/skills/publishing-release`](../config/skills/publishing-release) |
+| [`rea`](#skill-rea) | [`config/skills/rea`](../config/skills/rea) |
+| [`ruflo`](#skill-ruflo) | [`config/skills/ruflo`](../config/skills/ruflo) |
+| [`schema-to-type`](#skill-schema-to-type) | [`config/skills/schema-to-type`](../config/skills/schema-to-type) |
+| [`sharpen`](#skill-sharpen) | [`config/skills/sharpen`](../config/skills/sharpen) |
+| [`skill-creator`](#skill-skill-creator) | [`config/skills/skill-creator`](../config/skills/skill-creator) |
+| [`sr-screener`](#skill-sr-screener) | [`config/skills/sr-screener`](../config/skills/sr-screener) |
+| [`subagent-driven-development`](#skill-subagent-driven-development) | [`config/skills/subagent-driven-development`](../config/skills/subagent-driven-development) |
+| [`supabase`](#skill-supabase) | [`config/skills/supabase`](../config/skills/supabase) |
+| [`systematic-debugging`](#skill-systematic-debugging) | [`config/skills/systematic-debugging`](../config/skills/systematic-debugging) |
+| [`test-driven-development`](#skill-test-driven-development) | [`config/skills/test-driven-development`](../config/skills/test-driven-development) |
+| [`test-quality`](#skill-test-quality) | [`config/skills/test-quality`](../config/skills/test-quality) |
+| [`thermo-nuclear-code-quality-review`](#skill-thermo-nuclear-code-quality-review) | [`config/skills/thermo-nuclear-code-quality-review`](../config/skills/thermo-nuclear-code-quality-review) |
+| [`thermo-nuclear-review`](#skill-thermo-nuclear-review) | [`config/skills/thermo-nuclear-review`](../config/skills/thermo-nuclear-review) |
+| [`thermos`](#skill-thermos) | [`config/skills/thermos`](../config/skills/thermos) |
+| [`threejs-animation`](#skill-threejs-animation) | [`config/skills/threejs-animation`](../config/skills/threejs-animation) |
+| [`threejs-fundamentals`](#skill-threejs-fundamentals) | [`config/skills/threejs-fundamentals`](../config/skills/threejs-fundamentals) |
+| [`threejs-geometry`](#skill-threejs-geometry) | [`config/skills/threejs-geometry`](../config/skills/threejs-geometry) |
+| [`threejs-interaction`](#skill-threejs-interaction) | [`config/skills/threejs-interaction`](../config/skills/threejs-interaction) |
+| [`threejs-lighting`](#skill-threejs-lighting) | [`config/skills/threejs-lighting`](../config/skills/threejs-lighting) |
+| [`threejs-loaders`](#skill-threejs-loaders) | [`config/skills/threejs-loaders`](../config/skills/threejs-loaders) |
+| [`threejs-materials`](#skill-threejs-materials) | [`config/skills/threejs-materials`](../config/skills/threejs-materials) |
+| [`threejs-postprocessing`](#skill-threejs-postprocessing) | [`config/skills/threejs-postprocessing`](../config/skills/threejs-postprocessing) |
+| [`threejs-shaders`](#skill-threejs-shaders) | [`config/skills/threejs-shaders`](../config/skills/threejs-shaders) |
+| [`typescript-best-practices`](#skill-typescript-best-practices) | [`config/skills/typescript-best-practices`](../config/skills/typescript-best-practices) |
+| [`unity-animation`](#skill-unity-animation) | [`config/skills/unity-animation`](../config/skills/unity-animation) |
+| [`unity-csharp-scripting`](#skill-unity-csharp-scripting) | [`config/skills/unity-csharp-scripting`](../config/skills/unity-csharp-scripting) |
+| [`unity-input-system`](#skill-unity-input-system) | [`config/skills/unity-input-system`](../config/skills/unity-input-system) |
+| [`unity-physics`](#skill-unity-physics) | [`config/skills/unity-physics`](../config/skills/unity-physics) |
+| [`unity-scriptableobjects`](#skill-unity-scriptableobjects) | [`config/skills/unity-scriptableobjects`](../config/skills/unity-scriptableobjects) |
+| [`unreal-behavior-trees`](#skill-unreal-behavior-trees) | [`config/skills/unreal-behavior-trees`](../config/skills/unreal-behavior-trees) |
+| [`unreal-blueprints`](#skill-unreal-blueprints) | [`config/skills/unreal-blueprints`](../config/skills/unreal-blueprints) |
+| [`unreal-cpp-gameplay`](#skill-unreal-cpp-gameplay) | [`config/skills/unreal-cpp-gameplay`](../config/skills/unreal-cpp-gameplay) |
+| [`unreal-enhanced-input`](#skill-unreal-enhanced-input) | [`config/skills/unreal-enhanced-input`](../config/skills/unreal-enhanced-input) |
+| [`unreal-niagara`](#skill-unreal-niagara) | [`config/skills/unreal-niagara`](../config/skills/unreal-niagara) |
+| [`unreal-packaging`](#skill-unreal-packaging) | [`config/skills/unreal-packaging`](../config/skills/unreal-packaging) |
+| [`using-git-worktrees`](#skill-using-git-worktrees) | [`config/skills/using-git-worktrees`](../config/skills/using-git-worktrees) |
+| [`verification-before-completion`](#skill-verification-before-completion) | [`config/skills/verification-before-completion`](../config/skills/verification-before-completion) |
+| [`verification-loop`](#skill-verification-loop) | [`config/skills/verification-loop`](../config/skills/verification-loop) |
+| [`video-gen`](#skill-video-gen) | [`config/skills/video-gen`](../config/skills/video-gen) |
+| [`voxel-craft-cad`](#skill-voxel-craft-cad) | [`config/skills/voxel-craft-cad`](../config/skills/voxel-craft-cad) |
+| [`web-artifacts-builder`](#skill-web-artifacts-builder) | [`config/skills/web-artifacts-builder`](../config/skills/web-artifacts-builder) |
+| [`web-design-guidelines`](#skill-web-design-guidelines) | [`config/skills/web-design-guidelines`](../config/skills/web-design-guidelines) |
+| [`web-research`](#skill-web-research) | [`config/skills/web-research`](../config/skills/web-research) |
+| [`webapp-testing`](#skill-webapp-testing) | [`config/skills/webapp-testing`](../config/skills/webapp-testing) |
+| [`xlsx`](#skill-xlsx) | [`config/skills/xlsx`](../config/skills/xlsx) |
