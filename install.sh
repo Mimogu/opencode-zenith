@@ -581,6 +581,7 @@ if [ -d "${SCRIPT_DIR}/systemd" ] && has_cmd systemctl; then
   systemctl --user disable omniroute.service opencode-sentinel.service 2>/dev/null || true
   if systemctl --user enable --now opencode-stack-watch.service opencode-benchmark.timer 2>/dev/null; then
     systemd_ok=1
+    systemctl --user restart opencode-stack-watch.service 2>/dev/null || true
     # Start omniroute temporarily so step 5 can configure keys and combos; watcher stops it when idle
     systemctl --user start omniroute.service 2>/dev/null || true
   fi
@@ -876,7 +877,7 @@ echo "To view or update your free model keys anytime: ${CONFIG_ENV}"
 # and load it now so restarted background services immediately inherit the keys.
 if [ -r "$CONFIG_ENV" ]; then
   set -a; . "$CONFIG_ENV" 2>/dev/null || true; set +a
-  for profile in "${HOME}/.bashrc" "${HOME}/.profile" "${HOME}/.zshrc"; do
+  for profile in "${HOME}/.bashrc" "${HOME}/.bash_profile" "${HOME}/.profile" "${HOME}/.zshrc"; do
     if [ -f "$profile" ] && ! grep -q "free-models\.env" "$profile" 2>/dev/null; then
       cat >> "$profile" <<'ENVEOF'
 
