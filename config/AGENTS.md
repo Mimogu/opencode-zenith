@@ -9,4 +9,4 @@ Use **progressive disclosure** — load deep rules or skills only when the task 
 
 ## On-Demand Knowledge Folders
 - **Full OpenCode Harness & Routing Rules:** Read `~/.config/opencode/docs/FULL_DIRECTIVE.md` when working on the OpenCode harness, delegation, browser routing, or memory rules.
-- **Unified Skill Vault (All Domains):** Read `~/.agent-vault/INDEX.md` to locate any domain skill (`minecraft/`, `blender-3d/`, `omniroute/`, `godot/`, `data-science/`, `web-dev/`, `academic/`, `media-audio/`, `engineering/`), then read only the specific `SKILL.md` needed.
+- **Unified Skill Vault (All Domains):** Read `~/.agent-vault/INDEX.md` to locate any domain skill (`verification-debugging/`, `gamedev-core/`, `godot/`, `unity/`, `unreal/`, `threejs/`, `minecraft/`, `blender-3d/`, `omniroute/`, `data-science/`, `web-dev/`, `academic/`, `media-audio/`, `engineering/`), then read only the specific `SKILL.md` needed.

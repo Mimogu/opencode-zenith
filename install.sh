@@ -325,9 +325,36 @@ DOMAINS = {
         "experiment-and-inference", "markitdown", "ml-workflow", "pdf",
         "portfolio-project-builder", "pptx", "xlsx",
     },
-    "godot": {"godot-effekseer", "godot-jolt-physics", "godot-navigation-recast", "godot-terrain3d", "godot-voxel-tools", "godot4-dev"},
+    "gamedev-core": {
+        "audio-design", "camera-systems", "create-game-assets", "game-ai",
+        "game-feel", "game-ui-ux", "level-design", "performance-optimization",
+    },
+    "godot": {
+        "godot-3d-essentials", "godot-animation", "godot-effekseer", "godot-gdscript",
+        "godot-jolt-physics", "godot-navigation-recast", "godot-nodes-scenes", "godot-physics",
+        "godot-resources", "godot-shaders", "godot-signals-groups", "godot-terrain3d",
+        "godot-ui-control", "godot-voxel-tools", "godot4-dev",
+    },
     "media-audio": {"algorithmic-art", "canvas-design", "edge-tts", "ffmpeg", "image-gen", "line-art-animation", "video-gen"},
     "minecraft": {"dual-viewport-ui", "mcfunction-builder", "minecraft-datapack", "minecraft-modding", "minecraft-resource-pack", "voxel-craft-cad"},
+    "threejs": {
+        "threejs-animation", "threejs-fundamentals", "threejs-geometry", "threejs-interaction",
+        "threejs-lighting", "threejs-loaders", "threejs-materials", "threejs-postprocessing",
+        "threejs-shaders",
+    },
+    "unity": {
+        "unity-animation", "unity-csharp-scripting", "unity-input-system",
+        "unity-physics", "unity-scriptableobjects",
+    },
+    "unreal": {
+        "unreal-behavior-trees", "unreal-blueprints", "unreal-cpp-gameplay",
+        "unreal-enhanced-input", "unreal-niagara", "unreal-packaging",
+    },
+    "verification-debugging": {
+        "debugging-and-error-recovery", "debugging-strategies", "parallel-debugging",
+        "playwright-best-practices", "test-driven-development", "verification-loop",
+        "webapp-testing",
+    },
     "web-dev": {
         "browser-automation", "create-design-md", "design-quality", "frontend-design",
         "modern-web-guidance", "schema-to-type", "supabase", "typescript-best-practices",
