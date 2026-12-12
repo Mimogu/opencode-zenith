@@ -214,7 +214,10 @@ for m in json.loads(sys.argv[2]):
 function allKnownModels() {
   const cats = ladders().categories || {};
   let declared = [];
-  try { declared = Object.keys(JSON.parse(fs.readFileSync(path.join(DIR, "opencode.json"), "utf-8")).providers?.omniroute?.models || {}).map((m) => `omniroute/${m}`); } catch {}
+  try {
+    const provs = JSON.parse(fs.readFileSync(path.join(DIR, "opencode.json"), "utf-8")).providers || {};
+    for (const p of ["omniroute", "explabs"]) declared.push(...Object.keys(provs[p]?.models || {}).map((m) => `${p}/${m}`));
+  } catch {}
   return [...new Set([...Object.values(cats).flat().filter(Boolean), ...declared])];
 }
 function resetSeconds(msg) {
@@ -222,8 +225,20 @@ function resetSeconds(msg) {
   if (!m || !(m[1] || m[2] || m[3])) return null;
   return (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
 }
-export function accountLimit(errMsg, models = allKnownModels(), now = new Date()) {
+// Experiential Labs (explabs/*): its free models share one account allowance (10 RPM, 1M tokens per UTC day).
+// Out of it -> 429 free_limit_reached; an account without a verified card -> 402 card_required ("Verify with a
+// payment method", 2026-12-02); a Free account has no credits to spill onto. Every explabs route is out alike.
+export const EXPLABS_ACCOUNT = /free_limit_reached|card_required|free_tier_requires_payment|verify with a payment method|insufficient[_ ](credits|balance)/i;
+export function accountLimit(errMsg, models = allKnownModels(), now = new Date(), current = "") {
   const msg = String(errMsg || "");
+  if (String(current).startsWith("explabs/") && EXPLABS_ACCOUNT.test(msg)) {
+    const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) / 1000;
+    // the daily cap resets at 00:00 UTC; a card problem needs the user, so rest 6 h and say so in the log
+    const daily = /free_limit_reached/i.test(msg) || !/card|payment method|credits|balance/i.test(msg);
+    return { what: daily ? "Experiential Labs free tier (daily limit)" : "Experiential Labs (account needs a verified card or credits)",
+      seconds: daily ? Math.max(60, Math.ceil(midnight - now.getTime() / 1000) + 60) : 6 * 3600,
+      models: models.filter((m) => m.startsWith("explabs/")) };
+  }
   if (/free-models-per-day|free model requests per day/i.test(msg)) {
     const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) / 1000;
     return { what: "OpenRouter free models (daily limit)", seconds: Math.max(60, Math.ceil(midnight - now.getTime() / 1000) + 60),
@@ -374,6 +389,8 @@ export default {
       } catch (e) { log(`big-input check failed: ${e.message}`); }
     });
 
+    const recentSwitch = new Map(); // sessionID -> { from, to, at }
+
     api.session.hook("retry", async (event) => {
       if (process.env.OPENCODE_NO_FAILOVER === "1") return;
       try {
@@ -382,6 +399,15 @@ export default {
         const errType = event.error?.type || "";
         const status = event.error?.status || 0;
         const errMsg = event.error?.message || "";
+
+        // Guard against in-flight retry loops (e.g. auto-compaction) that ignore switchModel and
+        // keep retrying the exact same failed model until OpenCode's max retry limit aborts.
+        const prevSw = recentSwitch.get(event.sessionID);
+        if (prevSw && prevSw.from === currentModel && Date.now() - prevSw.at < 15_000 && attempt >= 3) {
+          log(`${event.sessionID} in-flight retry stuck on ${currentModel} after switch to ${prevSw.to} (attempt ${attempt}) — stopping retry loop`);
+          if (event.decision) event.decision.retry = false;
+          return;
+        }
 
         // The free-tier allowance is account-wide: if every model in the chain is
         // free, we cannot fail over. If gateway/non-free fallbacks exist, jump to them.
@@ -412,9 +438,10 @@ export default {
         const isMissingKey = status === 401 && MISSING_KEY.test(errMsg);
         if (isMissingKey) missingKeyNotice(String(event.model?.providerID || event.providerID || "provider"), errMsg);
         const isModelUnavailable = status === 404 || MODEL_UNAVAILABLE.test(errMsg);
-        const isQuota = status === 429 || /rate limit|quota|too many/i.test(errMsg);
+        const isQuota = status === 429 || /rate limit|quota|too many/i.test(errMsg) ||
+          (currentModel.startsWith("explabs/") && EXPLABS_ACCOUNT.test(errMsg)); // its 402s are account-wide, not a bad request
         const isBlocked = status === 403 || /abusive traffic|not available.*network|forbidden/i.test(errMsg);
-        const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness/i.test(errMsg);
+        const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped/i.test(errMsg);
         const isInternal = status >= 500 || /internal|failed with http/i.test(errMsg) || isComboIssue;
         // "SSE read timed out": the provider stopped streaming mid-answer and chunkTimeout (opencode.json
         // providers.*.settings) aborted it (2026-11-18: one NVIDIA step stalled 332 s before that was set).
@@ -479,15 +506,18 @@ export default {
         if (!shouldFailover) return;
 
         // the free-tier cap is account-wide, not a property of this model
-        const acct = accountLimit(errMsg);
+        const acct = accountLimit(errMsg, allKnownModels(), new Date(), currentModel);
         if (acct) {
           coolAll(acct.models, errMsg, acct.seconds);
           log(`${acct.what} is out for every model (${acct.models.length} routes) for ${Math.round(acct.seconds / 60)} min; skipping them all`);
-        } else if (!isFreeCap && !isMissingKey) recordFailure(currentModel, errMsg); // a missing key is not the model's fault
+        } else if (!isFreeCap && !isMissingKey && !isModelUnavailable) {
+          // isModelUnavailable already ran coolAll(..., 21600); calling recordFailure here would overwrite 6h with 900s
+          recordFailure(currentModel, errMsg); // a missing key is not the model's fault
+        }
         // a strong model (own-machine / research / escalation turns) falls back to the next strong
         // route, not to whatever weak model follows it in the ladder (2026-11-06: Sonnet 429 ->
         // nemotron-super-vl at 60-94 s/step, then agnes-3.0-flash)
-        let next = isStrong(currentModel) ? strongModel(currentModel) : null;
+        let next = isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
         if (next && cooldownState()[next]?.cooldown_until > Date.now() / 1000) next = null;
         if (next) log(`strong model ${currentModel} failed: next strong route ${next}`);
         if (!next && isStrong(currentModel)) {
@@ -531,6 +561,8 @@ export default {
         } catch {}
 
         log(`failing over ${currentModel} -> ${next} (attempt ${attempt}, status ${status})`);
+        recentSwitch.set(event.sessionID, { from: currentModel, to: next, at: Date.now() });
+        if (recentSwitch.size > 300) recentSwitch.delete(recentSwitch.keys().next().value);
         await api.session.switchModel({ sessionID: event.sessionID, model: toModelObj(next) });
 
         const isPrimary = !event.agent || ["build", "primary", "architect", "planner"].includes(event.agent);

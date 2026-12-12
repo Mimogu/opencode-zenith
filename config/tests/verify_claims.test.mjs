@@ -92,9 +92,9 @@ test("reviewer replies: fenced, cut-off and single-quoted JSON still give a verd
 
 test("escalation target: the best measured model that is configured and not the current one", async () => {
   const { strongModel, honestReportNudge } = await import("../plugins/verify-claims/index.js");
-  const s = strongModel("opencode/nemotron-3.5-lightning-free");
+  const s = strongModel("opencode/nemotron-3.5-lightning-free", { cool: new Set() });
   expect(s).toMatch(/^omniroute\//);
-  expect(strongModel(s)).not.toBe(s);
+  expect(strongModel(s, { cool: new Set() })).not.toBe(s);
   expect(honestReportNudge()).toContain("Do not write Fixed, Done or Complete");
   expect(honestReportNudge("fix screen sharing in vesktop")).toContain("what you changed");
   expect(honestReportNudge("i want to buy a 1TB SSD for my laptop in egypt. what's the cheapest?")).toContain("final answer to their question");
@@ -239,8 +239,12 @@ test("every primary strong route cooling: the NVIDIA standby tier, not the weak 
   const { strongModel, standbyModels, isStrong } = await import("../plugins/context-engine/strong-model.mjs");
   const standby = standbyModels();
   if (!standby.length) return; // ranking without nvidia entries on this machine
-  const primaries = new Set(JSON.parse((await import("fs")).readFileSync(new URL("../opencode.json", import.meta.url), "utf-8")).providers?.omniroute?.models
-    ? Object.keys(JSON.parse((await import("fs")).readFileSync(new URL("../opencode.json", import.meta.url), "utf-8")).providers.omniroute.models).map((m) => `omniroute/${m}`) : []);
+  const fs = await import("fs");
+  const cfgUrl = fs.existsSync(new URL("../opencode.json", import.meta.url))
+    ? new URL("../opencode.json", import.meta.url)
+    : new URL("../opencode.json.template", import.meta.url);
+  const cfgJson = JSON.parse(fs.readFileSync(cfgUrl, "utf-8"));
+  const primaries = new Set(Object.keys(cfgJson.providers?.omniroute?.models || {}).map((m) => `omniroute/${m}`));
   const pick = strongModel("opencode/glm-5.3-flash-free", { avoidCooling: true, cool: primaries });
   expect(standby).toContain(pick);
   expect(isStrong(pick)).toBe(true);

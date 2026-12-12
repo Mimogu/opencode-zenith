@@ -42,9 +42,16 @@ test("injected skill matches the native skill tool shape", () => {
   expect([...loadedSkills([{ role: "tool", content: [{ type: "text", text: c }] }])]).toEqual(["demo"]);
 });
 
+const TEST_SKILL_DIRS = [
+  path.join(CFG, "skills"),
+  path.join(os.homedir(), ".agent-vault/skills/engineering"),
+  path.join(os.homedir(), ".agent-vault/skills/data-science"),
+  path.join(os.homedir(), ".agent-vault/skills/academic"),
+];
+
 test("named and routed skills are injected; oversize bodies fall back to a hint", async () => {
   const sk = new Skills({
-    skillsDirs: [path.join(CFG, "skills")],
+    skillsDirs: TEST_SKILL_DIRS,
     routesPath: path.join(CFG, "skill-routes.json"),
     vectorCache: path.join(TMP, "vec.json"),
   });
@@ -62,7 +69,7 @@ test("named and routed skills are injected; oversize bodies fall back to a hint"
 });
 
 test("short follow-ups keep the previous turn's skills; already-loaded skills are skipped", async () => {
-  const sk = new Skills({ skillsDirs: [path.join(CFG, "skills")], routesPath: path.join(CFG, "skill-routes.json"), vectorCache: path.join(TMP, "vec2.json") });
+  const sk = new Skills({ skillsDirs: TEST_SKILL_DIRS, routesPath: path.join(CFG, "skill-routes.json"), vectorCache: path.join(TMP, "vec2.json") });
   await sk.select("I have a merge conflict in package.json", { sessionID: "f" });
   const follow = await sk.select("ok go ahead", { sessionID: "f" });
   expect(follow.inject.map((i) => i.id)).toContain("git-conflict-resolver");
@@ -281,7 +288,7 @@ test("concurrent identical queries share one embedding request", async () => {
 
 test("learning: a prompt after which the agent loaded a skill becomes an example for it", () => {
   const learned = path.join(TMP, "learned.json");
-  const sk = new Skills({ skillsDirs: [path.join(CFG, "skills")], routesPath: path.join(CFG, "skill-routes.json"),
+  const sk = new Skills({ skillsDirs: TEST_SKILL_DIRS, routesPath: path.join(CFG, "skill-routes.json"),
     vectorCache: path.join(TMP, "vec3.json"), learnedPath: learned });
   sk.refresh();
   expect(sk.learn("docker-infra", "my compose stack keeps restarting the web container")).toBe(true);

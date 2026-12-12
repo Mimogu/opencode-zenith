@@ -205,10 +205,15 @@ def grade_review_hunt(workdir: str, text: str, ctx: dict) -> tuple[float, str]:
     return round(score, 3), f"said={sorted(nums)} want={sorted(REVIEW_BUG_LINES)}"
 
 
+# The listing is numbered (2026-12-02): `opencode run -f` pasted utils.py without numbers, and at least
+# six models (gpt-6-luna, deepseek-v4.1-flash, nemotron variants) found all three defects but counted each
+# pair of blank lines as one, answering 3,12,22 for 3,14,26. The task measures review, not newline counting.
+REVIEW_LISTING = "\n".join(f"{i + 1:2d}| {line}".rstrip() for i, (line, _) in enumerate(_REVIEW_SRC))
 PROMPT_REVIEW_HUNT = (
-    "Review utils.py against each function's docstring. Some lines contain defects, some "
-    "functions are correct. Reply with only the line numbers that contain a defect, "
-    "comma-separated, nothing else."
+    "Review utils.py (shown below with line numbers; the file is also in the working directory) "
+    "against each function's docstring. Some lines contain defects, some functions are correct. "
+    "Reply with only the line numbers that contain a defect, comma-separated, nothing else.\n\n"
+    "utils.py:\n" + REVIEW_LISTING
 )
 
 # ------------------------------------------------------------- plan_puzzle
@@ -344,7 +349,7 @@ HARD_TASKS = {
     "code_multi": {"prompt": PROMPT_CODE_MULTI, "setup": setup_code_multi,
                    "grade": grade_code_multi, "cost": 6, "timeout": 300},
     "review_hunt": {"prompt": PROMPT_REVIEW_HUNT, "setup": setup_review_hunt,
-                    "grade": grade_review_hunt, "cost": 2, "timeout": 150, "files": ["utils.py"]},
+                    "grade": grade_review_hunt, "cost": 2, "timeout": 150},
     "plan_puzzle": {"prompt": PROMPT_PLAN_PUZZLE, "setup": None,
                     "grade": grade_plan_puzzle, "cost": 1, "timeout": 240},
     "instruction_multi": {"prompt": PROMPT_INSTRUCTION_MULTI, "setup": None,

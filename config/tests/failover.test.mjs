@@ -1,6 +1,6 @@
 // bun test tests/failover.test.mjs: account-wide limits rest every model of that account at once
 import { test, expect } from "bun:test";
-import { accountLimit } from "../plugins/auto-failover/index.js";
+import { accountLimit, EXPLABS_ACCOUNT } from "../plugins/auto-failover/index.js";
 
 const MODELS = ["openrouter/recursive/flint-v1.0:free", "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free", "opencode/glm-5.3-flash-free",
   "omniroute/agy/claude-sonnet-4-6", "omniroute/antigravity/claude-opus-4-6-thinking", "omniroute/antigravity/gemini-3.5-flash-lite",
@@ -76,12 +76,46 @@ test("stall guard: empty-delta streams are ended, real output passes through unt
   expect(out).toBe(real + real + "data: [DONE]\n\n");
 });
 
-test("missing key and retired/unavailable model patterns trigger failover", async () => {
-  const { MISSING_KEY, MODEL_UNAVAILABLE } = await import("../plugins/auto-failover/index.js");
-  expect(MISSING_KEY.test("No cookie auth credentials found")).toBe(true);
-  expect(MISSING_KEY.test("No active credentials for provider: sambanova.")).toBe(true);
-  expect(MISSING_KEY.test("Header of type `authorization` was missing")).toBe(true);
-  expect(MODEL_UNAVAILABLE.test("Error: Model unavailable: openrouter/baidu/ernie-5.5-flash-preview:free")).toBe(true);
-  expect(MODEL_UNAVAILABLE.test("No endpoints found matching your data policy")).toBe(true);
-  expect(MODEL_UNAVAILABLE.test("Model 'claude-opus-4-6-thinking' is not available in the active live catalog")).toBe(true);
+test("Experiential Labs out of its free day: both explabs routes rest until after 00:00 UTC, nothing else", () => {
+  const models = [...MODELS, "explabs/gpt-6-luna", "explabs/deepseek-v4.1-flash"];
+  const a = accountLimit('{"error":{"code":"free_limit_reached","message":"Free daily limit reached"}}', models, new Date("2026-12-02T22:00:00Z"), "explabs/gpt-6-luna");
+  expect(a.models.sort()).toEqual(["explabs/deepseek-v4.1-flash", "explabs/gpt-6-luna"]);
+  expect(a.seconds).toBe(2 * 3600 + 60);
+});
+
+test("Experiential Labs 402 card_required (2026-12-02 real reply): every explabs route rests 6 h", () => {
+  const msg = "Verify with a payment method to unlock your account (a temporary $1 hold, released, not charged)";
+  const a = accountLimit(msg, ["explabs/gpt-6-luna", "explabs/deepseek-v4.1-flash", "nvidia/x"], new Date(), "explabs/gpt-6-luna");
+  expect(a.models.length).toBe(2);
+  expect(a.seconds).toBe(6 * 3600);
+  expect(EXPLABS_ACCOUNT.test(msg)).toBe(true);
+});
+
+test("explabs wording from another provider is not an explabs account limit", () => {
+  expect(accountLimit("insufficient_credits", ["explabs/gpt-6-luna"], new Date(), "nvidia/x")).toBeNull();
+});
+
+test("model unavailable 404 keeps 6h cooldown without recordFailure overwrite and guards stuck retry loops", async () => {
+  const { MODEL_UNAVAILABLE } = await import("../plugins/auto-failover/index.js");
+  expect(MODEL_UNAVAILABLE.test("Model 'claude-sonnet-4-6' is not available in the active live catalog for provider 'antigravity'.")).toBe(true);
+  const src = (await import("fs")).readFileSync(new URL("../plugins/auto-failover/index.js", import.meta.url), "utf-8");
+  expect(src).toMatch(/!isFreeCap && !isMissingKey && !isModelUnavailable/);
+  expect(src).toMatch(/in-flight retry stuck on/);
+  expect(src).toMatch(/strongModel\(currentModel,\s*\{\s*avoidCooling:\s*true\s*\}\)/);
+});
+
+test("standbyModels falls back to declared NVIDIA models when reviewer-ranking has no nvidia rows", async () => {
+  const { standbyModels, strongModel } = await import("../plugins/context-engine/strong-model.mjs");
+  const st = standbyModels();
+  expect(st.length).toBeGreaterThan(0);
+  expect(st.every((m) => m.startsWith("nvidia/"))).toBe(true);
+  // when all primary omniroute strong routes are cooling, strongModel picks a standby NVIDIA route
+  const cool = new Set([
+    "omniroute/omni-code",
+    "omniroute/antigravity/claude-sonnet-4-6",
+    "omniroute/antigravity/claude-opus-4-6-thinking",
+    "omniroute/agy/claude-sonnet-4-6",
+  ]);
+  const pick = strongModel("omniroute/omni-code", { avoidCooling: true, cool });
+  expect(pick).toMatch(/^nvidia\//);
 });

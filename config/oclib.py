@@ -532,7 +532,8 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
     capped_text = text.lower().startswith(("free usage limit", "error: free usage limit"))
 
     kind = ""
-    if "free usage limit" in err_l or "free-limit" in err_l or capped_text:
+    # explabs words its daily cap "free_limit_reached" (429); a Free account cannot spill onto credits
+    if "free usage limit" in err_l or "free-limit" in err_l or "free_limit_reached" in err_l or capped_text:
         kind = "free_limit"
     elif "rate limit" in err_l or "quota" in err_l or "429" in err_l:
         kind = "rate_limit"

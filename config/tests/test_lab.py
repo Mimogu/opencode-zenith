@@ -224,7 +224,7 @@ class TierTest(unittest.TestCase):
         with open(os.path.join(CFG, "ladders.json"), encoding="utf-8") as f:
             shipped = json.load(f)
         st = model_lab.lab_settings(shipped)
-        self.assertEqual(set(st["providers"]), {"opencode", "openrouter", "omniroute", "nvidia"})
+        self.assertEqual(set(st["providers"]), {"opencode", "openrouter", "omniroute", "nvidia", "explabs"})
         for prov in st["providers"]:
             self.assertGreater(st["budgets"][prov], 0, prov)
         self.assertGreater(st["provider_bias"]["opencode"], st["provider_bias"]["omniroute"])
@@ -240,15 +240,15 @@ class TierTest(unittest.TestCase):
         lad = oclib.load_ladders()
         lad["settings"]["providers"] = providers
         oclib.save_ladders(lad)
-        original, original_decl = oclib.list_models, model_lab.declared_omniroute
+        original, original_decl = oclib.list_models, model_lab.declared
         oclib.list_models = lambda: fake
-        model_lab.declared_omniroute = lambda: ["omniroute/omni-code", "omniroute/omni-image"]
+        model_lab.declared = lambda prov: {"omniroute": ["omniroute/omni-code", "omniroute/omni-image"]}.get(prov, [])
         try:
             args = argparse.Namespace(model=None, enable_paid=False, enable_omniroute=False,
                                       include_omniroute=False, all_free=False, include_paid=False)
             return model_lab.candidates(args)
         finally:
-            oclib.list_models, model_lab.declared_omniroute = original, original_decl
+            oclib.list_models, model_lab.declared = original, original_decl
 
     def test_candidates_cover_every_enabled_provider(self):
         pool = self._pool(["opencode", "openrouter", "omniroute"])
@@ -261,16 +261,33 @@ class TierTest(unittest.TestCase):
         lad = oclib.load_ladders()
         lad["settings"]["providers"] = ["opencode", "nvidia"]
         oclib.save_ladders(lad)
-        original, original_decl = oclib.list_models, model_lab.declared_nvidia
+        original, original_decl = oclib.list_models, model_lab.declared
         oclib.list_models = lambda: fake
-        model_lab.declared_nvidia = lambda: ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/gone/model"]
+        model_lab.declared = lambda prov: {"nvidia": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/gone/model"]}.get(prov, [])
         try:
             args = argparse.Namespace(model=None, enable_paid=False, enable_omniroute=False,
                                       include_omniroute=False, all_free=False, include_paid=False)
             pool = model_lab.candidates(args)
         finally:
-            oclib.list_models, model_lab.declared_nvidia = original, original_decl
+            oclib.list_models, model_lab.declared = original, original_decl
         self.assertCountEqual([m for m in pool if m.startswith("nvidia/")], ["nvidia/nvidia/nemotron-3-ultra-550b-a55b"])
+
+    def test_any_declared_provider_is_benched(self):
+        # explabs (and any later direct API) needs only a providers block plus settings.providers
+        fake = ["opencode/beam-free", "explabs/gpt-6-luna", "explabs/some-paid-model"]
+        lad = oclib.load_ladders()
+        lad["settings"]["providers"] = ["opencode", "explabs"]
+        oclib.save_ladders(lad)
+        original, original_decl = oclib.list_models, model_lab.declared
+        oclib.list_models = lambda: fake
+        model_lab.declared = lambda prov: {"explabs": ["explabs/gpt-6-luna"]}.get(prov, [])
+        try:
+            args = argparse.Namespace(model=None, enable_paid=False, enable_omniroute=False,
+                                      include_omniroute=False, all_free=False, include_paid=False)
+            pool = model_lab.candidates(args)
+        finally:
+            oclib.list_models, model_lab.declared = original, original_decl
+        self.assertCountEqual([m for m in pool if m.startswith("explabs/")], ["explabs/gpt-6-luna"])
 
     def test_candidates_respect_provider_setting(self):
         self.assertCountEqual(self._pool(["opencode"]),

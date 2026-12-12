@@ -949,19 +949,22 @@
       "opencode",
       "openrouter",
       "omniroute",
-      "nvidia"
+      "nvidia",
+      "explabs"
     ],
     "budgets": {
       "opencode": 14,
       "openrouter": 20,
       "omniroute": 24,
-      "nvidia": 60
+      "nvidia": 60,
+      "explabs": 10
     },
     "provider_bias": {
       "opencode": 8.0,
       "omniroute": 0.0,
       "openrouter": -2.0,
-      "nvidia": 4.0
+      "nvidia": 4.0,
+      "explabs": 2.0
     }
   },
   "meta": {

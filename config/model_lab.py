@@ -130,11 +130,14 @@ TASK_COST = {
 DEFAULT_BUDGET = 14          # assistant messages per daily round (opencode free tier)
 # Each provider has its own quota, so benching one never spends another's.
 # nvidia: NVIDIA NIM free API (40 req/min, 10,000 req/day per account), so its budget is not the constraint
-DEFAULT_BUDGETS = {"opencode": 14, "openrouter": 20, "omniroute": 24, "nvidia": 60}
-DEFAULT_PROVIDERS = ["opencode", "openrouter", "omniroute", "nvidia"]
+# explabs: Experiential Labs free tier, 10 req/min and 1M tokens/day shared by its free models
+# (~50 OpenCode steps), so the lab takes a small slice and leaves the rest for real sessions
+DEFAULT_BUDGETS = {"opencode": 14, "openrouter": 20, "omniroute": 24, "nvidia": 60, "explabs": 10}
+DEFAULT_PROVIDERS = ["opencode", "openrouter", "omniroute", "nvidia", "explabs"]
 # Added to a model's score when ranking, so a free OpenCode model wins near-ties.
 # nvidia sits between: free with a daily cap high enough for all-day use, but prompts are logged by NVIDIA
-DEFAULT_BIAS = {"opencode": 8.0, "omniroute": 0.0, "openrouter": -2.0, "nvidia": 4.0}
+# explabs: small daily cap and prompt capture on by default on Free, so below nvidia
+DEFAULT_BIAS = {"opencode": 8.0, "omniroute": 0.0, "openrouter": -2.0, "nvidia": 4.0, "explabs": 2.0}
 NON_CHAT = {"omniroute/omni-image"}
 # classifiers, guards and embedders are listed as free models but cannot run an agent turn
 NON_CHAT_RE = re.compile(r"(?i)(content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen)")
@@ -400,10 +403,10 @@ def candidates(args) -> list[str]:
         pool += [m for m in free if m.startswith("opencode/")]
     if "openrouter" in providers:
         pool += [m for m in free if m.startswith("openrouter/")]
-    if "omniroute" in providers:
-        pool += declared_omniroute()
-    if "nvidia" in providers:
-        pool += declared_nvidia()
+    # gateways and direct APIs (omniroute, nvidia, explabs, ...): only the models declared in
+    # opencode.json, since their live lists include guards, embedders and paid models
+    for prov in sorted(providers - {"opencode", "openrouter"}):
+        pool += declared(prov)
     if args.include_paid or settings.get("test_paid"):
         pool += [m for m in all_models if m.startswith("opencode/") and not oclib.is_free(m)]
 
@@ -717,7 +720,7 @@ def main() -> int:
     ap.add_argument("--include-paid", action="store_true")
     ap.add_argument("--model", action="append")
     ap.add_argument("--provider", action="append",
-                    help="only bench these providers this run (opencode, openrouter, omniroute, nvidia)")
+                    help="only bench these providers this run (opencode, openrouter, omniroute, nvidia, explabs)")
     ap.add_argument("--budget", type=int, default=None,
                     help="messages to spend per provider this round (default: settings.budgets)")
     ap.add_argument("--no-apply", action="store_true")

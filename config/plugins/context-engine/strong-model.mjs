@@ -25,15 +25,24 @@ function declaredModels(provider = "omniroute") {
 // then fell to the weak ladder; NVIDIA NIM's free tier is 10,000 requests/day. 2026-11-17 reviewer
 // scores: nemotron-3-ultra 0.71, nemotron-3.5-super-vl 0.71 (Claude Opus 0.82, Sonnet 0.67).
 const STANDBY_MIN = 0.7;
+const DEFAULT_STANDBY = [
+  "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+];
 export function standbyModels() {
   const declared = declaredModels("nvidia");
   try {
-    return (JSON.parse(fs.readFileSync(path.join(DIR, "state/reviewer-ranking.json"), "utf-8")).ranking || [])
+    const ranking = JSON.parse(fs.readFileSync(path.join(DIR, "state/reviewer-ranking.json"), "utf-8")).ranking || [];
+    const ranked = ranking
       .filter((r) => r.score >= STANDBY_MIN && /^nvidia:/.test(r.model))
       .sort((a, b) => b.score - a.score)
       .map((r) => `nvidia/${r.model.slice("nvidia:".length)}`)
       .filter((m) => declared.has(m));
-  } catch { return []; }
+    if (ranked.length) return ranked;
+    // Fallback when reviewer-ranking.json has no nvidia:* rows >= STANDBY_MIN (e.g. partial eval or
+    // shipped baseline where nemotron-3.5-super-vl scored 0.67): use declared NVIDIA standby models.
+    return DEFAULT_STANDBY.filter((m) => declared.has(m));
+  } catch { return DEFAULT_STANDBY.filter((m) => declared.has(m)); }
 }
 
 // Median seconds per step per model in real sessions of the last 3 days (OpenCode's own store,
