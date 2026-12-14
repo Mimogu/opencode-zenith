@@ -260,8 +260,17 @@ export default {
     const playbooks = new Playbooks(path.join(DIR, "playbooks.json"), path.join(DIR, "state/playbook-vectors.json"));
 
     const recall = new Recall(MEMORY_DB);
+    const vaultSkillsRoot = path.join(os.homedir(), ".agent-vault/skills");
+    let vaultDirs = [];
+    try {
+      if (fs.existsSync(vaultSkillsRoot)) {
+        vaultDirs = fs.readdirSync(vaultSkillsRoot, { withFileTypes: true })
+          .filter((e) => e.isDirectory() && e.name !== "core")
+          .map((e) => path.join(vaultSkillsRoot, e.name));
+      }
+    } catch {}
     const skills = new Skills({
-      skillsDirs: [path.join(DIR, "skills"), path.join(os.homedir(), ".agents/skills")],
+      skillsDirs: [path.join(DIR, "skills"), path.join(os.homedir(), ".agents/skills"), ...vaultDirs],
       routesPath: path.join(DIR, "skill-routes.json"),
       vectorCache: path.join(DIR, "state/skill-vectors.json"),
       examplesPath: path.join(DIR, "skill-examples.json"),

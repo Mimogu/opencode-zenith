@@ -326,25 +326,44 @@ DOMAINS = {
         "portfolio-project-builder", "pptx", "xlsx",
     },
     "gamedev-core": {
-        "audio-design", "camera-systems", "create-game-assets", "game-ai",
-        "game-feel", "game-ui-ux", "level-design", "performance-optimization",
+        "ai-behavior-trees-utility-ai", "audio-design", "camera-systems", "create-game-assets",
+        "dialogue-systems", "game-ai", "game-feel", "game-ui-ux", "input-systems", "level-design",
+        "performance-optimization", "physics-tuning", "procedural-gen", "procedural-sfx",
+        "save-systems", "shader-programming",
+    },
+    "gamedev-genres": {
+        "card-game", "fps-shooter", "platformer", "puzzle", "roguelike",
+        "rpg", "survival-crafting", "tower-defense", "visual-novel",
+    },
+    "gamedev-workflows": {
+        "game-docs", "game-jam", "itch-publish", "prototype-fast", "steam-publish",
     },
     "godot": {
-        "godot-3d-essentials", "godot-animation", "godot-effekseer", "godot-gdscript",
-        "godot-jolt-physics", "godot-navigation-recast", "godot-nodes-scenes", "godot-physics",
-        "godot-resources", "godot-shaders", "godot-signals-groups", "godot-terrain3d",
+        "godot-2d-movement", "godot-3d-essentials", "godot-animation", "godot-audio",
+        "godot-csharp", "godot-effekseer", "godot-export", "godot-gdscript",
+        "godot-gdscript-headless-testing", "godot-jolt-physics", "godot-multiplayer",
+        "godot-navigation-recast", "godot-nodes-scenes", "godot-physics", "godot-resources",
+        "godot-shaders", "godot-signals-groups", "godot-terrain3d", "godot-tilemap",
         "godot-ui-control", "godot-voxel-tools", "godot4-dev",
     },
     "media-audio": {"algorithmic-art", "canvas-design", "edge-tts", "ffmpeg", "image-gen", "line-art-animation", "video-gen"},
     "minecraft": {"dual-viewport-ui", "mcfunction-builder", "minecraft-datapack", "minecraft-modding", "minecraft-resource-pack", "voxel-craft-cad"},
+    "other-engines": {"bevy-ecs", "defold-core", "ebitengine-game", "love2d-core", "pygame-core"},
+    "roblox": {
+        "roblox-characters", "roblox-datastores", "roblox-luau", "roblox-networking",
+        "roblox-physics", "roblox-simulator-economy", "roblox-studio-dev",
+        "roblox-studio-workflow", "roblox-ui",
+    },
     "threejs": {
-        "threejs-animation", "threejs-fundamentals", "threejs-geometry", "threejs-interaction",
-        "threejs-lighting", "threejs-loaders", "threejs-materials", "threejs-postprocessing",
+        "threejs-animation", "threejs-fundamentals", "threejs-geometry", "threejs-gltf-loading",
+        "threejs-interaction", "threejs-lighting", "threejs-loaders", "threejs-materials",
+        "threejs-materials-lighting", "threejs-postprocessing", "threejs-scene-setup",
         "threejs-shaders",
     },
     "unity": {
-        "unity-animation", "unity-csharp-scripting", "unity-input-system",
-        "unity-physics", "unity-scriptableobjects",
+        "unity-animation", "unity-build-pipeline", "unity-build-size", "unity-csharp-scripting",
+        "unity-input-system", "unity-navmesh", "unity-physics", "unity-scriptableobjects",
+        "unity-tilemap-2d",
     },
     "unreal": {
         "unreal-behavior-trees", "unreal-blueprints", "unreal-cpp-gameplay",
@@ -360,6 +379,7 @@ DOMAINS = {
         "modern-web-guidance", "schema-to-type", "supabase", "typescript-best-practices",
         "web-artifacts-builder", "web-design-guidelines",
     },
+    "web-engines": {"phaser-arcade-physics", "phaser-core", "pixijs-rendering"},
 }
 
 def domain_for(name):

@@ -1,175 +1,146 @@
 ---
-name: godot-gdscript-headless-testing
+name: godot-gdscript
 description: >
-  Runs Godot 4.7 GDScript tests with godot --headless and a SceneTree runner that exits non-zero
-  on failure, so CI can gate merges. Owns Godot tests in CI. Use for GitHub Actions jobs or a
-  headless run that hangs or exits 0 despite SCRIPT ERROR lines. Not for export in CI
-  (`godot-export`), GDScript language (`godot-gdscript`) or Unity tests
-  (`unity-csharp-scripting`).
+  GDScript 2.0 for Godot 4.7: static typing, @export and @onready, await and coroutines, and
+  porting 3.x code. Use for .gd parse errors ("Cannot infer the type"), a coroutine that never
+  resumes, a null @onready variable or upgrade breakage. Not for signals (`godot-signals-groups`),
+  scenes (`godot-nodes-scenes`), C# (`godot-csharp`) or CI tests
+  (`godot-gdscript-headless-testing`).
 ---
 
-# Godot GDScript headless testing (4.x)
+# Godot GDScript (4.x)
 
-Run GDScript tests from a terminal or CI and get a process exit code that means something.
-Targets the **Godot 4.7** CLI; `--headless` is built into every 4.x editor binary.
-
-The one rule behind most of this skill: **Godot's exit code only reflects what your runner
-passes to `quit()`.** Script errors, `push_error()` and failed `assert()` calls do not make
-it non-zero, so the runner counts failures itself.
+Write typed GDScript that parses on the project's Godot version and behaves the way the
+engine schedules it, then prove every script compiles. Targets **Godot 4.7**; read
+`config/features` in `project.godot` and keep an older project on its own version.
 
 ## Workflow
 
-1. **Check the binary:** `godot --headless --version` prints a version and opens no window.
-2. **Import on every fresh checkout:** `godot --headless --path <project> --import`.
-   `.godot/` is normally not committed, so without it `class_name` types do not resolve
-   (`Identifier "X" not declared in the current scope`) and imported assets fail to load.
-3. **Write the runner as a `SceneTree` script** (Pattern 1). `_initialize()` runs before the
-   first frame and needs no `.tscn`.
-4. **Count failures with a helper and end with `quit(1 if failed > 0 else 0)`.** Do not fail
-   tests with bare `assert()`: in a debug build a failed assert stops `_initialize()` before
-   `quit()`, and the process never exits.
-5. **Run it:** `godot --headless --path <project> --script res://tests/test_runner.gd`
-   (an absolute path to a runner outside the project also works) and read the exit code.
-6. **In CI**, add the import step, a step timeout, and capture stdout and stderr to files
-   (Pattern 3).
-7. **Verify the runner itself before trusting a green run:** break one assertion on purpose
-   and confirm the exit code becomes 1, then put it back. A runner that always exits 0
-   passes CI forever.
-
-For quick smoke checks without a test file, run a scene for a few hundred frames and scan
-the log, since the exit code stays 0 after runtime errors:
-`godot --headless --path <project> --quit-after 300 res://main.tscn > run.log 2>&1`, then
-`grep -nE "SCRIPT ERROR|^ERROR:" run.log` (no match means clean).
+1. **Match the project's version and settings.** Check `config/features` and any
+   `debug/gdscript/warnings/*` entries in `project.godot`: a warning set to Error (2) fails the
+   parse, and `inference_on_variant` is an error by default.
+2. **Type by default.** Annotate members, parameters and returns; use `:=` only when the
+   right side has a static type (see Gotchas). Typed code catches mistakes at parse time and
+   runs faster.
+3. **Put code in the right callback.** `_init()`: no tree, no children. `_ready()`: after
+   the children, only the first time the node enters the tree (`request_ready()` re-arms
+   it). `_physics_process()`: movement and physics. `_process()`: visuals and UI.
+4. **Write coroutines defensively.** Anything after `await` may run frames later, or never.
+5. **Verify before you finish** (paths are relative to this skill's folder):
+   - On a fresh checkout, import first: `godot --headless --path <project> --import`.
+   - Run `godot --headless --path <project> --script <this skill>/assets/check_scripts_compile.gd`.
+     It loads every `.gd` with autoloads and `class_name` types registered; exit 1 lists each
+     `BROKEN` file under the engine's parse error and line. Fix the first error in a file
+     first; later ones are often follow-ons.
+   - Run the main scene briefly and read the log, because Godot exits 0 after runtime errors:
+     `godot --headless --path <project> --quit-after 300 > run.log 2>&1`, then
+     `grep -nE "SCRIPT ERROR|^ERROR:" run.log`.
+   - For behaviour, write a test with `godot-gdscript-headless-testing`. If
+     `godot-nodes-scenes` is installed,
+     `python3 ../godot-nodes-scenes/scripts/check_godot_project.py <project>` catches broken
+     `preload()`/`load()` paths.
 
 ## Patterns
 
-### 1. Minimal SceneTree test runner with a real exit code
+### 1. A typed node script
 
 ```gdscript
-# res://tests/test_runner.gd
-# godot --headless --path . --script res://tests/test_runner.gd
-extends SceneTree
+class_name Spinner
+extends Node2D
 
-var passed := 0
-var failed := 0
+@export var speed_deg: float = 90.0
+@export_range(0.0, 10.0, 0.5) var wobble := 2.0
+@onready var sprite: Sprite2D = $Sprite2D   # resolved just before _ready()
 
-func _initialize() -> void:
-    for t: String in ["test_add", "test_load"]:
-        if call(t) != true:                       # a runtime error returns false (or null), not true
-            failed += 1
-            push_error("FAIL %s: did not finish (runtime error?)" % t)
-    print("Results: %d passed, %d failed" % [passed, failed])
-    quit(1 if failed > 0 else 0)
+func _ready() -> void:
+    sprite.modulate = Color.AQUA
 
-func assert_eq(actual, expected, label: String) -> void:
-    if actual == expected:
-        passed += 1
-    else:
-        failed += 1
-        push_error("FAIL %s: expected %s, got %s" % [label, expected, actual])
-
-func test_add() -> bool:
-    assert_eq(2 + 2, 4, "add")
-    return true
-
-func test_load() -> bool:
-    assert_eq(load("res://icon.svg") != null, true, "icon loads")
-    return true
+func _process(delta: float) -> void:
+    rotation_degrees += speed_deg * delta
 ```
 
-Tests return `true` on their last line so a test that dies halfway is still counted:
-a runtime error such as calling a method on `null` aborts only that function, which hands
-its caller the default value (`false` for a `-> bool` test, `null` if untyped). For tests
-that `await`, use `await call(t)` in the loop.
-
-### 2. Tests that need a frame, a timer or a signal
+### 2. Typing values that come back as Variant
 
 ```gdscript
-extends SceneTree
+var scores: Dictionary[String, int] = {}      # typed dictionary, 4.4+
 
-var failed := 0
+func best(name: String) -> int:
+    var s: int = scores.get(name, 0)          # get() returns Variant: annotate, don't :=
+    return s
 
-func _initialize() -> void:
-    await run_tests()
-    print("Results: %d failed" % failed)
-    quit(1 if failed > 0 else 0)
-
-func run_tests() -> void:
-    await process_frame                 # root joins the tree on the first frame
-    var timer := Timer.new()
-    timer.one_shot = true
-    root.add_child(timer)
-    timer.start(0.1)
-    await timer.timeout
-    if not timer.is_stopped():
-        failed += 1
-        push_error("FAIL timer_fires_once")
-    timer.queue_free()
+func label_text() -> String:
+    var label := get_node_or_null("UI/Score") as Label   # returns Node: cast to type it
+    return label.text if label else ""
 ```
 
-`_initialize()` may `await`. Before the first `process_frame`, `root` is not inside the tree,
-so a `Timer` started there errors ("not inside the tree") and its `timeout` never fires.
+### 3. A coroutine that survives its node being freed
 
-### 3. CI step (GitHub Actions)
-
-```yaml
-- name: Import project (fresh checkout has no .godot/)
-  run: godot --headless --path . --import
-- name: Run GDScript tests
-  timeout-minutes: 5
-  run: godot --headless --path . --script res://tests/test_runner.gd > test.log 2> test.err
-- name: Show test output
-  if: always()
-  run: cat test.log test.err
+```gdscript
+func flash() -> void:
+    modulate = Color.RED
+    await get_tree().create_timer(0.2).timeout
+    if not is_inside_tree():
+        return          # removed while we waited (a freed node never gets here at all)
+    modulate = Color.WHITE
 ```
-
-The `run:` step fails on a non-zero exit code by itself; the discipline lives in the runner's
-`quit()`. `timeout-minutes` is a backstop for a hung `await`.
 
 ## Gotchas
 
-- **The job hangs until the CI timeout** → a failed bare `assert()` stopped `_initialize()`
-  before `quit()` (prints `SCRIPT ERROR: Assertion failed`); or an `await` waits on a signal
-  that never fires. Use the counter helper, and race long awaits against a timer.
-- **An `await` never returns and nothing errors** → the object that emits the signal, or the
-  node running the coroutine, was freed while waiting; Godot drops the coroutine silently.
-  Await `SceneTreeTimer`s (`create_timer()`), which the tree owns, for delays.
-- **Exit code 0 although checks failed** → the runner never calls `quit(1)`, or a test died
-  on a runtime error and was never counted (see Pattern 1's `call(t) != true` loop).
-- **Exit code 0 although the log shows `SCRIPT ERROR`** → expected: errors never change the
-  exit code. Scan logs of smoke runs with `grep`, as in the workflow.
-- **`--check-only` fails with `Identifier not found: SomeAutoload`** → `--check-only` parses a
-  single script without registering autoloads. Load scripts from a runner instead
-  (`godot-gdscript` ships a compile check that does).
-- **The log grep flags `ERROR: N resources still in use at exit`** → a resource the test
-  created or loaded is still referenced at shutdown. Free what the test created (or
-  `queue_free()` and wait a frame before `quit()`). Unfreed plain objects print
-  `WARNING: … ObjectDB instances were leaked at exit`, which the grep does not match. Neither
-  is a test failure, so filter the line if you must.
-- **`Identifier "X" not declared` or "No loader found" only in CI** → the import step is
-  missing.
-- **Nothing happens or the editor opens** → `--headless` is missing or the `--script` path is
-  wrong; `res://` paths resolve against `--path`.
-- **`The InputMap action "x" doesn't exist` in a test** → the action is not in
-  `project.godot`; tests that press inputs can add missing actions with
-  `InputMap.add_action()`, but the game needs the real Input Map entry.
-- **Output missing or out of order in PowerShell or some CI shells** → redirect stdout and
-  stderr to files and read them after the process exits, as in Pattern 3.
+- **`Cannot infer the type of "x" variable because the value doesn't have a set type`** →
+  `:=` got a Variant: an untyped function's return, an untyped `Dictionary`/`Array`
+  subscript, or a member of a value typed as a base class (`get_node("X").position`, since
+  `get_node()` returns `Node`). Write the type (`var p: Vector2 = ...`) or cast with `as`.
+- **`The variable type is being inferred from a Variant value`** → `max()`, `min()`,
+  `clamp()` and `abs()` return Variant, and this warning is an error by default. Use `maxi`,
+  `maxf`, `clampf`, `absf` and friends.
+- **Code after `await` never runs, with no error** → the object that emits the signal was
+  freed first (a `Timer` node, an enemy), or the awaiting node itself was freed. The
+  coroutine is dropped silently, so cleanup and `quit()` after it never happen. Await
+  `SceneTreeTimer`s for delays and check validity after waking (Pattern 3).
+- **`Identifier "X" not declared in the current scope` on a fresh clone or in CI** → the
+  `class_name` cache in `.godot/` does not exist yet. Run `--import` once.
+- **`--check-only` reports `Identifier not found: SomeAutoload`** → `--check-only` parses one
+  file without registering autoloads, so any script that names an autoload fails. Use the
+  bundled compile check instead.
+- **`Not all code paths return a value` after upgrading to 4.7** → an override now inherits
+  the parent method's return type even when it does not declare one. Return on every path.
+- **A setter stopped running after upgrading to 4.7** → assigning one element of a packed
+  array property (`points[0] = v`) no longer calls that property's setter. Reassign the
+  whole array.
+- **`@onready` variable is null** → the node path is wrong, or code ran before `_ready()`
+  (for example from `_init()` or a setter during scene load). Use `%UniqueName` for deep
+  nodes.
+- **`5 / 2 == 2`** → integer division truncates; write `5 / 2.0` or `float(a) / b`.
+- **3.x scripts do not parse** → `export`, `onready`, `tool` and `yield(obj, "sig")` became
+  `@export`, `@onready`, `@tool` and `await obj.sig`; `setget` became `set`/`get` blocks.
+  Signal `connect()` changes are in `godot-signals-groups`.
+
+## References
+
+- Read `references/annotations-and-typing.md` for the common `@export_*` variants, the
+  other annotations (`@tool`, `@icon`, `@rpc`, `@warning_ignore`, `@export_tool_button`,
+  `@export_storage`, `@abstract`), typed collections, and the full lifecycle order.
+- `assets/check_scripts_compile.gd` is the compile check used in step 5.
 
 ## Related skills
 
-- `godot-gdscript`: language rules, plus a compile check for every script in the project.
-- `godot-2d-movement`, `godot-animation`: ready-made headless tests for controllers and
-  animation states that plug into this runner.
-- `godot-export`: exporting builds in CI, a different `--headless` use.
+- `godot-signals-groups`: signals, Callables and groups.
+- `godot-nodes-scenes`: scene trees, instancing, autoloads and node paths.
+- `godot-resources`: custom `Resource` classes with `class_name`.
+- `godot-gdscript-headless-testing`: test runners and CI.
+- `godot-csharp`: the same engine through C#.
 
 ## Version notes
 
-Last verified: 2026-11-30 with a Godot 4.7.2 headless binary (every behaviour above was
-reproduced) and the 4.7.2 CLI help.
+Last verified: 2026-11-30 against the Godot 4.7.2 class reference, the 4.7 migration guide
+and a 4.7.2 headless run.
 
 - Godot 4.7.2 (August 2026) is the current stable release; 4.8 is at release candidate
   (RC 1, 2026-11-27).
+- Typed dictionaries exist since 4.4; `@abstract` classes and methods since 4.5.
+- 4.7 behaviour changes: override return-type inheritance, and packed-array element writes
+  no longer calling the property setter.
 - Sources: [Godot releases](https://github.com/godotengine/godot/releases),
-  [Command line tutorial](https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html),
-  [main.cpp @ 4.7.2](https://github.com/godotengine/godot/blob/4.7.2-stable/main/main.cpp).
+  [Upgrading to Godot 4.7](https://docs.godotengine.org/en/stable/tutorials/migrating/upgrading_to_godot_4.7.html),
+  [Static typing in GDScript](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/static_typing.html),
+  [GDScript warning settings](https://docs.godotengine.org/en/stable/tutorials/scripting/gdscript/warning_system.html).
