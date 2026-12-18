@@ -1,7 +1,7 @@
 ---
 description: Software architecture specialist for system design, scalability, and technical decision-making.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 permissions:
   - action: shell
     resource: "*"

@@ -118,13 +118,6 @@
     "dual-viewport-ui": [
       "\\b(dual[- ]viewport|2d and 3d|blueprint (view|canvas)|layer slic)"
     ],
-    "image-gen": [
-      "\\b(generate|create|make|draw|design|render)\\b(\\W+(?!(?:container|docker|disk|iso|base|vm|os|system)\\b)\\w+){0,4}\\W+(?<!(?:container|docker|disk|iso|base) )(image|picture|photo|illustration|logo|icon|wallpaper|artwork)s?\\b(?!\\W+(?:size|smaller|layer|build))"
-    ],
-    "video-gen": [
-      "\\b(generate|create|make|render)\\b(\\W+\\w+){0,6}\\W+clips?\\b",
-      "\\b(veo|seedance|text[- ]to[- ]video|image[- ]to[- ]video|ai[- ]generated video|video (model|placeholder|mockup))\\b"
-    ],
     "canvas-design": [
       "\\b(poster|flyer|banner|infographic|cover art)\\b"
     ],

@@ -51,10 +51,21 @@ echo "  [✓] Background services stopped."
 
 # 2. Remove helper scripts
 echo "[2/5] Removing Zenith binaries..."
-if [ -f "${HOME}/.local/bin/browser-ctl" ]; then
-  rm -f "${HOME}/.local/bin/browser-ctl"
-  echo "  [-] Removed ${HOME}/.local/bin/browser-ctl"
-fi
+for name in browser-ctl opencode-loop undo-list; do
+  helper="$HOME/.local/bin/$name"
+  if [ -L "$helper" ]; then
+    [ "$(readlink -m "$helper")" = "$CONFIG_DIR/bin/$name" ] || continue
+  else
+    [ -f "$helper" ] || continue
+    case "$name" in
+      undo-list) continue ;;
+      browser-ctl) grep -q '^"""browser-ctl: find the browsers installed' "$helper" || continue ;;
+      opencode-loop) grep -q '^"""opencode-loop: manage recurring and autonomous loop tasks for OpenCode' "$helper" || continue ;;
+    esac
+  fi
+  rm -f "$helper"
+  echo "  [-] Removed $helper"
+done
 if [ -f "${HOME}/.local/bin/opencode-stack" ]; then
   rm -f "${HOME}/.local/bin/opencode-stack"
   echo "  [-] Removed ${HOME}/.local/bin/opencode-stack"

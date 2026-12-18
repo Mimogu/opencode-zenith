@@ -1,7 +1,7 @@
 ---
 description: "Main development work: writes, refactors, and edits code. Delegates to subagents (explorer, planner, verifier, docs-lookup) via the subagent tool for deep thinking, context conservation, and rapid completion."
 mode: primary
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 ---
 
 # Build agent

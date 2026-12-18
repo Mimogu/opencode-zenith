@@ -7,7 +7,7 @@
 
 ## Master User Guide & Quick Reference
 
-OpenCode is optimized for high efficiency, deterministic accuracy, and token-saving operation across both local free models (8k–32k context) and frontier cloud models.
+OpenCode is optimized for high efficiency, deterministic accuracy, and token-saving operation across both local free models (8k–32k context) and frontier cloud models. This guide covers all 191 bundled skills (`config/skills/*/SKILL.md`) — what each does, when to use it, and a copy-paste prompt.
 
 ---
 
@@ -19,14 +19,14 @@ Slash commands are powerful operational modes that guide the agent through struc
 | :--- | :--- | :--- | :--- |
 | **`/plan <task>`** | **Plans Before Coding:** Deconstructs requirements, identifies architectural risks, breaks work into phases, and **waits for your confirmation** before modifying any code. | Use before starting any major feature, multi-file refactor, or complex change. | `/plan build a REST API endpoint for user profile pictures` |
 | **`/goal <task>`** | **Autonomous Objective Mode:** Runs persistently in a deep-dive execution loop. Tests, diagnoses, and iterates autonomously until the objective is objectively verified. | Use for long-running or overnight tasks where you want the agent to resolve all errors without stopping early. | `/goal fix all failing tests in the auth test suite and ensure clean build` |
-| **`/loop [interval] <task>`** | **Recurring & Self-Paced Loop:** Runs a prompt on a repeating interval (e.g. `/loop 30m <task>`) or in an autonomous continuous execution loop until stopped via `/stop`. | Use for periodic health checks, recurring scans, or tasks requiring continuous unattended execution without yielding. | `/loop 30m check system health and record to scan-report.md` |
-| **`/stop`** | **Halt Active Automations:** Immediately stops any running background loop, recurring schedule, or watchdog timer. | Use whenever you want to terminate an active `/loop` or periodic background task. | `/stop` |
+| **`/loop [interval] <task>`** | **Recurring & Self-Paced Loop:** Schedules `<task>` on a native automation cadence (e.g. `/loop 30m <task>`) via `tools.automation.create`, or runs it self-paced in the current session when no interval is given. Manage schedules with `/loop status` and `/loop pause\|resume\|delete\|update <name>`. | Use for periodic health checks, recurring scans, or tasks requiring continuous unattended execution without yielding. | `/loop 30m check system health and record to scan-report.md` |
+| **`/stop [pause\|delete] [name]`** | **Halt a /loop Automation:** Lists native automations and pauses the single match (or deletes it with `delete`); when zero or multiple match it asks for clarification and never claims everything is stopped. | Use whenever you want to terminate a `/loop` schedule; name the automation when several exist. | `/stop` |
 | **`/grill-me <idea>`** | **Design Alignment Interview:** Interactively grills you with 3–5 sharp architectural and edge-case questions to stress-test your design decisions before coding. | Use when you have a general idea but want to clarify edge cases, trade-offs, and UX decisions first. | `/grill-me migrate our state management from Redux to Zustand` |
 | **`/debug <issue>`** | **4-Phase Root-Cause Debugging:** Systematically gathers evidence, isolates the flaw, applies a surgical fix, and runs regression gates without speculative guessing. | Use whenever an error, crash, or unexpected behavior occurs in code. | `/debug why does the session token expire immediately on reload?` |
 | **`/verify`** | **Verification Loop:** Executes comprehensive validation across type-checks (`tsc`), linters (`eslint`), unit tests, integration tests, and build scripts. | Use before committing, creating a pull request, or declaring work finished. | `/verify ensure all TypeScript types and unit tests pass cleanly` |
 | **`/explore <topic>`** | **Codebase Reconnaissance:** Fast, read-only survey of repository structure, architecture patterns, and key entry points without modifying files. | Use when orienting yourself in a new repository or unfamiliar module. | `/explore find where user permissions are checked in the backend` |
 | **`/code-review [diff]`** | **Deep Quality & Security Audit:** Thoroughly inspects branches or diffs for security holes (OWASP), performance bottlenecks, and code smell. | Use before merging PRs or deploying code to production. | `/code-review audit the changes between main and feature/payments` |
-| **`/review-pr <pr#\|branch>`** | **Multi-Perspective PR Review:** Spawns specialized reviewers (`code-reviewer`, `comment-analyzer`, `pr-tester`) to audit pull requests. | Use to review external pull requests or cross-branch diffs thoroughly. | `/review-pr 42` |
+| **`/review-pr [number] [focus]`** | **Multi-Perspective PR Review:** Full adversarial PR review across security, tests, types, silent failures, and simplification, reporting only findings with confidence ≥ 80%. | Use to review external pull requests or cross-branch diffs thoroughly. | `/review-pr 142 focus on auth and migrations` |
 | **`/security-scan`** | **Vulnerability & Secret Scanner:** Runs AgentShield against agent, hook, MCP, permission, and secret attack surfaces. | Use to scan repositories for leaked API keys, unsafe file permissions, or command injection risks. | `/security-scan scan config and scripts for leaked credentials` |
 | **`/build-fix`** | **Surgical Compiler & Build Resolver:** Fixes TypeScript errors, missing dependencies, and build failures with minimal code churn. | Use when `npm run build`, `tsc`, or `cargo check` fails with syntax or type errors. | `/build-fix resolve all missing import and type errors in src/` |
 | **`/refactor-clean`** | **Dead Code & Duplication Cleaner:** Safely eliminates obsolete functions, unused variables, and duplicates without breaking public APIs. | Use to clean up technical debt and reduce codebase surface area after major features. | `/refactor-clean remove deprecated auth handlers in src/auth` |
@@ -42,8 +42,8 @@ Slash commands are powerful operational modes that guide the agent through struc
 | **`/eval [criteria]`** | **Acceptance Criteria Evaluator:** Tests implementation against formal test matrices and acceptance criteria. | Use before shipping releases to verify compliance with product requirements. | `/eval check if all endpoints return RFC 7807 error responses` |
 | **`/skill-create <name>`** | **Custom Skill Scaffolder:** Generates structured OpenCode skills with YAML frontmatter from repository workflows or git history. | Use when you want to bundle repeatable developer workflows into a reusable skill. | `/skill-create deploy-preview` |
 | **`/update-docs`** | **Documentation Synchronizer:** Automatically inspects recent codebase changes and synchronizes `README.md` and API documentation. | Use after major pull requests or breaking API changes. | `/update-docs synchronize README with new CLI flags` |
-| **`/img <prompt>`** | **AI Image Generation:** Formulates optimized prompts and routes them through free image backends (OVH, Pollinations, HuggingFace). | Use to generate UI mockups, icons, banners, or generative game textures. | `/img minimalist dark mode app icon for a database tool` |
-| **`/video <prompt>`** | **Programmatic Video Clip Generation:** Directs and synthesizes short video sequences via free generative video endpoints. | Use to render quick animation loops or preview clips. | `/video rotating 3D wireframe cube with neon lighting` |
+| **`/img <prompt>`** | **AI Image Generation:** Uses native generate_image. | Use for raster creation and editing. | `/img sunrise logo, 16:9` |
+| **`/video <prompt>`** | **AI Video Generation:** Uses native generate_video. | Use for short generated clips. | `/video waves rolling in, 5s` |
 
 ---
 
@@ -65,49 +65,37 @@ For **interactive, visual, or ephemeral tasks** (such as watching a video in a b
 
 ---
 
-### 3. Browser Remote Control Guide
+### 3. Browser, Search & Library Docs
 
-OpenCode provides dynamic browser capabilities split into two distinct modes:
+Zenith routes web work by job. Nothing here needs a browser started or stopped by hand as the default path:
 
-#### A. Desktop Remote Control (Real User Browser)
-When you want OpenCode to visually interact with your installed desktop browser (Brave, Chrome, Chromium, Firefox, Helium, etc.):
-* **Trigger Prompt**: Write *"remote control <browser-name> ..."*:
-  ```text
-  remote control brave to search youtube for miku dayo and play the first result #noreview
-  remote control chrome to open github.com/trending and list the top 3 repos #noreview
-  ```
-* **How It Works**: OpenCode dynamically boots the browser with its automation port (`browser-ctl start <browser>`), controls real tabs via MCP tools, and cleanly closes the desktop app when finished (`browser-ctl stop <browser>`).
+| Job | Tool |
+| :--- | :--- |
+| Discover sources | Native `websearch` (the shipped template sets its provider to Exa) |
+| Read a known URL / file | Native `webfetch` |
+| Advanced search or batch URL reads | Exa MCP (`web_search_exa` / `web_fetch_exa`) — discover signatures in Code Mode with `search({ namespace: "exa" })` |
+| Library / framework API documentation | Context7 MCP via the `docs-lookup` subagent |
+| Interactive or signed-in pages in your **real desktop browser** | `browse` MCP (local server `browse mcp`) through the OpenCode Browse extension you connect yourself. Confirm the requested browser is connected (check `browse` status); if it is not, stop and ask — never switch, stop, or restart browsers without permission. Work in a new tab and close only tabs you opened (the shipped `tab-guard` plugin enforces this; publish/send actions are held by `approval-gate` until you approve in chat). |
+| Inspect a page in the **Rune UI** | `rune` browser tools — discover with `search({ namespace: "rune", query: "browser" })` in Code Mode and use only returned paths/signatures, on the tab you selected |
+| Delegate a whole web task | The `browser` **subagent** (`config/agents/browser.md`): give it URL(s) + goal; it returns findings with evidence and artifact paths |
 
-#### B. Autonomous Internet Browsing & Search (Background Mode)
-When you want OpenCode to quietly browse documentation, search for bug fixes, or gather web information in the background without opening windows on your desktop:
-* **Trigger Prompt**: Write *"search the web..."* or *"find docs on..."*:
-  ```text
-  search the web to find how to configure systemd user services on Arch Linux
-  search the documentation for Bun v1.4 test runner flags
-  ```
-* **How It Works**: OpenCode routes these requests to **Exa websearch** or **Context7** tools, completely leaving your desktop undisturbed.
+The shipped `browser-ctl` helper (Linux: `~/.local/bin/browser-ctl`, copied by `install.sh`; source in `config/bin/browser-ctl`) **discovers and matches** installed browsers for routing (`list` / `status` / `match`, `--json` for the context engine). It is not the default way to drive the `browse` flow — that uses your already-connected browser.
 
----
+#### C. Image, video & scheduled automations (native tools, not skills)
+
+- **Images:** `/img <request>` calls the native `generate_image` tool once per image; **video:** `/video <request>` calls `generate_video`. The old `image-gen` / `video-gen` skills are retired (see `config/retired-skills.txt`) — there is no backend chain to fall back to, so report a tool failure instead of retrying other services. Editing existing files is still the `ffmpeg` skill.
+- **Automations:** `/loop` and `/stop` use only OpenCode's native `tools.automation.create/list/pause/resume/delete/update`. Never recreate scheduling with shell loops, sleeps, timers, or PID/state files, and never use the removed custom loop binary.
 
 ### 4. How to Invoke Any Skill in OpenCode (Progressive-Disclosure Vault)
 
-OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosure vault** at `~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md`, indexed by `~/.agent-vault/INDEX.md`. Only **8 universal `core/` skills** are auto-loaded in `~/.config/opencode/skills/` — the other 132 domain skills consume **zero upfront token budget** until you invoke them.
+OpenCode Zenith bundles **191 skills** (every `config/skills/<name>/SKILL.md`) and deploys them by platform:
 
-1. **Direct Invocation:** Mention any skill with `@<skill-name>`:
-   ```text
-   @docx create a summary report from notes.txt
-   @test-driven-development build a sliding-window rate limiter
-   @godot-shaders write a stylized water shader for Godot 4
-   @web-research search for the latest release notes of Astro 5.0
-   ```
-2. **Combining Slash Commands & Skills:**
-   ```text
-   /plan @docx create an executive financial report
-   /goal @ponytail simplify and refactor our auth middleware
-   ```
-3. **Browsing the Vault:** Open `~/.agent-vault/INDEX.md` (or ask the agent to check it) to discover domain skills across `verification-debugging/`, `gamedev-core/`, `godot/`, `unity/`, `unreal/`, `threejs/`, `minecraft/`, `data-science/`, `web-dev/`, `academic/`, `media-audio/`, and `engineering/`.
+- **Linux:** all 191 land in the progressive-disclosure vault at `~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md`, indexed by `~/.agent-vault/INDEX.md`. Only the **8 `core/` skills** are auto-loaded live (symlinks in `~/.config/opencode/skills/`): [`brainstorming`](#skill-brainstorming), [`code-review`](#skill-code-review), [`find-skills`](#skill-find-skills), [`git-workflow`](#skill-git-workflow), [`plans`](#skill-plans), [`skill-creator`](#skill-skill-creator), [`systematic-debugging`](#skill-systematic-debugging), [`verification-before-completion`](#skill-verification-before-completion). The other **183 bundled skills** are vault-only on Linux — invoke them by name and they're read on demand.
+- **Windows:** the installer copies the whole `config/` tree, so all 191 skill folders land live in `~/.config/opencode/skills/` (no vault sync, no domain folders). The 8 core skills are still the recommended always-available set.
 
----
+**Your own skills:** the 191 count excludes personal additions. Updates replace same-named bundled copies and remove retired folders listed in `config/retired-skills.txt` from the live skill directory, preserving retired skill symlinks. Linux archives old `image-gen` and `video-gen` vault copies under `~/.agent-vault/retired-*`. Back up any customized vault files separately before updating.
+
+**To invoke a skill:** type `@skill-name` followed by your request, e.g. `@svelte-best-practices build a form with runes`. Once invoked, the agent reads that skill's `SKILL.md` from the vault (Linux) or live folder (Windows) and follows it. The `context-engine` plugin may also surface a matched vault skill as a hint/snippet before you invoke it; full text is still loaded only on use.
 
 ## Quick Category Index
 
@@ -121,7 +109,7 @@ OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosu
 8. [Data Science, Analytics & Visualizations](#data-science-analytics-visualizations) *(12 skills)* — Exploratory data analysis, statistics, A/B testing, dashboards, machine learning, and plotting.
 9. [Web Research, Academic & Document Intelligence](#web-research-academic-document-intelligence) *(8 skills)* — Web queries, deep research dossiers, academic paper pipelines, and photo geolocation.
 10. [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) *(7 skills)* — Lifecycle planning, subagent task execution, prompt sharpening, and structured ideation.
-11. [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) *(50 skills)* — Game design & core systems, Godot 4 + add-ons, Unity, Unreal Engine, Three.js/WebGL, voxel/Minecraft tooling, AI image/video generation, FFmpeg, line-art animation, and generative art.
+11. [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) *(101 skills)* — Game design & core systems, Godot 4 + add-ons, Unity, Unreal Engine, Three.js/WebGL, voxel/Minecraft tooling, FFmpeg media editing, line-art animation, and generative art. (Image/video generation is a native tool, not a skill — see §3C.)
 12. [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) *(9 skills)* — Linux desktop control, browser automation, knowledge graphs, MCP builders, and memory tools.
 
 ---
@@ -219,7 +207,6 @@ OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosu
 ---
 
 <a id="web-frontend-ui-ux-design"></a>
-<a id="web-frontend-ui/ux-design"></a>
 ## 2. Web, Frontend & UI/UX Design
 
 *Tools and design standards for modern HTML/CSS, UI polish, design systems, and web widgets.*
@@ -1196,16 +1183,14 @@ OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosu
 <a id="creative-media-gaming-3d"></a>
 ## 11. Creative, Media, Gaming & 3D
 
-*AI image/video generation, video editing with FFmpeg, line-art animation, generative art, posters, Godot 4 game development (Jolt physics, navigation, Terrain3D, Voxel Tools, Effekseer VFX) and 3D voxel modelling.*
+*101 bundled skills: cross-engine game systems, genre & workflow guides, Godot 4 (core + Jolt/navigation/Terrain3D/Voxel/Effekseer specialties), Roblox, other engines, Three.js/Unity/Unreal/Minecraft, media editing (FFmpeg, line-art, algorithmic art, posters) and 3D voxel modelling. Image/video **generation** itself is a native tool, not a skill — see §3C. Grouped entries for the full bundled set are at the end of the detailed breakdown below.*
 
 ### 🧭 Which One Should I Pick? (Decision Guide)
 
 | If your goal is... | Choose this skill | Copy-Paste Example Prompt |
 | :--- | :--- | :--- |
-| Generating an image from a text prompt using free AI backends? | [`image-gen`](#skill-image-gen) | `@image-gen generate a cyberpunk city illustration` |
 | Editing an existing video/audio file (cut, captions, reframe, loudness, exports)? | [`ffmpeg`](#skill-ffmpeg) | `@ffmpeg cut clip.mp4 to 15 seconds and add burned-in captions` |
 | Animated line-art / ink illustrations (walking people, day-night scenes) as an SVG component or video? | [`line-art-animation`](#skill-line-art-animation) | `@line-art-animation a little ink scene of a baker opening his shop at dawn` |
-| Generating a short video clip from a text prompt? | [`video-gen`](#skill-video-gen) | `@video-gen generate a 5-second video clip` |
 | Creating interactive generative art, flow fields, or math patterns with p5.js? | [`algorithmic-art`](#skill-algorithmic-art) | `@algorithmic-art build a particle flow field in p5.js` |
 | Developing 2D/3D game mechanics or UI in Godot 4 with GDScript 2.0? | [`godot4-dev`](#skill-godot4-dev) | `@godot4-dev build a character controller script` |
 | Particle effects made in the Effekseer editor in a Godot game? | [`godot-effekseer`](#skill-godot-effekseer) | `@godot-effekseer add a slash effect when the sword hits an enemy` |
@@ -1234,7 +1219,7 @@ OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosu
 - **Source Folder:** [ffmpeg](../config/skills/ffmpeg)
 - **Upstream Repository:** [kajisho5/ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill) (MIT)
 - **What It Does:** 40+ deterministic Python scripts around local FFmpeg: cut, join, reframe/fit, speed, captions, overlays, silence removal, sync, loudness, HDR to SDR, platform exports and checks. Needs FFmpeg 6.1+ and Python 3.10+; no cloud, no pip packages.
-- **When to Use:** When you already have a video or audio file and want it edited or checked. For a brand-new clip from a text prompt use `video-gen`.
+- **When to Use:** When you already have a video or audio file and want it edited or checked. For a brand-new clip from a text prompt use `/video` (native `generate_video`).
 - **How it stays reliable on small models:** run the script with `--dry-run` first (prints the exact ffmpeg command, writes nothing), then for real, then verify with `scripts/probe.py` / `scripts/verify.py`.
 - **Most-used commands:**
   ```bash
@@ -1325,17 +1310,6 @@ OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosu
   @godot4-dev create a character controller script with double-jump in GDScript
   ```
 
-<a id="skill-image-gen"></a>
-#### `image-gen` — AI Image Generation via Free Backends
-- **Source Folder:** [image-gen](../config/skills/image-gen)
-- **Upstream Repository:** [anthropics/skills](https://github.com/anthropics/skills)
-- **What It Does:** Generates images from text prompts using available free backend providers (e.g., OVH AI, Pollinations, HuggingFace Flux/SD).
-- **When to Use:** When you need an image, avatar, illustration, or visual asset generated from a prompt.
-- **Example Prompt:**
-  ```text
-  @image-gen generate an illustration of a cozy cyberpunk coffee shop
-  ```
-
 <a id="skill-mcfunction-builder"></a>
 #### `mcfunction-builder` — Minecraft Inventory & Survival Math Calculator
 - **Source Folder:** [mcfunction-builder](../config/skills/mcfunction-builder)
@@ -1345,17 +1319,6 @@ OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosu
 - **Example Prompt:**
   ```text
   @mcfunction-builder calculate how many shulker boxes of cobblestone are needed for a 50x50 pyramid
-  ```
-
-<a id="skill-video-gen"></a>
-#### `video-gen` — AI Video Clip Generator
-- **Source Folder:** [video-gen](../config/skills/video-gen)
-- **Upstream Repository:** [anthropics/skills](https://github.com/anthropics/skills)
-- **What It Does:** Generates short animated video clips from text prompts: tier 1 Google Veo and tier 2 SeaDance through OmniRoute, tier 3 Hugging Face LTX-Video when a `generate-video` command is installed. Every tier's file is checked with ffprobe (a video stream and a length above zero) before it counts.
-- **When to Use:** When you need a short motion clip or visual video asset.
-- **Example Prompt:**
-  ```text
-  @video-gen generate a 5-second video of ocean waves crashing at sunset
   ```
 
 <a id="skill-voxel-craft-cad"></a>
@@ -1392,6 +1355,89 @@ OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosu
 
 #### Three.js & WebGL (`threejs/` — [cloudai-x/threejs-skills](https://github.com/cloudai-x/threejs-skills))
 - <a id="skill-threejs-fundamentals"></a>**[`threejs-fundamentals`](../config/skills/threejs-fundamentals)**, <a id="skill-threejs-geometry"></a>**[`threejs-geometry`](../config/skills/threejs-geometry)**, <a id="skill-threejs-materials"></a>**[`threejs-materials`](../config/skills/threejs-materials)**, <a id="skill-threejs-lighting"></a>**[`threejs-lighting`](../config/skills/threejs-lighting)**, <a id="skill-threejs-shaders"></a>**[`threejs-shaders`](../config/skills/threejs-shaders)**, <a id="skill-threejs-animation"></a>**[`threejs-animation`](../config/skills/threejs-animation)**, <a id="skill-threejs-postprocessing"></a>**[`threejs-postprocessing`](../config/skills/threejs-postprocessing)**, <a id="skill-threejs-interaction"></a>**[`threejs-interaction`](../config/skills/threejs-interaction)**, <a id="skill-threejs-loaders"></a>**[`threejs-loaders`](../config/skills/threejs-loaders)**.
+
+#### Bundled game-development skills — grouped entries (53)
+
+
+**Cross-engine game systems (additions)** (vault domain `gamedev-core`):
+
+- <a id="skill-ai-behavior-trees-utility-ai"></a> **[`ai-behavior-trees-utility-ai`](../config/skills/ai-behavior-trees-utility-ai)** — Engine-neutral behavior tree and utility AI code for NPCs in any language: Blackboard, reactive composites, decorators and response-curve scoring.
+- <a id="skill-dialogue-systems"></a> **[`dialogue-systems`](../config/skills/dialogue-systems)** — Builds engine-neutral branching dialogue with Ink, Yarn Spinner or a small JSON graph runner: lines, choices, conditions, variables and localization IDs.
+- <a id="skill-input-systems"></a> **[`input-systems`](../config/skills/input-systems)** — Engine-neutral input architecture with Godot InputMap code: named actions, stick deadzones, buffered presses and rebinding with conflict checks.
+- <a id="skill-physics-tuning"></a> **[`physics-tuning`](../config/skills/physics-tuning)** — Engine-neutral physics tuning with Godot checks: fixed timestep and interpolation, CCD against tunnelling, damping, solver iterations and collision layer matrices.
+- <a id="skill-procedural-gen"></a> **[`procedural-gen`](../config/skills/procedural-gen)** — Engine-neutral procedural generation in Python with Godot and Unity mappings: seeded RNG, dungeon layouts, wave function collapse, noise terrain and loot tables.
+- <a id="skill-procedural-sfx"></a> **[`procedural-sfx`](../config/skills/procedural-sfx)** — Studio-grade procedural game SFX synthesis and high-density combat mixing (bullet heavens, action roguelites, arcade games): 44.1 kHz biquad-filtered layered WAV synthesis (sub-bass thump, filtered transient, warm harmonic body, soft-clipping), pentatonic pickup chimes, Godot 4 SFX bus LowPass + Limiter DSP chain, per-SFX cooldown throttling, and tight pitch control.
+- <a id="skill-save-systems"></a> **[`save-systems`](../config/skills/save-systems)** — Engine-neutral save and load with Godot and Python code: what to serialize, slots and autosave, atomic writes and versioned migration.
+- <a id="skill-shader-programming"></a> **[`shader-programming`](../config/skills/shader-programming)** — Engine-neutral shader technique in GLSL with HLSL equivalents: how dissolve, outline, fresnel rim and post effects work, and porting GLSL to HLSL.
+
+**Genre design** (vault domain `gamedev-genres`):
+
+- <a id="skill-card-game"></a> **[`card-game`](../config/skills/card-game)** — Designs card games and deckbuilders in any engine: cards as data with one effect interpreter, deck zones, a trigger stack and seeded shuffles.
+- <a id="skill-fps-shooter"></a> **[`fps-shooter`](../config/skills/fps-shooter)** — Designs first-person shooter combat in any engine: hitscan vs projectiles, time-to-kill, damage falloff, recoil patterns, ADS sensitivity and lag-compensated hits.
+- <a id="skill-platformer"></a> **[`platformer`](../config/skills/platformer)** — Designs 2D platformers in any engine: jump feel (coyote time, jump buffering, variable height, fall gravity, corner correction), wall jumps, hazards, checkpoints and one-way platforms.
+- <a id="skill-puzzle"></a> **[`puzzle`](../config/skills/puzzle)** — Designs grid and logic puzzle games in any engine: match-3 cascades, Sokoban pushing, unique-solution grids (nonogram, Sudoku), exact undo and solver-checked levels.
+- <a id="skill-roguelike"></a> **[`roguelike`](../config/skills/roguelike)** — Designs run-based roguelikes and roguelites in any engine: run structure, permadeath, meta-progression, seeded and daily runs, turn order and symmetric field of view.
+- <a id="skill-rpg"></a> **[`rpg`](../config/skills/rpg)** — Designs RPG progression and combat numbers in any engine: stats with a modifier stack, XP curves, damage formulas, items and equipment (slots, rarity, affixes) and quests.
+- <a id="skill-survival-crafting"></a> **[`survival-crafting`](../config/skills/survival-crafting)** — Designs survival-crafting loops in any engine: gathering, recipes and tech trees, carry weight, spoilage, hunger and temperature, and base building.
+- <a id="skill-tower-defense"></a> **[`tower-defense`](../config/skills/tower-defense)** — Designs tower defense games in any engine: lane and maze pathing, wave pacing, targeting priorities, armoured and flying counters, and the gold economy, with a wave-curve checker.
+- <a id="skill-visual-novel"></a> **[`visual-novel`](../config/skills/visual-novel)** — Builds visual novels and choice-driven stories in Ren'Py or any engine: routes and endings, save-anywhere, backlog, skip-read-only and typewriter text.
+
+**Game workflows** (vault domain `gamedev-workflows`):
+
+- <a id="skill-game-docs"></a> **[`game-docs`](../config/skills/game-docs)** — Writes and maintains a game's design docs: a one-page GDD with a feature index and short feature notes, kept true to the code by a link and status checker.
+- <a id="skill-game-jam"></a> **[`game-jam`](../config/skills/game-jam)** — Plans and ships a game jam entry against a fixed deadline: reads the jam rules, scopes to the clock, keeps a cut list and checks the build before submitting.
+- <a id="skill-itch-publish"></a> **[`itch-publish`](../config/skills/itch-publish)** — Publishes and updates games on itch.io with the butler CLI: butler push to user/game:channel, channel platform tags, HTML5 builds, --userversion and CI uploads.
+- <a id="skill-prototype-fast"></a> **[`prototype-fast`](../config/skills/prototype-fast)** — Builds a throwaway playable prototype in about an hour to answer one question, usually "is this mechanic fun?": a one-question brief, a greybox, a debug HUD, a playtest and a keep, kill or retune call.
+- <a id="skill-steam-publish"></a> **[`steam-publish`](../config/skills/steam-publish)** — Publishes or updates a game on Steam with Steamworks and SteamPipe: depots, app_build .vdf scripts, steamcmd uploads, beta branches, SetLive, store review and Coming Soon.
+
+**Godot 4 (additions)** (vault domain `godot`):
+
+- <a id="skill-godot-2d-movement"></a> **[`godot-2d-movement`](../config/skills/godot-2d-movement)** — Godot 4.7 CharacterBody2D movement in GDScript: platformer run and jump, top-down 8-direction motion, slopes and one-way platforms, with a headless landing test.
+- <a id="skill-godot-audio"></a> **[`godot-audio`](../config/skills/godot-audio)** — Godot 4.7 audio APIs: AudioStreamPlayer 2D and 3D, the bus layout, AudioServer volume and mute, polyphony, looping imports and playback position for beat sync.
+- <a id="skill-godot-csharp"></a> **[`godot-csharp`](../config/skills/godot-csharp)** — C# and .NET in Godot 4.7: partial node classes, the PascalCase lifecycle, [Export] and [Signal], signals as C# events, the .csproj and calling GDScript.
+- <a id="skill-godot-export"></a> **[`godot-export`](../config/skills/godot-export)** — Exports Godot 4.7 projects: templates, export_presets.cfg for desktop, Web and Android, command-line exports and web COOP/COEP headers.
+- <a id="skill-godot-gdscript-headless-testing"></a> **[`godot-gdscript-headless-testing`](../config/skills/godot-gdscript-headless-testing)** — Runs Godot 4.7 GDScript tests with godot --headless and a SceneTree runner that exits non-zero on failure, so CI can gate merges.
+- <a id="skill-godot-multiplayer"></a> **[`godot-multiplayer`](../config/skills/godot-multiplayer)** — Godot 4.7 high-level multiplayer: ENet host and join, @rpc with rpc_id(), MultiplayerSpawner and MultiplayerSynchronizer, with a two-instance headless test.
+- <a id="skill-godot-tilemap"></a> **[`godot-tilemap`](../config/skills/godot-tilemap)** — Godot 4.7 tile maps with TileMapLayer and TileSet: atlas sources, data layers, terrain autotiling and set_cell or local_to_map at runtime.
+
+**Roblox** (vault domain `roblox`):
+
+- <a id="skill-roblox-characters"></a> **[`roblox-characters`](../config/skills/roblox-characters)** — Roblox player characters: CharacterAdded lifecycle, Humanoid and HumanoidRootPart, R6, R15 and custom rigs, respawn and Tools.
+- <a id="skill-roblox-datastores"></a> **[`roblox-datastores`](../config/skills/roblox-datastores)** — Roblox DataStoreService persistence: load on join, save on leave and BindToClose, UpdateAsync vs SetAsync, session locking and OrderedDataStore leaderboards.
+- <a id="skill-roblox-luau"></a> **[`roblox-luau`](../config/skills/roblox-luau)** — Roblox Luau scripting and code structure: services, Instances, Script vs LocalScript vs ModuleScript, the task library and typed Luau, with selene and luau-lsp checks.
+- <a id="skill-roblox-networking"></a> **[`roblox-networking`](../config/skills/roblox-networking)** — Roblox client-server networking and anti-exploit: RemoteEvent and RemoteFunction contracts, server authority, rate limits, hit validation and replication.
+- <a id="skill-roblox-physics"></a> **[`roblox-physics`](../config/skills/roblox-physics)** — Roblox physics and spatial queries: assemblies, constraints, collision groups, Raycast and Shapecast, and network ownership.
+- <a id="skill-roblox-simulator-economy"></a> **[`roblox-simulator-economy`](../config/skills/roblox-simulator-economy)** — Roblox simulator, tycoon and idle-game economies in Luau: upgrade cost curves, income per second, rebirth pacing, big-number formatting and paid-egg odds, with a Lune calculator.
+- <a id="skill-roblox-studio-dev"></a> **[`roblox-studio-dev`](../config/skills/roblox-studio-dev)** — Build, script, debug, and playtest Roblox games in Roblox Studio (running under Vinegar Flatpak on Linux) via the native lazy-loaded `roblox-studio` MCP server.
+- <a id="skill-roblox-studio-workflow"></a> **[`roblox-studio-workflow`](../config/skills/roblox-studio-workflow)** — Safely edits an existing Roblox place or Rojo project: finds the source of truth and proves changes with the right test mode or Studio MCP (execute_luau).
+- <a id="skill-roblox-ui"></a> **[`roblox-ui`](../config/skills/roblox-ui)** — Roblox UI with ScreenGui and PlayerGui: ResetOnSpawn, UDim2 scale and offset, UIListLayout flex, safe areas, StyleSheet, gamepad selection and touch controls.
+
+**Other engines** (vault domain `other-engines`):
+
+- <a id="skill-bevy-ecs"></a> **[`bevy-ecs`](../config/skills/bevy-ecs)** — Builds and debugs Bevy 0.20 games in Rust: components, Query and Commands systems, schedules, States, observers and headless tests.
+- <a id="skill-defold-core"></a> **[`defold-core`](../config/skills/defold-core)** — Builds and debugs Defold 1.14 games in Lua: collections, game objects, input focus, msg.post messaging, factories, collection proxies and Bob builds.
+- <a id="skill-ebitengine-game"></a> **[`ebitengine-game`](../config/skills/ebitengine-game)** — Creates, debugs and packages 2D games in Go with Ebitengine v2: a play-and-retry loop, input, pixel-art scaling, text, audio and desktop, WASM or mobile builds.
+- <a id="skill-love2d-core"></a> **[`love2d-core`](../config/skills/love2d-core)** — Builds and debugs LÖVE (Love2D) 11.x games in Lua: main.lua callbacks, conf.lua, fixed steps, crisp pixel-art scaling, love.filesystem saves and a scripted run.
+- <a id="skill-pygame-core"></a> **[`pygame-core`](../config/skills/pygame-core)** — Builds and debugs 2D games in Python with pygame-ce (imported as pygame): the event-update-draw loop, delta time, Surfaces and Rects, Sprite groups and headless tests.
+
+**Web engines** (vault domain `web-engines`):
+
+- <a id="skill-phaser-arcade-physics"></a> **[`phaser-arcade-physics`](../config/skills/phaser-arcade-physics)** — Phaser 4 Arcade Physics movement and collision: bodies, velocity, gravity, colliders vs overlaps, groups and bullet pools.
+- <a id="skill-phaser-core"></a> **[`phaser-core`](../config/skills/phaser-core)** — Sets up and debugs Phaser 4 games (and pinned Phaser 3.90): Game config, Scene lifecycle, the loader, scene transitions and Phaser 3 to 4 migration.
+- <a id="skill-pixijs-rendering"></a> **[`pixijs-rendering`](../config/skills/pixijs-rendering)** — Builds and debugs 2D browser game rendering with PixiJS v8: async init, Assets loading, the Container and Sprite scene graph, pointer dragging and v7-to-v8 migration.
+
+**Three.js (additions)** (vault domain `threejs`):
+
+- <a id="skill-threejs-gltf-loading"></a> **[`threejs-gltf-loading`](../config/skills/threejs-gltf-loading)** — Loads glTF/GLB models into three.js r187 and plays their animations: GLTFLoader, DRACO, Meshopt and KTX2 decoders, AnimationMixer cross-fades and SkeletonUtils clones.
+- <a id="skill-threejs-materials-lighting"></a> **[`threejs-materials-lighting`](../config/skills/threejs-materials-lighting)** — Lights and shades three.js r187 scenes: standard, physical and unlit materials, lights, shadows, HDR environment lighting and tone mapping.
+- <a id="skill-threejs-scene-setup"></a> **[`threejs-scene-setup`](../config/skills/threejs-scene-setup)** — Sets up and debugs a plain three.js r187 game or 3D scene: import maps, Scene, PerspectiveCamera and WebGLRenderer, setAnimationLoop with Timer, resize, OrbitControls and WebGPURenderer.
+
+**Unity (additions)** (vault domain `unity`):
+
+- <a id="skill-unity-build-pipeline"></a> **[`unity-build-pipeline`](../config/skills/unity-build-pipeline)** — Builds and ships Unity 6.3 LTS players: Build Profiles, IL2CPP vs Mono, managed stripping with link.xml, scripted BuildPlayer, Addressables and CI or headless builds.
+- <a id="skill-unity-build-size"></a> **[`unity-build-size`](../config/skills/unity-build-size)** — Finds and shrinks what makes a Unity 6.3 LTS build too big: Build Report reading, uncompressed textures, glTFast models, PCM audio and per-platform levers.
+- <a id="skill-unity-navmesh"></a> **[`unity-navmesh`](../config/skills/unity-navmesh)** — Unity 6.3 LTS pathfinding with the AI Navigation package: NavMeshSurface baking, NavMeshAgent, NavMeshLink jumps and runtime rebakes.
+- <a id="skill-unity-tilemap-2d"></a> **[`unity-tilemap-2d`](../config/skills/unity-tilemap-2d)** — Unity 6.3 LTS 2D tilemaps: the Tile Palette, Tilemap Collider 2D with a Composite Collider, Rule Tiles and runtime SetTile.
 
 ---
 
@@ -1555,147 +1601,200 @@ OpenCode Zenith deploys all **140 bundled skills** into a **progressive-disclosu
 
 ---
 
-## Alphabetical Index of All 140 Skills
+## Alphabetical Index of All 191 Skills
 
-| Skill | Folder |
-| :--- | :--- |
-| [`academic-paper`](#skill-academic-paper) | [`config/skills/academic-paper`](../config/skills/academic-paper) |
-| [`academic-paper-reviewer`](#skill-academic-paper-reviewer) | [`config/skills/academic-paper-reviewer`](../config/skills/academic-paper-reviewer) |
-| [`academic-pipeline`](#skill-academic-pipeline) | [`config/skills/academic-pipeline`](../config/skills/academic-pipeline) |
-| [`agentskills`](#skill-agentskills) | [`config/skills/agentskills`](../config/skills/agentskills) |
-| [`algorithmic-art`](#skill-algorithmic-art) | [`config/skills/algorithmic-art`](../config/skills/algorithmic-art) |
-| [`anti-sycophancy`](#skill-anti-sycophancy) | [`config/skills/anti-sycophancy`](../config/skills/anti-sycophancy) |
-| [`audio-design`](#skill-audio-design) | [`config/skills/audio-design`](../config/skills/audio-design) |
-| [`benchmark-checklist`](#skill-benchmark-checklist) | [`config/skills/benchmark-checklist`](../config/skills/benchmark-checklist) |
-| [`blast-radius`](#skill-blast-radius) | [`config/skills/blast-radius`](../config/skills/blast-radius) |
-| [`brainstorming`](#skill-brainstorming) | [`config/skills/brainstorming`](../config/skills/brainstorming) |
-| [`browser-automation`](#skill-browser-automation) | [`config/skills/browser-automation`](../config/skills/browser-automation) |
-| [`camera-systems`](#skill-camera-systems) | [`config/skills/camera-systems`](../config/skills/camera-systems) |
-| [`canvas-design`](#skill-canvas-design) | [`config/skills/canvas-design`](../config/skills/canvas-design) |
-| [`chisle`](#skill-chisle) | [`config/skills/chisle`](../config/skills/chisle) |
-| [`code-review`](#skill-code-review) | [`config/skills/code-review`](../config/skills/code-review) |
-| [`codebase-design`](#skill-codebase-design) | [`config/skills/codebase-design`](../config/skills/codebase-design) |
-| [`codebase-onboarding`](#skill-codebase-onboarding) | [`config/skills/codebase-onboarding`](../config/skills/codebase-onboarding) |
-| [`context-budget`](#skill-context-budget) | [`config/skills/context-budget`](../config/skills/context-budget) |
-| [`correct`](#skill-correct) | [`config/skills/correct`](../config/skills/correct) |
-| [`create-design-md`](#skill-create-design-md) | [`config/skills/create-design-md`](../config/skills/create-design-md) |
-| [`create-game-assets`](#skill-create-game-assets) | [`config/skills/create-game-assets`](../config/skills/create-game-assets) |
-| [`data-analyze`](#skill-data-analyze) | [`config/skills/data-analyze`](../config/skills/data-analyze) |
-| [`data-build-dashboard`](#skill-data-build-dashboard) | [`config/skills/data-build-dashboard`](../config/skills/data-build-dashboard) |
-| [`data-context-extractor`](#skill-data-context-extractor) | [`config/skills/data-context-extractor`](../config/skills/data-context-extractor) |
-| [`data-create-viz`](#skill-data-create-viz) | [`config/skills/data-create-viz`](../config/skills/data-create-viz) |
-| [`data-explore-data`](#skill-data-explore-data) | [`config/skills/data-explore-data`](../config/skills/data-explore-data) |
-| [`data-science-tutor`](#skill-data-science-tutor) | [`config/skills/data-science-tutor`](../config/skills/data-science-tutor) |
-| [`data-sql-queries`](#skill-data-sql-queries) | [`config/skills/data-sql-queries`](../config/skills/data-sql-queries) |
-| [`data-statistical-analysis`](#skill-data-statistical-analysis) | [`config/skills/data-statistical-analysis`](../config/skills/data-statistical-analysis) |
-| [`data-validate-data`](#skill-data-validate-data) | [`config/skills/data-validate-data`](../config/skills/data-validate-data) |
-| [`data-visualization`](#skill-data-visualization) | [`config/skills/data-visualization`](../config/skills/data-visualization) |
-| [`data-write-query`](#skill-data-write-query) | [`config/skills/data-write-query`](../config/skills/data-write-query) |
-| [`database-migrations`](#skill-database-migrations) | [`config/skills/database-migrations`](../config/skills/database-migrations) |
-| [`debugging-and-error-recovery`](#skill-debugging-and-error-recovery) | [`config/skills/debugging-and-error-recovery`](../config/skills/debugging-and-error-recovery) |
-| [`debugging-strategies`](#skill-debugging-strategies) | [`config/skills/debugging-strategies`](../config/skills/debugging-strategies) |
-| [`deep-research`](#skill-deep-research) | [`config/skills/deep-research`](../config/skills/deep-research) |
-| [`deployment-patterns`](#skill-deployment-patterns) | [`config/skills/deployment-patterns`](../config/skills/deployment-patterns) |
-| [`design-quality`](#skill-design-quality) | [`config/skills/design-quality`](../config/skills/design-quality) |
-| [`desktop-control`](#skill-desktop-control) | [`config/skills/desktop-control`](../config/skills/desktop-control) |
-| [`deslop`](#skill-deslop) | [`config/skills/deslop`](../config/skills/deslop) |
-| [`docker-infra`](#skill-docker-infra) | [`config/skills/docker-infra`](../config/skills/docker-infra) |
-| [`documentation-lookup`](#skill-documentation-lookup) | [`config/skills/documentation-lookup`](../config/skills/documentation-lookup) |
-| [`docx`](#skill-docx) | [`config/skills/docx`](../config/skills/docx) |
-| [`dual-viewport-ui`](#skill-dual-viewport-ui) | [`config/skills/dual-viewport-ui`](../config/skills/dual-viewport-ui) |
-| [`engineering-principles`](#skill-engineering-principles) | [`config/skills/engineering-principles`](../config/skills/engineering-principles) |
-| [`experiment-and-inference`](#skill-experiment-and-inference) | [`config/skills/experiment-and-inference`](../config/skills/experiment-and-inference) |
-| [`ffmpeg`](#skill-ffmpeg) | [`config/skills/ffmpeg`](../config/skills/ffmpeg) |
-| [`find-skills`](#skill-find-skills) | [`config/skills/find-skills`](../config/skills/find-skills) |
-| [`frontend-design`](#skill-frontend-design) | [`config/skills/frontend-design`](../config/skills/frontend-design) |
-| [`game-ai`](#skill-game-ai) | [`config/skills/game-ai`](../config/skills/game-ai) |
-| [`game-feel`](#skill-game-feel) | [`config/skills/game-feel`](../config/skills/game-feel) |
-| [`game-ui-ux`](#skill-game-ui-ux) | [`config/skills/game-ui-ux`](../config/skills/game-ui-ux) |
-| [`geo-sleuth`](#skill-geo-sleuth) | [`config/skills/geo-sleuth`](../config/skills/geo-sleuth) |
-| [`git-conflict-resolver`](#skill-git-conflict-resolver) | [`config/skills/git-conflict-resolver`](../config/skills/git-conflict-resolver) |
-| [`git-workflow`](#skill-git-workflow) | [`config/skills/git-workflow`](../config/skills/git-workflow) |
-| [`godot-3d-essentials`](#skill-godot-3d-essentials) | [`config/skills/godot-3d-essentials`](../config/skills/godot-3d-essentials) |
-| [`godot-animation`](#skill-godot-animation) | [`config/skills/godot-animation`](../config/skills/godot-animation) |
-| [`godot-effekseer`](#skill-godot-effekseer) | [`config/skills/godot-effekseer`](../config/skills/godot-effekseer) |
-| [`godot-gdscript`](#skill-godot-gdscript) | [`config/skills/godot-gdscript`](../config/skills/godot-gdscript) |
-| [`godot-jolt-physics`](#skill-godot-jolt-physics) | [`config/skills/godot-jolt-physics`](../config/skills/godot-jolt-physics) |
-| [`godot-navigation-recast`](#skill-godot-navigation-recast) | [`config/skills/godot-navigation-recast`](../config/skills/godot-navigation-recast) |
-| [`godot-nodes-scenes`](#skill-godot-nodes-scenes) | [`config/skills/godot-nodes-scenes`](../config/skills/godot-nodes-scenes) |
-| [`godot-physics`](#skill-godot-physics) | [`config/skills/godot-physics`](../config/skills/godot-physics) |
-| [`godot-resources`](#skill-godot-resources) | [`config/skills/godot-resources`](../config/skills/godot-resources) |
-| [`godot-shaders`](#skill-godot-shaders) | [`config/skills/godot-shaders`](../config/skills/godot-shaders) |
-| [`godot-signals-groups`](#skill-godot-signals-groups) | [`config/skills/godot-signals-groups`](../config/skills/godot-signals-groups) |
-| [`godot-terrain3d`](#skill-godot-terrain3d) | [`config/skills/godot-terrain3d`](../config/skills/godot-terrain3d) |
-| [`godot-ui-control`](#skill-godot-ui-control) | [`config/skills/godot-ui-control`](../config/skills/godot-ui-control) |
-| [`godot-voxel-tools`](#skill-godot-voxel-tools) | [`config/skills/godot-voxel-tools`](../config/skills/godot-voxel-tools) |
-| [`godot4-dev`](#skill-godot4-dev) | [`config/skills/godot4-dev`](../config/skills/godot4-dev) |
-| [`graphify`](#skill-graphify) | [`config/skills/graphify`](../config/skills/graphify) |
-| [`image-gen`](#skill-image-gen) | [`config/skills/image-gen`](../config/skills/image-gen) |
-| [`level-design`](#skill-level-design) | [`config/skills/level-design`](../config/skills/level-design) |
-| [`line-art-animation`](#skill-line-art-animation) | [`config/skills/line-art-animation`](../config/skills/line-art-animation) |
-| [`markitdown`](#skill-markitdown) | [`config/skills/markitdown`](../config/skills/markitdown) |
-| [`mcfunction-builder`](#skill-mcfunction-builder) | [`config/skills/mcfunction-builder`](../config/skills/mcfunction-builder) |
-| [`mcp-builder`](#skill-mcp-builder) | [`config/skills/mcp-builder`](../config/skills/mcp-builder) |
-| [`memory-import`](#skill-memory-import) | [`config/skills/memory-import`](../config/skills/memory-import) |
-| [`ml-workflow`](#skill-ml-workflow) | [`config/skills/ml-workflow`](../config/skills/ml-workflow) |
-| [`modern-web-guidance`](#skill-modern-web-guidance) | [`config/skills/modern-web-guidance`](../config/skills/modern-web-guidance) |
-| [`no-comments`](#skill-no-comments) | [`config/skills/no-comments`](../config/skills/no-comments) |
-| [`output-skill`](#skill-output-skill) | [`config/skills/output-skill`](../config/skills/output-skill) |
-| [`owasp-security`](#skill-owasp-security) | [`config/skills/owasp-security`](../config/skills/owasp-security) |
-| [`parallel-debugging`](#skill-parallel-debugging) | [`config/skills/parallel-debugging`](../config/skills/parallel-debugging) |
-| [`pdf`](#skill-pdf) | [`config/skills/pdf`](../config/skills/pdf) |
-| [`performance-optimization`](#skill-performance-optimization) | [`config/skills/performance-optimization`](../config/skills/performance-optimization) |
-| [`performance-profiling`](#skill-performance-profiling) | [`config/skills/performance-profiling`](../config/skills/performance-profiling) |
-| [`plans`](#skill-plans) | [`config/skills/plans`](../config/skills/plans) |
-| [`playwright-best-practices`](#skill-playwright-best-practices) | [`config/skills/playwright-best-practices`](../config/skills/playwright-best-practices) |
-| [`ponytail`](#skill-ponytail) | [`config/skills/ponytail`](../config/skills/ponytail) |
-| [`ponytail-debt`](#skill-ponytail-debt) | [`config/skills/ponytail-debt`](../config/skills/ponytail-debt) |
-| [`portfolio-project-builder`](#skill-portfolio-project-builder) | [`config/skills/portfolio-project-builder`](../config/skills/portfolio-project-builder) |
-| [`pptx`](#skill-pptx) | [`config/skills/pptx`](../config/skills/pptx) |
-| [`production-hardening`](#skill-production-hardening) | [`config/skills/production-hardening`](../config/skills/production-hardening) |
-| [`publishing-release`](#skill-publishing-release) | [`config/skills/publishing-release`](../config/skills/publishing-release) |
-| [`rea`](#skill-rea) | [`config/skills/rea`](../config/skills/rea) |
-| [`ruflo`](#skill-ruflo) | [`config/skills/ruflo`](../config/skills/ruflo) |
-| [`schema-to-type`](#skill-schema-to-type) | [`config/skills/schema-to-type`](../config/skills/schema-to-type) |
-| [`sharpen`](#skill-sharpen) | [`config/skills/sharpen`](../config/skills/sharpen) |
-| [`skill-creator`](#skill-skill-creator) | [`config/skills/skill-creator`](../config/skills/skill-creator) |
-| [`sr-screener`](#skill-sr-screener) | [`config/skills/sr-screener`](../config/skills/sr-screener) |
-| [`subagent-driven-development`](#skill-subagent-driven-development) | [`config/skills/subagent-driven-development`](../config/skills/subagent-driven-development) |
-| [`supabase`](#skill-supabase) | [`config/skills/supabase`](../config/skills/supabase) |
-| [`systematic-debugging`](#skill-systematic-debugging) | [`config/skills/systematic-debugging`](../config/skills/systematic-debugging) |
-| [`test-driven-development`](#skill-test-driven-development) | [`config/skills/test-driven-development`](../config/skills/test-driven-development) |
-| [`test-quality`](#skill-test-quality) | [`config/skills/test-quality`](../config/skills/test-quality) |
-| [`thermo-nuclear-code-quality-review`](#skill-thermo-nuclear-code-quality-review) | [`config/skills/thermo-nuclear-code-quality-review`](../config/skills/thermo-nuclear-code-quality-review) |
-| [`thermo-nuclear-review`](#skill-thermo-nuclear-review) | [`config/skills/thermo-nuclear-review`](../config/skills/thermo-nuclear-review) |
-| [`thermos`](#skill-thermos) | [`config/skills/thermos`](../config/skills/thermos) |
-| [`threejs-animation`](#skill-threejs-animation) | [`config/skills/threejs-animation`](../config/skills/threejs-animation) |
-| [`threejs-fundamentals`](#skill-threejs-fundamentals) | [`config/skills/threejs-fundamentals`](../config/skills/threejs-fundamentals) |
-| [`threejs-geometry`](#skill-threejs-geometry) | [`config/skills/threejs-geometry`](../config/skills/threejs-geometry) |
-| [`threejs-interaction`](#skill-threejs-interaction) | [`config/skills/threejs-interaction`](../config/skills/threejs-interaction) |
-| [`threejs-lighting`](#skill-threejs-lighting) | [`config/skills/threejs-lighting`](../config/skills/threejs-lighting) |
-| [`threejs-loaders`](#skill-threejs-loaders) | [`config/skills/threejs-loaders`](../config/skills/threejs-loaders) |
-| [`threejs-materials`](#skill-threejs-materials) | [`config/skills/threejs-materials`](../config/skills/threejs-materials) |
-| [`threejs-postprocessing`](#skill-threejs-postprocessing) | [`config/skills/threejs-postprocessing`](../config/skills/threejs-postprocessing) |
-| [`threejs-shaders`](#skill-threejs-shaders) | [`config/skills/threejs-shaders`](../config/skills/threejs-shaders) |
-| [`typescript-best-practices`](#skill-typescript-best-practices) | [`config/skills/typescript-best-practices`](../config/skills/typescript-best-practices) |
-| [`unity-animation`](#skill-unity-animation) | [`config/skills/unity-animation`](../config/skills/unity-animation) |
-| [`unity-csharp-scripting`](#skill-unity-csharp-scripting) | [`config/skills/unity-csharp-scripting`](../config/skills/unity-csharp-scripting) |
-| [`unity-input-system`](#skill-unity-input-system) | [`config/skills/unity-input-system`](../config/skills/unity-input-system) |
-| [`unity-physics`](#skill-unity-physics) | [`config/skills/unity-physics`](../config/skills/unity-physics) |
-| [`unity-scriptableobjects`](#skill-unity-scriptableobjects) | [`config/skills/unity-scriptableobjects`](../config/skills/unity-scriptableobjects) |
-| [`unreal-behavior-trees`](#skill-unreal-behavior-trees) | [`config/skills/unreal-behavior-trees`](../config/skills/unreal-behavior-trees) |
-| [`unreal-blueprints`](#skill-unreal-blueprints) | [`config/skills/unreal-blueprints`](../config/skills/unreal-blueprints) |
-| [`unreal-cpp-gameplay`](#skill-unreal-cpp-gameplay) | [`config/skills/unreal-cpp-gameplay`](../config/skills/unreal-cpp-gameplay) |
-| [`unreal-enhanced-input`](#skill-unreal-enhanced-input) | [`config/skills/unreal-enhanced-input`](../config/skills/unreal-enhanced-input) |
-| [`unreal-niagara`](#skill-unreal-niagara) | [`config/skills/unreal-niagara`](../config/skills/unreal-niagara) |
-| [`unreal-packaging`](#skill-unreal-packaging) | [`config/skills/unreal-packaging`](../config/skills/unreal-packaging) |
-| [`using-git-worktrees`](#skill-using-git-worktrees) | [`config/skills/using-git-worktrees`](../config/skills/using-git-worktrees) |
-| [`verification-before-completion`](#skill-verification-before-completion) | [`config/skills/verification-before-completion`](../config/skills/verification-before-completion) |
-| [`verification-loop`](#skill-verification-loop) | [`config/skills/verification-loop`](../config/skills/verification-loop) |
-| [`video-gen`](#skill-video-gen) | [`config/skills/video-gen`](../config/skills/video-gen) |
-| [`voxel-craft-cad`](#skill-voxel-craft-cad) | [`config/skills/voxel-craft-cad`](../config/skills/voxel-craft-cad) |
-| [`web-artifacts-builder`](#skill-web-artifacts-builder) | [`config/skills/web-artifacts-builder`](../config/skills/web-artifacts-builder) |
-| [`web-design-guidelines`](#skill-web-design-guidelines) | [`config/skills/web-design-guidelines`](../config/skills/web-design-guidelines) |
-| [`web-research`](#skill-web-research) | [`config/skills/web-research`](../config/skills/web-research) |
-| [`webapp-testing`](#skill-webapp-testing) | [`config/skills/webapp-testing`](../config/skills/webapp-testing) |
-| [`xlsx`](#skill-xlsx) | [`config/skills/xlsx`](../config/skills/xlsx) |
+Every bundled `config/skills/<name>/SKILL.md`, A–Z. **Vault domain** is the Linux installer's `domain_for()` folder under `~/.agent-vault/skills/` (bundled skills the installer doesn't list fall back to `engineering`); on Windows all 191 folders are copied live to `~/.config/opencode/skills/` instead. **Core** rows are the 8 auto-loaded skills; all other rows are vault-only on Linux until invoked.
+
+| Skill | Linux vault domain | Install status | Bundled folder | Catalog category |
+| :--- | :--- | :--- | :--- | :--- |
+| [`academic-paper`](#skill-academic-paper) | `academic` | vault (Linux) / copied (Windows) | [academic-paper](../config/skills/academic-paper) | [Category](#skill-academic-paper) |
+| [`academic-paper-reviewer`](#skill-academic-paper-reviewer) | `academic` | vault (Linux) / copied (Windows) | [academic-paper-reviewer](../config/skills/academic-paper-reviewer) | [Category](#skill-academic-paper-reviewer) |
+| [`academic-pipeline`](#skill-academic-pipeline) | `academic` | vault (Linux) / copied (Windows) | [academic-pipeline](../config/skills/academic-pipeline) | [Category](#skill-academic-pipeline) |
+| [`agentskills`](#skill-agentskills) | `engineering` | vault (Linux) / copied (Windows) | [agentskills](../config/skills/agentskills) | [Category](#skill-agentskills) |
+| [`ai-behavior-trees-utility-ai`](#skill-ai-behavior-trees-utility-ai) | `gamedev-core` | vault (Linux) / copied (Windows) | [ai-behavior-trees-utility-ai](../config/skills/ai-behavior-trees-utility-ai) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`algorithmic-art`](#skill-algorithmic-art) | `media-audio` | vault (Linux) / copied (Windows) | [algorithmic-art](../config/skills/algorithmic-art) | [Category](#skill-algorithmic-art) |
+| [`anti-sycophancy`](#skill-anti-sycophancy) | `engineering` | vault (Linux) / copied (Windows) | [anti-sycophancy](../config/skills/anti-sycophancy) | [Category](#skill-anti-sycophancy) |
+| [`audio-design`](#skill-audio-design) | `gamedev-core` | vault (Linux) / copied (Windows) | [audio-design](../config/skills/audio-design) | [Category](#skill-audio-design) |
+| [`benchmark-checklist`](#skill-benchmark-checklist) | `engineering` | vault (Linux) / copied (Windows) | [benchmark-checklist](../config/skills/benchmark-checklist) | [Category](#skill-benchmark-checklist) |
+| [`bevy-ecs`](#skill-bevy-ecs) | `other-engines` | vault (Linux) / copied (Windows) | [bevy-ecs](../config/skills/bevy-ecs) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`blast-radius`](#skill-blast-radius) | `engineering` | vault (Linux) / copied (Windows) | [blast-radius](../config/skills/blast-radius) | [Category](#skill-blast-radius) |
+| [`brainstorming`](#skill-brainstorming) | `core` | core (auto-loaded) | [brainstorming](../config/skills/brainstorming) | [Category](#skill-brainstorming) |
+| [`browser-automation`](#skill-browser-automation) | `web-dev` | vault (Linux) / copied (Windows) | [browser-automation](../config/skills/browser-automation) | [Category](#skill-browser-automation) |
+| [`camera-systems`](#skill-camera-systems) | `gamedev-core` | vault (Linux) / copied (Windows) | [camera-systems](../config/skills/camera-systems) | [Category](#skill-camera-systems) |
+| [`canvas-design`](#skill-canvas-design) | `media-audio` | vault (Linux) / copied (Windows) | [canvas-design](../config/skills/canvas-design) | [Category](#skill-canvas-design) |
+| [`card-game`](#skill-card-game) | `gamedev-genres` | vault (Linux) / copied (Windows) | [card-game](../config/skills/card-game) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`chisle`](#skill-chisle) | `engineering` | vault (Linux) / copied (Windows) | [chisle](../config/skills/chisle) | [Category](#skill-chisle) |
+| [`code-review`](#skill-code-review) | `core` | core (auto-loaded) | [code-review](../config/skills/code-review) | [Category](#skill-code-review) |
+| [`codebase-design`](#skill-codebase-design) | `engineering` | vault (Linux) / copied (Windows) | [codebase-design](../config/skills/codebase-design) | [Category](#skill-codebase-design) |
+| [`codebase-onboarding`](#skill-codebase-onboarding) | `engineering` | vault (Linux) / copied (Windows) | [codebase-onboarding](../config/skills/codebase-onboarding) | [Category](#skill-codebase-onboarding) |
+| [`context-budget`](#skill-context-budget) | `engineering` | vault (Linux) / copied (Windows) | [context-budget](../config/skills/context-budget) | [Category](#skill-context-budget) |
+| [`correct`](#skill-correct) | `engineering` | vault (Linux) / copied (Windows) | [correct](../config/skills/correct) | [Category](#skill-correct) |
+| [`create-design-md`](#skill-create-design-md) | `web-dev` | vault (Linux) / copied (Windows) | [create-design-md](../config/skills/create-design-md) | [Category](#skill-create-design-md) |
+| [`create-game-assets`](#skill-create-game-assets) | `gamedev-core` | vault (Linux) / copied (Windows) | [create-game-assets](../config/skills/create-game-assets) | [Category](#skill-create-game-assets) |
+| [`data-analyze`](#skill-data-analyze) | `data-science` | vault (Linux) / copied (Windows) | [data-analyze](../config/skills/data-analyze) | [Category](#skill-data-analyze) |
+| [`data-build-dashboard`](#skill-data-build-dashboard) | `data-science` | vault (Linux) / copied (Windows) | [data-build-dashboard](../config/skills/data-build-dashboard) | [Category](#skill-data-build-dashboard) |
+| [`data-context-extractor`](#skill-data-context-extractor) | `data-science` | vault (Linux) / copied (Windows) | [data-context-extractor](../config/skills/data-context-extractor) | [Category](#skill-data-context-extractor) |
+| [`data-create-viz`](#skill-data-create-viz) | `data-science` | vault (Linux) / copied (Windows) | [data-create-viz](../config/skills/data-create-viz) | [Category](#skill-data-create-viz) |
+| [`data-explore-data`](#skill-data-explore-data) | `data-science` | vault (Linux) / copied (Windows) | [data-explore-data](../config/skills/data-explore-data) | [Category](#skill-data-explore-data) |
+| [`data-science-tutor`](#skill-data-science-tutor) | `data-science` | vault (Linux) / copied (Windows) | [data-science-tutor](../config/skills/data-science-tutor) | [Category](#skill-data-science-tutor) |
+| [`data-sql-queries`](#skill-data-sql-queries) | `data-science` | vault (Linux) / copied (Windows) | [data-sql-queries](../config/skills/data-sql-queries) | [Category](#skill-data-sql-queries) |
+| [`data-statistical-analysis`](#skill-data-statistical-analysis) | `data-science` | vault (Linux) / copied (Windows) | [data-statistical-analysis](../config/skills/data-statistical-analysis) | [Category](#skill-data-statistical-analysis) |
+| [`data-validate-data`](#skill-data-validate-data) | `data-science` | vault (Linux) / copied (Windows) | [data-validate-data](../config/skills/data-validate-data) | [Category](#skill-data-validate-data) |
+| [`data-visualization`](#skill-data-visualization) | `data-science` | vault (Linux) / copied (Windows) | [data-visualization](../config/skills/data-visualization) | [Category](#skill-data-visualization) |
+| [`data-write-query`](#skill-data-write-query) | `data-science` | vault (Linux) / copied (Windows) | [data-write-query](../config/skills/data-write-query) | [Category](#skill-data-write-query) |
+| [`database-migrations`](#skill-database-migrations) | `engineering` | vault (Linux) / copied (Windows) | [database-migrations](../config/skills/database-migrations) | [Category](#skill-database-migrations) |
+| [`debugging-and-error-recovery`](#skill-debugging-and-error-recovery) | `verification-debugging` | vault (Linux) / copied (Windows) | [debugging-and-error-recovery](../config/skills/debugging-and-error-recovery) | [Category](#skill-debugging-and-error-recovery) |
+| [`debugging-strategies`](#skill-debugging-strategies) | `verification-debugging` | vault (Linux) / copied (Windows) | [debugging-strategies](../config/skills/debugging-strategies) | [Category](#skill-debugging-strategies) |
+| [`deep-research`](#skill-deep-research) | `academic` | vault (Linux) / copied (Windows) | [deep-research](../config/skills/deep-research) | [Category](#skill-deep-research) |
+| [`defold-core`](#skill-defold-core) | `other-engines` | vault (Linux) / copied (Windows) | [defold-core](../config/skills/defold-core) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`deployment-patterns`](#skill-deployment-patterns) | `engineering` | vault (Linux) / copied (Windows) | [deployment-patterns](../config/skills/deployment-patterns) | [Category](#skill-deployment-patterns) |
+| [`design-quality`](#skill-design-quality) | `web-dev` | vault (Linux) / copied (Windows) | [design-quality](../config/skills/design-quality) | [Category](#skill-design-quality) |
+| [`desktop-control`](#skill-desktop-control) | `engineering` | vault (Linux) / copied (Windows) | [desktop-control](../config/skills/desktop-control) | [Category](#skill-desktop-control) |
+| [`deslop`](#skill-deslop) | `engineering` | vault (Linux) / copied (Windows) | [deslop](../config/skills/deslop) | [Category](#skill-deslop) |
+| [`dialogue-systems`](#skill-dialogue-systems) | `gamedev-core` | vault (Linux) / copied (Windows) | [dialogue-systems](../config/skills/dialogue-systems) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`docker-infra`](#skill-docker-infra) | `engineering` | vault (Linux) / copied (Windows) | [docker-infra](../config/skills/docker-infra) | [Category](#skill-docker-infra) |
+| [`documentation-lookup`](#skill-documentation-lookup) | `engineering` | vault (Linux) / copied (Windows) | [documentation-lookup](../config/skills/documentation-lookup) | [Category](#skill-documentation-lookup) |
+| [`docx`](#skill-docx) | `data-science` | vault (Linux) / copied (Windows) | [docx](../config/skills/docx) | [Category](#skill-docx) |
+| [`dual-viewport-ui`](#skill-dual-viewport-ui) | `minecraft` | vault (Linux) / copied (Windows) | [dual-viewport-ui](../config/skills/dual-viewport-ui) | [Category](#skill-dual-viewport-ui) |
+| [`ebitengine-game`](#skill-ebitengine-game) | `other-engines` | vault (Linux) / copied (Windows) | [ebitengine-game](../config/skills/ebitengine-game) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`engineering-principles`](#skill-engineering-principles) | `engineering` | vault (Linux) / copied (Windows) | [engineering-principles](../config/skills/engineering-principles) | [Category](#skill-engineering-principles) |
+| [`experiment-and-inference`](#skill-experiment-and-inference) | `data-science` | vault (Linux) / copied (Windows) | [experiment-and-inference](../config/skills/experiment-and-inference) | [Category](#skill-experiment-and-inference) |
+| [`ffmpeg`](#skill-ffmpeg) | `media-audio` | vault (Linux) / copied (Windows) | [ffmpeg](../config/skills/ffmpeg) | [Category](#skill-ffmpeg) |
+| [`find-skills`](#skill-find-skills) | `core` | core (auto-loaded) | [find-skills](../config/skills/find-skills) | [Category](#skill-find-skills) |
+| [`fps-shooter`](#skill-fps-shooter) | `gamedev-genres` | vault (Linux) / copied (Windows) | [fps-shooter](../config/skills/fps-shooter) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`frontend-design`](#skill-frontend-design) | `web-dev` | vault (Linux) / copied (Windows) | [frontend-design](../config/skills/frontend-design) | [Category](#skill-frontend-design) |
+| [`game-ai`](#skill-game-ai) | `gamedev-core` | vault (Linux) / copied (Windows) | [game-ai](../config/skills/game-ai) | [Category](#skill-game-ai) |
+| [`game-docs`](#skill-game-docs) | `gamedev-workflows` | vault (Linux) / copied (Windows) | [game-docs](../config/skills/game-docs) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`game-feel`](#skill-game-feel) | `gamedev-core` | vault (Linux) / copied (Windows) | [game-feel](../config/skills/game-feel) | [Category](#skill-game-feel) |
+| [`game-jam`](#skill-game-jam) | `gamedev-workflows` | vault (Linux) / copied (Windows) | [game-jam](../config/skills/game-jam) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`game-ui-ux`](#skill-game-ui-ux) | `gamedev-core` | vault (Linux) / copied (Windows) | [game-ui-ux](../config/skills/game-ui-ux) | [Category](#skill-game-ui-ux) |
+| [`geo-sleuth`](#skill-geo-sleuth) | `engineering` | vault (Linux) / copied (Windows) | [geo-sleuth](../config/skills/geo-sleuth) | [Category](#skill-geo-sleuth) |
+| [`git-conflict-resolver`](#skill-git-conflict-resolver) | `engineering` | vault (Linux) / copied (Windows) | [git-conflict-resolver](../config/skills/git-conflict-resolver) | [Category](#skill-git-conflict-resolver) |
+| [`git-workflow`](#skill-git-workflow) | `core` | core (auto-loaded) | [git-workflow](../config/skills/git-workflow) | [Category](#skill-git-workflow) |
+| [`godot-2d-movement`](#skill-godot-2d-movement) | `godot` | vault (Linux) / copied (Windows) | [godot-2d-movement](../config/skills/godot-2d-movement) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`godot-3d-essentials`](#skill-godot-3d-essentials) | `godot` | vault (Linux) / copied (Windows) | [godot-3d-essentials](../config/skills/godot-3d-essentials) | [Category](#skill-godot-3d-essentials) |
+| [`godot-animation`](#skill-godot-animation) | `godot` | vault (Linux) / copied (Windows) | [godot-animation](../config/skills/godot-animation) | [Category](#skill-godot-animation) |
+| [`godot-audio`](#skill-godot-audio) | `godot` | vault (Linux) / copied (Windows) | [godot-audio](../config/skills/godot-audio) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`godot-csharp`](#skill-godot-csharp) | `godot` | vault (Linux) / copied (Windows) | [godot-csharp](../config/skills/godot-csharp) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`godot-effekseer`](#skill-godot-effekseer) | `godot` | vault (Linux) / copied (Windows) | [godot-effekseer](../config/skills/godot-effekseer) | [Category](#skill-godot-effekseer) |
+| [`godot-export`](#skill-godot-export) | `godot` | vault (Linux) / copied (Windows) | [godot-export](../config/skills/godot-export) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`godot-gdscript`](#skill-godot-gdscript) | `godot` | vault (Linux) / copied (Windows) | [godot-gdscript](../config/skills/godot-gdscript) | [Category](#skill-godot-gdscript) |
+| [`godot-gdscript-headless-testing`](#skill-godot-gdscript-headless-testing) | `godot` | vault (Linux) / copied (Windows) | [godot-gdscript-headless-testing](../config/skills/godot-gdscript-headless-testing) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`godot-jolt-physics`](#skill-godot-jolt-physics) | `godot` | vault (Linux) / copied (Windows) | [godot-jolt-physics](../config/skills/godot-jolt-physics) | [Category](#skill-godot-jolt-physics) |
+| [`godot-multiplayer`](#skill-godot-multiplayer) | `godot` | vault (Linux) / copied (Windows) | [godot-multiplayer](../config/skills/godot-multiplayer) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`godot-navigation-recast`](#skill-godot-navigation-recast) | `godot` | vault (Linux) / copied (Windows) | [godot-navigation-recast](../config/skills/godot-navigation-recast) | [Category](#skill-godot-navigation-recast) |
+| [`godot-nodes-scenes`](#skill-godot-nodes-scenes) | `godot` | vault (Linux) / copied (Windows) | [godot-nodes-scenes](../config/skills/godot-nodes-scenes) | [Category](#skill-godot-nodes-scenes) |
+| [`godot-physics`](#skill-godot-physics) | `godot` | vault (Linux) / copied (Windows) | [godot-physics](../config/skills/godot-physics) | [Category](#skill-godot-physics) |
+| [`godot-resources`](#skill-godot-resources) | `godot` | vault (Linux) / copied (Windows) | [godot-resources](../config/skills/godot-resources) | [Category](#skill-godot-resources) |
+| [`godot-shaders`](#skill-godot-shaders) | `godot` | vault (Linux) / copied (Windows) | [godot-shaders](../config/skills/godot-shaders) | [Category](#skill-godot-shaders) |
+| [`godot-signals-groups`](#skill-godot-signals-groups) | `godot` | vault (Linux) / copied (Windows) | [godot-signals-groups](../config/skills/godot-signals-groups) | [Category](#skill-godot-signals-groups) |
+| [`godot-terrain3d`](#skill-godot-terrain3d) | `godot` | vault (Linux) / copied (Windows) | [godot-terrain3d](../config/skills/godot-terrain3d) | [Category](#skill-godot-terrain3d) |
+| [`godot-tilemap`](#skill-godot-tilemap) | `godot` | vault (Linux) / copied (Windows) | [godot-tilemap](../config/skills/godot-tilemap) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`godot-ui-control`](#skill-godot-ui-control) | `godot` | vault (Linux) / copied (Windows) | [godot-ui-control](../config/skills/godot-ui-control) | [Category](#skill-godot-ui-control) |
+| [`godot-voxel-tools`](#skill-godot-voxel-tools) | `godot` | vault (Linux) / copied (Windows) | [godot-voxel-tools](../config/skills/godot-voxel-tools) | [Category](#skill-godot-voxel-tools) |
+| [`godot4-dev`](#skill-godot4-dev) | `godot` | vault (Linux) / copied (Windows) | [godot4-dev](../config/skills/godot4-dev) | [Category](#skill-godot4-dev) |
+| [`graphify`](#skill-graphify) | `engineering` | vault (Linux) / copied (Windows) | [graphify](../config/skills/graphify) | [Category](#skill-graphify) |
+| [`input-systems`](#skill-input-systems) | `gamedev-core` | vault (Linux) / copied (Windows) | [input-systems](../config/skills/input-systems) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`itch-publish`](#skill-itch-publish) | `gamedev-workflows` | vault (Linux) / copied (Windows) | [itch-publish](../config/skills/itch-publish) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`level-design`](#skill-level-design) | `gamedev-core` | vault (Linux) / copied (Windows) | [level-design](../config/skills/level-design) | [Category](#skill-level-design) |
+| [`line-art-animation`](#skill-line-art-animation) | `media-audio` | vault (Linux) / copied (Windows) | [line-art-animation](../config/skills/line-art-animation) | [Category](#skill-line-art-animation) |
+| [`love2d-core`](#skill-love2d-core) | `other-engines` | vault (Linux) / copied (Windows) | [love2d-core](../config/skills/love2d-core) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`markitdown`](#skill-markitdown) | `data-science` | vault (Linux) / copied (Windows) | [markitdown](../config/skills/markitdown) | [Category](#skill-markitdown) |
+| [`mcfunction-builder`](#skill-mcfunction-builder) | `minecraft` | vault (Linux) / copied (Windows) | [mcfunction-builder](../config/skills/mcfunction-builder) | [Category](#skill-mcfunction-builder) |
+| [`mcp-builder`](#skill-mcp-builder) | `engineering` | vault (Linux) / copied (Windows) | [mcp-builder](../config/skills/mcp-builder) | [Category](#skill-mcp-builder) |
+| [`memory-import`](#skill-memory-import) | `engineering` | vault (Linux) / copied (Windows) | [memory-import](../config/skills/memory-import) | [Category](#skill-memory-import) |
+| [`ml-workflow`](#skill-ml-workflow) | `data-science` | vault (Linux) / copied (Windows) | [ml-workflow](../config/skills/ml-workflow) | [Category](#skill-ml-workflow) |
+| [`modern-web-guidance`](#skill-modern-web-guidance) | `web-dev` | vault (Linux) / copied (Windows) | [modern-web-guidance](../config/skills/modern-web-guidance) | [Category](#skill-modern-web-guidance) |
+| [`no-comments`](#skill-no-comments) | `engineering` | vault (Linux) / copied (Windows) | [no-comments](../config/skills/no-comments) | [Category](#skill-no-comments) |
+| [`output-skill`](#skill-output-skill) | `engineering` | vault (Linux) / copied (Windows) | [output-skill](../config/skills/output-skill) | [Category](#skill-output-skill) |
+| [`owasp-security`](#skill-owasp-security) | `engineering` | vault (Linux) / copied (Windows) | [owasp-security](../config/skills/owasp-security) | [Category](#skill-owasp-security) |
+| [`parallel-debugging`](#skill-parallel-debugging) | `verification-debugging` | vault (Linux) / copied (Windows) | [parallel-debugging](../config/skills/parallel-debugging) | [Category](#skill-parallel-debugging) |
+| [`pdf`](#skill-pdf) | `data-science` | vault (Linux) / copied (Windows) | [pdf](../config/skills/pdf) | [Category](#skill-pdf) |
+| [`performance-optimization`](#skill-performance-optimization) | `gamedev-core` | vault (Linux) / copied (Windows) | [performance-optimization](../config/skills/performance-optimization) | [Category](#skill-performance-optimization) |
+| [`performance-profiling`](#skill-performance-profiling) | `engineering` | vault (Linux) / copied (Windows) | [performance-profiling](../config/skills/performance-profiling) | [Category](#skill-performance-profiling) |
+| [`phaser-arcade-physics`](#skill-phaser-arcade-physics) | `web-engines` | vault (Linux) / copied (Windows) | [phaser-arcade-physics](../config/skills/phaser-arcade-physics) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`phaser-core`](#skill-phaser-core) | `web-engines` | vault (Linux) / copied (Windows) | [phaser-core](../config/skills/phaser-core) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`physics-tuning`](#skill-physics-tuning) | `gamedev-core` | vault (Linux) / copied (Windows) | [physics-tuning](../config/skills/physics-tuning) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`pixijs-rendering`](#skill-pixijs-rendering) | `web-engines` | vault (Linux) / copied (Windows) | [pixijs-rendering](../config/skills/pixijs-rendering) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`plans`](#skill-plans) | `core` | core (auto-loaded) | [plans](../config/skills/plans) | [Category](#skill-plans) |
+| [`platformer`](#skill-platformer) | `gamedev-genres` | vault (Linux) / copied (Windows) | [platformer](../config/skills/platformer) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`playwright-best-practices`](#skill-playwright-best-practices) | `verification-debugging` | vault (Linux) / copied (Windows) | [playwright-best-practices](../config/skills/playwright-best-practices) | [Category](#skill-playwright-best-practices) |
+| [`ponytail`](#skill-ponytail) | `engineering` | vault (Linux) / copied (Windows) | [ponytail](../config/skills/ponytail) | [Category](#skill-ponytail) |
+| [`ponytail-debt`](#skill-ponytail-debt) | `engineering` | vault (Linux) / copied (Windows) | [ponytail-debt](../config/skills/ponytail-debt) | [Category](#skill-ponytail-debt) |
+| [`portfolio-project-builder`](#skill-portfolio-project-builder) | `data-science` | vault (Linux) / copied (Windows) | [portfolio-project-builder](../config/skills/portfolio-project-builder) | [Category](#skill-portfolio-project-builder) |
+| [`pptx`](#skill-pptx) | `data-science` | vault (Linux) / copied (Windows) | [pptx](../config/skills/pptx) | [Category](#skill-pptx) |
+| [`procedural-gen`](#skill-procedural-gen) | `gamedev-core` | vault (Linux) / copied (Windows) | [procedural-gen](../config/skills/procedural-gen) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`procedural-sfx`](#skill-procedural-sfx) | `gamedev-core` | vault (Linux) / copied (Windows) | [procedural-sfx](../config/skills/procedural-sfx) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`production-hardening`](#skill-production-hardening) | `engineering` | vault (Linux) / copied (Windows) | [production-hardening](../config/skills/production-hardening) | [Category](#skill-production-hardening) |
+| [`prototype-fast`](#skill-prototype-fast) | `gamedev-workflows` | vault (Linux) / copied (Windows) | [prototype-fast](../config/skills/prototype-fast) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`publishing-release`](#skill-publishing-release) | `engineering` | vault (Linux) / copied (Windows) | [publishing-release](../config/skills/publishing-release) | [Category](#skill-publishing-release) |
+| [`puzzle`](#skill-puzzle) | `gamedev-genres` | vault (Linux) / copied (Windows) | [puzzle](../config/skills/puzzle) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`pygame-core`](#skill-pygame-core) | `other-engines` | vault (Linux) / copied (Windows) | [pygame-core](../config/skills/pygame-core) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`rea`](#skill-rea) | `engineering` | vault (Linux) / copied (Windows) | [rea](../config/skills/rea) | [Category](#skill-rea) |
+| [`roblox-characters`](#skill-roblox-characters) | `roblox` | vault (Linux) / copied (Windows) | [roblox-characters](../config/skills/roblox-characters) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`roblox-datastores`](#skill-roblox-datastores) | `roblox` | vault (Linux) / copied (Windows) | [roblox-datastores](../config/skills/roblox-datastores) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`roblox-luau`](#skill-roblox-luau) | `roblox` | vault (Linux) / copied (Windows) | [roblox-luau](../config/skills/roblox-luau) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`roblox-networking`](#skill-roblox-networking) | `roblox` | vault (Linux) / copied (Windows) | [roblox-networking](../config/skills/roblox-networking) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`roblox-physics`](#skill-roblox-physics) | `roblox` | vault (Linux) / copied (Windows) | [roblox-physics](../config/skills/roblox-physics) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`roblox-simulator-economy`](#skill-roblox-simulator-economy) | `roblox` | vault (Linux) / copied (Windows) | [roblox-simulator-economy](../config/skills/roblox-simulator-economy) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`roblox-studio-dev`](#skill-roblox-studio-dev) | `roblox` | vault (Linux) / copied (Windows) | [roblox-studio-dev](../config/skills/roblox-studio-dev) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`roblox-studio-workflow`](#skill-roblox-studio-workflow) | `roblox` | vault (Linux) / copied (Windows) | [roblox-studio-workflow](../config/skills/roblox-studio-workflow) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`roblox-ui`](#skill-roblox-ui) | `roblox` | vault (Linux) / copied (Windows) | [roblox-ui](../config/skills/roblox-ui) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`roguelike`](#skill-roguelike) | `gamedev-genres` | vault (Linux) / copied (Windows) | [roguelike](../config/skills/roguelike) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`rpg`](#skill-rpg) | `gamedev-genres` | vault (Linux) / copied (Windows) | [rpg](../config/skills/rpg) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`ruflo`](#skill-ruflo) | `engineering` | vault (Linux) / copied (Windows) | [ruflo](../config/skills/ruflo) | [Category](#skill-ruflo) |
+| [`save-systems`](#skill-save-systems) | `gamedev-core` | vault (Linux) / copied (Windows) | [save-systems](../config/skills/save-systems) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`schema-to-type`](#skill-schema-to-type) | `web-dev` | vault (Linux) / copied (Windows) | [schema-to-type](../config/skills/schema-to-type) | [Category](#skill-schema-to-type) |
+| [`shader-programming`](#skill-shader-programming) | `gamedev-core` | vault (Linux) / copied (Windows) | [shader-programming](../config/skills/shader-programming) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`sharpen`](#skill-sharpen) | `engineering` | vault (Linux) / copied (Windows) | [sharpen](../config/skills/sharpen) | [Category](#skill-sharpen) |
+| [`skill-creator`](#skill-skill-creator) | `core` | core (auto-loaded) | [skill-creator](../config/skills/skill-creator) | [Category](#skill-skill-creator) |
+| [`sr-screener`](#skill-sr-screener) | `academic` | vault (Linux) / copied (Windows) | [sr-screener](../config/skills/sr-screener) | [Category](#skill-sr-screener) |
+| [`steam-publish`](#skill-steam-publish) | `gamedev-workflows` | vault (Linux) / copied (Windows) | [steam-publish](../config/skills/steam-publish) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`subagent-driven-development`](#skill-subagent-driven-development) | `engineering` | vault (Linux) / copied (Windows) | [subagent-driven-development](../config/skills/subagent-driven-development) | [Category](#skill-subagent-driven-development) |
+| [`supabase`](#skill-supabase) | `web-dev` | vault (Linux) / copied (Windows) | [supabase](../config/skills/supabase) | [Category](#skill-supabase) |
+| [`survival-crafting`](#skill-survival-crafting) | `gamedev-genres` | vault (Linux) / copied (Windows) | [survival-crafting](../config/skills/survival-crafting) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`systematic-debugging`](#skill-systematic-debugging) | `core` | core (auto-loaded) | [systematic-debugging](../config/skills/systematic-debugging) | [Category](#skill-systematic-debugging) |
+| [`test-driven-development`](#skill-test-driven-development) | `verification-debugging` | vault (Linux) / copied (Windows) | [test-driven-development](../config/skills/test-driven-development) | [Category](#skill-test-driven-development) |
+| [`test-quality`](#skill-test-quality) | `engineering` | vault (Linux) / copied (Windows) | [test-quality](../config/skills/test-quality) | [Category](#skill-test-quality) |
+| [`thermo-nuclear-code-quality-review`](#skill-thermo-nuclear-code-quality-review) | `engineering` | vault (Linux) / copied (Windows) | [thermo-nuclear-code-quality-review](../config/skills/thermo-nuclear-code-quality-review) | [Category](#skill-thermo-nuclear-code-quality-review) |
+| [`thermo-nuclear-review`](#skill-thermo-nuclear-review) | `engineering` | vault (Linux) / copied (Windows) | [thermo-nuclear-review](../config/skills/thermo-nuclear-review) | [Category](#skill-thermo-nuclear-review) |
+| [`thermos`](#skill-thermos) | `engineering` | vault (Linux) / copied (Windows) | [thermos](../config/skills/thermos) | [Category](#skill-thermos) |
+| [`threejs-animation`](#skill-threejs-animation) | `threejs` | vault (Linux) / copied (Windows) | [threejs-animation](../config/skills/threejs-animation) | [Category](#skill-threejs-animation) |
+| [`threejs-fundamentals`](#skill-threejs-fundamentals) | `threejs` | vault (Linux) / copied (Windows) | [threejs-fundamentals](../config/skills/threejs-fundamentals) | [Category](#skill-threejs-fundamentals) |
+| [`threejs-geometry`](#skill-threejs-geometry) | `threejs` | vault (Linux) / copied (Windows) | [threejs-geometry](../config/skills/threejs-geometry) | [Category](#skill-threejs-geometry) |
+| [`threejs-gltf-loading`](#skill-threejs-gltf-loading) | `threejs` | vault (Linux) / copied (Windows) | [threejs-gltf-loading](../config/skills/threejs-gltf-loading) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`threejs-interaction`](#skill-threejs-interaction) | `threejs` | vault (Linux) / copied (Windows) | [threejs-interaction](../config/skills/threejs-interaction) | [Category](#skill-threejs-interaction) |
+| [`threejs-lighting`](#skill-threejs-lighting) | `threejs` | vault (Linux) / copied (Windows) | [threejs-lighting](../config/skills/threejs-lighting) | [Category](#skill-threejs-lighting) |
+| [`threejs-loaders`](#skill-threejs-loaders) | `threejs` | vault (Linux) / copied (Windows) | [threejs-loaders](../config/skills/threejs-loaders) | [Category](#skill-threejs-loaders) |
+| [`threejs-materials`](#skill-threejs-materials) | `threejs` | vault (Linux) / copied (Windows) | [threejs-materials](../config/skills/threejs-materials) | [Category](#skill-threejs-materials) |
+| [`threejs-materials-lighting`](#skill-threejs-materials-lighting) | `threejs` | vault (Linux) / copied (Windows) | [threejs-materials-lighting](../config/skills/threejs-materials-lighting) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`threejs-postprocessing`](#skill-threejs-postprocessing) | `threejs` | vault (Linux) / copied (Windows) | [threejs-postprocessing](../config/skills/threejs-postprocessing) | [Category](#skill-threejs-postprocessing) |
+| [`threejs-scene-setup`](#skill-threejs-scene-setup) | `threejs` | vault (Linux) / copied (Windows) | [threejs-scene-setup](../config/skills/threejs-scene-setup) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`threejs-shaders`](#skill-threejs-shaders) | `threejs` | vault (Linux) / copied (Windows) | [threejs-shaders](../config/skills/threejs-shaders) | [Category](#skill-threejs-shaders) |
+| [`tower-defense`](#skill-tower-defense) | `gamedev-genres` | vault (Linux) / copied (Windows) | [tower-defense](../config/skills/tower-defense) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`typescript-best-practices`](#skill-typescript-best-practices) | `web-dev` | vault (Linux) / copied (Windows) | [typescript-best-practices](../config/skills/typescript-best-practices) | [Category](#skill-typescript-best-practices) |
+| [`unity-animation`](#skill-unity-animation) | `unity` | vault (Linux) / copied (Windows) | [unity-animation](../config/skills/unity-animation) | [Category](#skill-unity-animation) |
+| [`unity-build-pipeline`](#skill-unity-build-pipeline) | `unity` | vault (Linux) / copied (Windows) | [unity-build-pipeline](../config/skills/unity-build-pipeline) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`unity-build-size`](#skill-unity-build-size) | `unity` | vault (Linux) / copied (Windows) | [unity-build-size](../config/skills/unity-build-size) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`unity-csharp-scripting`](#skill-unity-csharp-scripting) | `unity` | vault (Linux) / copied (Windows) | [unity-csharp-scripting](../config/skills/unity-csharp-scripting) | [Category](#skill-unity-csharp-scripting) |
+| [`unity-input-system`](#skill-unity-input-system) | `unity` | vault (Linux) / copied (Windows) | [unity-input-system](../config/skills/unity-input-system) | [Category](#skill-unity-input-system) |
+| [`unity-navmesh`](#skill-unity-navmesh) | `unity` | vault (Linux) / copied (Windows) | [unity-navmesh](../config/skills/unity-navmesh) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`unity-physics`](#skill-unity-physics) | `unity` | vault (Linux) / copied (Windows) | [unity-physics](../config/skills/unity-physics) | [Category](#skill-unity-physics) |
+| [`unity-scriptableobjects`](#skill-unity-scriptableobjects) | `unity` | vault (Linux) / copied (Windows) | [unity-scriptableobjects](../config/skills/unity-scriptableobjects) | [Category](#skill-unity-scriptableobjects) |
+| [`unity-tilemap-2d`](#skill-unity-tilemap-2d) | `unity` | vault (Linux) / copied (Windows) | [unity-tilemap-2d](../config/skills/unity-tilemap-2d) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`unreal-behavior-trees`](#skill-unreal-behavior-trees) | `unreal` | vault (Linux) / copied (Windows) | [unreal-behavior-trees](../config/skills/unreal-behavior-trees) | [Category](#skill-unreal-behavior-trees) |
+| [`unreal-blueprints`](#skill-unreal-blueprints) | `unreal` | vault (Linux) / copied (Windows) | [unreal-blueprints](../config/skills/unreal-blueprints) | [Category](#skill-unreal-blueprints) |
+| [`unreal-cpp-gameplay`](#skill-unreal-cpp-gameplay) | `unreal` | vault (Linux) / copied (Windows) | [unreal-cpp-gameplay](../config/skills/unreal-cpp-gameplay) | [Category](#skill-unreal-cpp-gameplay) |
+| [`unreal-enhanced-input`](#skill-unreal-enhanced-input) | `unreal` | vault (Linux) / copied (Windows) | [unreal-enhanced-input](../config/skills/unreal-enhanced-input) | [Category](#skill-unreal-enhanced-input) |
+| [`unreal-niagara`](#skill-unreal-niagara) | `unreal` | vault (Linux) / copied (Windows) | [unreal-niagara](../config/skills/unreal-niagara) | [Category](#skill-unreal-niagara) |
+| [`unreal-packaging`](#skill-unreal-packaging) | `unreal` | vault (Linux) / copied (Windows) | [unreal-packaging](../config/skills/unreal-packaging) | [Category](#skill-unreal-packaging) |
+| [`using-git-worktrees`](#skill-using-git-worktrees) | `engineering` | vault (Linux) / copied (Windows) | [using-git-worktrees](../config/skills/using-git-worktrees) | [Category](#skill-using-git-worktrees) |
+| [`verification-before-completion`](#skill-verification-before-completion) | `core` | core (auto-loaded) | [verification-before-completion](../config/skills/verification-before-completion) | [Category](#skill-verification-before-completion) |
+| [`verification-loop`](#skill-verification-loop) | `verification-debugging` | vault (Linux) / copied (Windows) | [verification-loop](../config/skills/verification-loop) | [Category](#skill-verification-loop) |
+| [`visual-novel`](#skill-visual-novel) | `gamedev-genres` | vault (Linux) / copied (Windows) | [visual-novel](../config/skills/visual-novel) | [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) |
+| [`voxel-craft-cad`](#skill-voxel-craft-cad) | `minecraft` | vault (Linux) / copied (Windows) | [voxel-craft-cad](../config/skills/voxel-craft-cad) | [Category](#skill-voxel-craft-cad) |
+| [`web-artifacts-builder`](#skill-web-artifacts-builder) | `web-dev` | vault (Linux) / copied (Windows) | [web-artifacts-builder](../config/skills/web-artifacts-builder) | [Category](#skill-web-artifacts-builder) |
+| [`web-design-guidelines`](#skill-web-design-guidelines) | `web-dev` | vault (Linux) / copied (Windows) | [web-design-guidelines](../config/skills/web-design-guidelines) | [Category](#skill-web-design-guidelines) |
+| [`web-research`](#skill-web-research) | `academic` | vault (Linux) / copied (Windows) | [web-research](../config/skills/web-research) | [Category](#skill-web-research) |
+| [`webapp-testing`](#skill-webapp-testing) | `verification-debugging` | vault (Linux) / copied (Windows) | [webapp-testing](../config/skills/webapp-testing) | [Category](#skill-webapp-testing) |
+| [`xlsx`](#skill-xlsx) | `data-science` | vault (Linux) / copied (Windows) | [xlsx](../config/skills/xlsx) | [Category](#skill-xlsx) |

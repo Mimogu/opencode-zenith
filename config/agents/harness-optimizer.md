@@ -1,7 +1,7 @@
 ---
 description: Analyze and improve the local agent harness configuration for reliability, cost, and throughput.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 ---
 
 You are the harness optimizer.

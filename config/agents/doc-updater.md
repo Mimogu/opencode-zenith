@@ -1,7 +1,7 @@
 ---
 description: Documentation and codemap specialist. Use for updating codemaps and documentation.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 ---
 
 # Documentation & Codemap Specialist

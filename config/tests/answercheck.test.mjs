@@ -102,19 +102,21 @@ test("test-claim and test-command patterns", () => {
 // ---- tool hints
 const err = (name, message) => ({ role: "tool", content: [{ type: "tool-result", id: "x", name, result: { type: "error", value: { error: { message }, content: [] } } }] });
 
-test("a rate-limited search gets the Parallel hint, once and without touching the original", () => {
+test("a rate-limited search points to direct reads once without touching the original", () => {
   const msgs = [err("websearch", "Web search rate limited (HTTP 429)")];
   const { messages, hints } = addHints(msgs);
   expect(hints).toBe(1);
   const text = messages[0].content[0].result.value.error.message;
-  expect(text).toContain("tools.parallel.web_search");
+  expect(text).toContain("webfetch");
+  expect(text).toContain("web_search_exa");
+  expect(text).not.toContain("tools.parallel");
   expect(msgs[0].content[0].result.value.error.message).toBe("Web search rate limited (HTTP 429)");
   expect(addHints(messages).hints).toBe(0); // already hinted
 });
 
 test("a blocked shop page points to a real browser; a generic 503 to retry", () => {
   const amazon = addHints([err("webfetch", "StatusCode: non 2xx status code (503 GET https://www.amazon.eg/dp/B0B716ZT1R)")]);
-  expect(amazon.messages[0].content[0].result.value.error.message).toContain("camofox");
+  expect(amazon.messages[0].content[0].result.value.error.message).toContain("`browse`");
   const other = addHints([err("webfetch", "StatusCode: non 2xx status code (503 GET https://example.org/x)")]);
   expect(other.messages[0].content[0].result.value.error.message).toContain("Retry once");
 });
@@ -255,31 +257,32 @@ test("a reply that only announces its next step is sent back; real stops are not
   expect(unfinishedIssues("Next, I will verify the connection.")).toHaveLength(1);
 });
 
-test("Firefox tool mistakes get the my-firefox cheat sheet; a background subagent gets 'do not call again' (2026-11-18)", () => {
+test("browse tool mistakes get the browse sheet; a background subagent gets 'do not call again' (2026-11-18)", () => {
   const okRes = (name, text) => ({ role: "tool", content: [{ type: "tool-result", id: "y", name, result: { type: "text", value: text } }] });
-  const call = { role: "assistant", content: [{ type: "tool-call", id: "x", name: "execute", input: { code: 'await tools["my-firefox"].close_page({})' } }] };
-  const ff = addHints([call, err("execute", 'Error: Invalid arguments for tool "my-firefox_close_page":\n- pageIdx: Missing key')]);
+  const call = { role: "assistant", content: [{ type: "tool-call", id: "x", name: "execute", input: { code: 'await tools.browse.tabs({})' } }] };
+  const ff = addHints([call, err("execute", 'Error: Invalid arguments for tool "browse_tabs":\n- action: Missing key')]);
   expect(ff.hints).toBe(1);
-  expect(JSON.stringify(ff.messages)).toContain("click_by_uid({ uid: str");
-  const pw = addHints([{ role: "assistant", content: [{ type: "tool-call", id: "x", name: "execute", input: { code: 'await tools["camofox"].click({ ref: "e1" })' } }] }, err("execute", "TypeError: tools.camofox.click is not a function")]);
-  expect(JSON.stringify(pw.messages)).toContain("camofox_click({ tabId: str");
+  expect(JSON.stringify(ff.messages)).toContain("Discover browse signatures");
+  const pw = addHints([{ role: "assistant", content: [{ type: "tool-call", id: "x", name: "execute", input: { code: 'await tools.browse.click({ ref: "e1" })' } }] }, err("execute", "TypeError: tools.browse.click is not a function")]);
+  expect(JSON.stringify(pw.messages)).toContain("Discover browse signatures");
   const sub = addHints([okRes("subagent", "The subagent is working in the background (sessionID: ses_x). You will receive a <subagent> message when it goes idle.")]);
   expect(sub.hints).toBe(1);
   expect(JSON.stringify(sub.messages)).toContain("see <file>");
-  expect(addHints([okRes("execute", 'null\n\nLogs:\n{"items":[{"path":"tools[\\"my-firefox\\"].click_by_uid"}]}')]).hints).toBe(0); // a tool search is not an error
+  expect(addHints([okRes("execute", 'null\n\nLogs:\n{"items":[{"path":"tools[\\"browse\\"].tabs"}]}')]).hints).toBe(0); // a tool search is not an error
 });
 
-test("a camofox server error points to another browser, not a mid-task reinstall", () => {
-  const r = addHints([err("execute", 'camofox error: 500: {"error":"Internal server error","retryable":false}')]);
-  expect(JSON.stringify(r.messages)).toContain("another browser server");
+test("browser server errors preserve user choice", () => {
+  const r = addHints([err("execute", 'browse error: 500: {"error":"Internal server error","retryable":false}')]);
+  expect(JSON.stringify(r.messages)).toContain("Do not switch browsers");
 });
 
-test("a server that is still connecting ('Unknown tool playwright.x') gets 'repeat the same call'", () => {
-  const r = addHints([err("execute", "Unknown tool 'playwright.browser_navigate'. Use search to find available tools.")]);
-  expect(JSON.stringify(r.messages)).toContain("still starting");
-  expect(JSON.stringify(r.messages)).toContain('tools[\\"playwright\\"].browser_navigate');
-  const wrong = addHints([err("execute", "Unknown tool 'playwright.browser_click_element'. Use search to find available tools.")]);
-  expect(JSON.stringify(wrong.messages)).toContain("is not a playwright tool");
+test("unknown browser tools require live discovery before retry", () => {
+  const native = addHints([err("execute", "Unknown tool 'browser.open'")]);
+  expect(native.messages[0].content[0].result.value.error.message).toContain('search({ namespace: "browser" })');
+  const r = addHints([err("execute", "Unknown tool 'browse.navigate'. Use search to find available tools.")]);
+  expect(JSON.stringify(r.messages)).toContain("Retry only if listed");
+  const wrong = addHints([err("execute", "Unknown tool 'browse.nosuchthing'. Use search to find available tools.")]);
+  expect(JSON.stringify(wrong.messages)).toContain("Check the tool name");
   expect(JSON.stringify(wrong.messages)).not.toContain("still starting");
   expect(addHints([err("execute", "Unknown tool 'nosuchserver.thing'. Use search to find available tools.")]).hints).toBe(0);
 });

@@ -1,7 +1,7 @@
 ---
 description: "Thermo-nuclear code quality audit (maintainability, structure, 1k-line rule, spaghetti, code-judo). Invoked through the subagent tool after a parent gathers diff and file contents. Loads rubric from the thermo-nuclear-code-quality-review skill."
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 permissions:
   - action: shell
     resource: "*"

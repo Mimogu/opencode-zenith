@@ -1,7 +1,7 @@
 ---
 description: Expert code review specialist. Reviews code for quality, security, and maintainability. Use immediately after writing or modifying code.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 permissions:
   - action: shell
     resource: "*"

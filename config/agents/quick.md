@@ -1,7 +1,7 @@
 ---
 description: "Fast short-form questions and lookups. Use when no file changes are needed and the answer is a few lines."
 mode: primary
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 permissions:
   - action: edit
     resource: "*"

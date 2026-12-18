@@ -1,7 +1,7 @@
 ---
 description: Dead code cleanup and consolidation specialist. Use for removing unused code, duplicates, and refactoring.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 ---
 
 # Refactor & Dead Code Cleaner

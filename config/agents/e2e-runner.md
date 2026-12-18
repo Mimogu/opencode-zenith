@@ -1,7 +1,7 @@
 ---
 description: End-to-end testing specialist using Playwright. Generates, maintains, and runs E2E tests for critical user flows.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 ---
 
 # E2E Test Runner

@@ -1,11 +1,25 @@
 // Pure routing logic for the skill-router plugin. No opencode imports, so the
 // CLI (route-cli.mjs) and the offline tests exercise exactly what the plugin runs.
 import fs from "fs";
+import os from "os";
 import path from "path";
 
 import { tokenize, KeywordIndex } from "./keywords.mjs";
 
 export { tokenize };
+
+export function skillDirectories(configDir, home = os.homedir()) {
+  const dirs = [path.join(configDir, "skills"), path.join(home, ".agents", "skills")];
+  const root = path.join(home, ".agent-vault", "skills");
+  try {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (entry.isDirectory() && entry.name !== "core") dirs.push(path.join(root, entry.name));
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") console.warn("Cannot read skill vault:", error.message);
+  }
+  return dirs;
+}
 
 // Minimal frontmatter reader: handles `key: value`, quoted values and `>`/`|` block scalars.
 export function frontmatter(src) {

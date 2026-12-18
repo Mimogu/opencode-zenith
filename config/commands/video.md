@@ -1,22 +1,17 @@
 ---
-description: Generate a video clip via OmniRoute backends (Google Veo, SeaDance)
+description: Create a video with generate_video
 agent: build
 ---
 
-# /video: Generate Video
+Video request: $ARGUMENTS
 
-Generate a video clip using the tiered OmniRoute video backend chain: $ARGUMENTS
+Use the native `generate_video` tool. Describe the scene, motion, and any
+requested audio in `prompt`. Use `start` and `end` for exact frames and
+`references` for guidance. Honor requested `duration` in seconds, `aspect`,
+`resolution`, `sound`, and output `path`. Omit `model` unless the user
+explicitly requested one.
 
-## Protocol
-
-1. **Load the skill**: read `~/.config/opencode/skills/video-gen/SKILL.md` for tier
-   order and usage.
-2. **Generate** from the workspace:
-
-   ```bash
-   ~/.config/opencode/skills/video-gen/generate.sh "<prompt>" -o <output-path.mp4>
-   ```
-
-   The script walks Google Veo → SeaDance and stops at the first tier that returns a valid video.
-3. **Verify**: `file <output-path.mp4>` must report a video mime type.
-4. **Report**: give the absolute path, the model that served it, and the file size.
+Wait for the background completion notification without polling. Verify each
+actual saved path with `file` and report its absolute path and file size.
+If the tool is unavailable or fails, report the issue and stop. Do not
+retry automatically or switch backends.

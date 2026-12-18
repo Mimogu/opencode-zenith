@@ -1,7 +1,7 @@
 # 🚀 OpenCode Zenith
 
 > **The Turnkey, Self-Healing Multi-Agent Distribution for [OpenCode](https://opencode.ai)**  
-> *Pre-configured with zero-cost model failover ladders, daily capability benchmarking, 140 curated skills in a progressive-disclosure vault, on-demand background stack auto-shutdown, dynamic browser remote control, and human review gates.*
+> *Pre-configured with zero-cost model failover ladders, daily capability benchmarking, 191 curated skills (8 auto-loaded core skills on Linux; the rest on demand from the vault), on-demand background stack auto-shutdown, native image/video generation and automations, and a hardened browser/search stack that drives your real desktop browser.*
 
 **Created & Maintained by [Mimogu](https://github.com/Mimogu)**
 
@@ -16,7 +16,7 @@
 - [Setting Up Free API Keys](#-setting-up-free-api-keys-zero-cost-operation)
 - [Everyday Commands & Cheat Sheet](#-everyday-commands--cheat-sheet)
 - [Browser Remote Control & Extension Setup](#-browser-remote-control--extension-setup)
-- [Complete Skills Catalog (140 Skills)](#-complete-skills-catalog-140-skills)
+- [Complete Skills Catalog (191 Skills)](#-complete-skills-catalog-191-skills)
 - [Frequently Asked Questions & Troubleshooting](#-frequently-asked-questions--troubleshooting)
 - [How to Uninstall](#-how-to-uninstall)
 - [License](#-license)
@@ -28,8 +28,8 @@
 Standard AI coding assistants either burn expensive cloud tokens or fail unreliably on free models. **OpenCode Zenith** solves both through practical system design:
 
 * 🔄 **Zero-Cost Automated Fallback Ladders**: Combines free endpoints from OpenRouter, NVIDIA NIM, OpenCode Free, and the local OmniRoute gateway into a resilient chain. Automatically recovers from `429` rate limits, missing-key `401`s (including OpenRouter's `No cookie auth credentials found`), and retired/unavailable `404` models.
-* 📂 **Progressive-Disclosure Skill Vault (`~/.agent-vault/`)**: Bundles **140 curated skills** across 14 domains while auto-loading only **8 universal `core/` skills** and a lean **874-byte `AGENTS.md`**. All other 132 domain skills stay in cold storage indexed by `~/.agent-vault/INDEX.md` (**0 upfront tokens** until needed).
-* ⚡ **On-Demand Stack Auto-Shutdown (Linux)**: `opencode-stack-watch.service` starts `omniroute`, `sentinel`, and `camofox` only while an OpenCode window is open, and automatically stops them, shuts down `opencode service`, and unloads Ollama's `embeddinggemma` model from RAM/VRAM (`keep_alive: 0`) **45 seconds** after the last OpenCode window closes.
+* 📂 **Progressive-Disclosure Skill Vault (`~/.agent-vault/`, Linux)**: Bundles **191 curated skills** (every `config/skills/*/SKILL.md` in this repo) across **18 Linux vault domains**, while auto-loading only the **8 universal `core/` skills** and a lean **1,037-byte `AGENTS.md`**. The other 183 stay dormant in the vault until invoked, so low-context free models keep their budget. (The Windows installer copies the whole `config/` tree instead — see Architecture.)
+* ⚡ **On-Demand Stack Auto-Shutdown (Linux)**: `opencode-stack-watch.service` starts `omniroute` and `sentinel` (plus `camofox-browser.service` only if you already installed that unit yourself) only while an OpenCode window is open, and automatically stops them, shuts down `opencode service`, and unloads Ollama's `embeddinggemma` model from RAM/VRAM (`keep_alive: 0`) **45 seconds** after the last OpenCode window closes.
 * 📊 **Self-Healing Daily Benchmarks**: Runs an automated live capability test every morning at 04:00 AM, scoring available free models on real tasks and promoting the best performers to the top of your ladders.
 * 🔐 **Secret Guard**: API keys and tokens from `free-models.env` are redacted to `<redacted:NAME>` before anything is sent to a model, while shell commands using `$NAME` continue working normally.
 * 🚦 **Human Review Gates (`#noreview`)**: Built-in `verify-claims` checks prevent models from hallucinating file edits. Append `#noreview` on quick visual or browser tasks to finish cleanly in a single turn.
@@ -40,22 +40,31 @@ Standard AI coding assistants either burn expensive cloud tokens or fail unrelia
 ## 🏗️ Architecture: Token Efficiency & Zero Idle Overhead
 
 ### 1. Progressive-Disclosure Folder Structure
-Instead of dumping 140 skill descriptions and a 24 KB prompt into every turn, Zenith uses a 3-tier layout:
-- **Tier 1 (Always loaded, minimal tokens):** `~/.config/opencode/AGENTS.md` (874 bytes) + 8 core skill symlinks in `~/.config/opencode/skills/` (`brainstorming`, `code-review`, `find-skills`, `git-workflow`, `plans`, `skill-creator`, `systematic-debugging`, `verification-before-completion`).
-- **Tier 2 (Loaded on demand):** `~/.config/opencode/docs/FULL_DIRECTIVE.md` (full harness & routing rules) and `~/.agent-vault/INDEX.md` (1-page map of all domain folders).
-- **Tier 3 (Loaded only for the active task):** Individual domain skills at `~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md` (or invoked directly with `@<skill-name>`).
+Instead of dumping 191 skill descriptions (and one giant prompt) into every turn, Zenith uses progressive disclosure:
+
+- **Tier 1 — Always in context (lean):** the 1,037-byte `AGENTS.md` plus, **on Linux**, the 8 auto-loaded `core/` skills symlinked into `~/.config/opencode/skills/`: [`brainstorming`](docs/skills-catalog.md#skill-brainstorming), [`code-review`](docs/skills-catalog.md#skill-code-review), [`find-skills`](docs/skills-catalog.md#skill-find-skills), [`git-workflow`](docs/skills-catalog.md#skill-git-workflow), [`plans`](docs/skills-catalog.md#skill-plans), [`skill-creator`](docs/skills-catalog.md#skill-skill-creator), [`systematic-debugging`](docs/skills-catalog.md#skill-systematic-debugging), [`verification-before-completion`](docs/skills-catalog.md#skill-verification-before-completion). **On Windows** the installer copies the whole `config/` tree (including all 191 skill folders) into `~/.config/opencode/skills/` and does **not** run the Linux vault sync — so on Windows every bundled skill folder is live there. Personal (non-bundled) skills you already keep in `~/.config/opencode/skills/` are left untouched on both platforms; a same-named bundled skill replaces the old copy (after backup), and the retired skills in `config/retired-skills.txt` are deleted unless yours is a symlink to your own copy.
+- **Tier 2 — On-demand index:** `docs/FULL_DIRECTIVE.md` and (Linux) `~/.agent-vault/INDEX.md` — read only when relevant.
+- **Tier 3 — Full skill text:** (Linux) `~/.agent-vault/skills/<domain>/<name>/SKILL.md`, or (Windows) `~/.config/opencode/skills/<name>/SKILL.md` — loaded only when invoked with `@name` or selected by the router.
+
+**Shipped plugins & native tools (no extra config key needed — files live in `config/plugins/`):**
+
+- `context-engine` — per-turn memory recall, skill routing/hints, secret guard, request pruning, playbooks, link check, media-size caps, and browser/tool hints (toggles such as `OPENCODE_CONTEXT_ENGINE=0`, `OPENCODE_NO_SKILL_ROUTER=1` are documented at the top of its `index.js`).
+- `auto-failover` (model ladders/cooldowns), `verify-claims` (#noreview reply checker), `approval-gate` (holds any browser publish/send until you approve it in chat), `undo-guard` (backs up files before destructive overwrites/deletes), `subagent-dedupe`, `tab-guard` (protects tabs you already had open), `godot-headless` (forces `--headless` on Godot agent commands), `graphify.js` (knowledge-graph reminder), and `rtk.ts` (command rewriting via your local `rtk` hook, if installed).
+- **Media is native, not a skill:** `/img` uses `generate_image` and `/video` uses `generate_video`. The old `image-gen`/`video-gen` skills (and the `lemo-opuscar`/`cartoon-3d-short` test-film skills) are retired — see `config/retired-skills.txt`. Use the `ffmpeg` skill to edit files that already exist.
+- **Automation is native:** `/loop` and `/stop` use OpenCode's `tools.automation.*` only — no custom loop binary, shell sleeps, timers, or PID files.
+- **Configured MCP servers** (`config/opencode.json.template`): `context7` (library/API docs), `exa` (advanced search / batch page reads), `browse` (local `browse mcp` — drives your connected real browser through the OpenCode Browse extension), and `memory` (local `memory_mcp.py`). `rune` browser tools are discovered in Code Mode via `search({ namespace: "rune" })` when you are in the Rune UI; `browser` is a delegation subagent (`config/agents/browser.md`), not an MCP server.
 
 ### 2. On-Demand Background Services (Linux)
 On Linux, `install.sh` installs `~/.local/bin/opencode-stack` and enables `opencode-stack-watch.service` while disabling always-on boot for `omniroute.service` and `opencode-sentinel.service`:
-- **When you open OpenCode:** The watcher starts `omniroute`, `sentinel` (and `camofox` if installed).
-- **45 seconds after your last OpenCode window closes:** The watcher runs `opencode-stack down` — stopping `omniroute`, `sentinel`, `camofox`, `opencode service`, and sending `keep_alive: 0` to Ollama so `embeddinggemma` (`llama` runner) immediately releases RAM/VRAM.
+- **When you open OpenCode:** The watcher starts `omniroute`, `sentinel` (and `camofox-browser` only if that unit already exists on your system).
+- **45 seconds after your last OpenCode window closes:** The watcher runs `opencode-stack down` — stopping `omniroute`, `sentinel`, any existing `camofox-browser` unit, and `opencode service`, and sending `keep_alive: 0` to Ollama so `embeddinggemma` (`llama` runner) immediately releases RAM/VRAM.
 - Check or control the stack manually anytime with `opencode-stack status`, `opencode-stack up`, or `opencode-stack down`.
 
 ---
 
 ## 📥 How to Install
 
-> **Tested with OpenCode 2.4.x.** The installers install the latest OpenCode and upgrade older 2.x installs automatically (on Linux, a system-packaged OpenCode is left to your package manager with a reminder).
+> **Both installers target OpenCode 2.6.1 or newer.** They try to upgrade older 2.x versions when they manage the installation. On Linux, update a system package with your package manager. Native tools depend on your client and account; check availability before relying on scheduled or media tasks.
 
 The installer is **non-destructive**: it skips existing tools without overwriting personal files, creates a timestamped backup of any existing `~/.config/opencode`, and **installs missing dependencies automatically**:
 - **Linux:** Git, Python + pip, unzip, xz, ripgrep, and fd via your package manager (`apt`, `dnf`, `pacman`, `zypper`, or `apk`), plus **Node.js 24 LTS** into `~/.local` if Node is missing or too old for OmniRoute. Automatically configures `free-models.env` loading for `bash` (`.bashrc`, `.bash_profile`, `.profile`), `zsh` (`.zshrc`), and `fish` (`~/.config/fish/conf.d/opencode-zenith-env.fish`).
@@ -97,9 +106,13 @@ cd opencode-zenith
 
 ## 🔄 How to Update OpenCode Zenith
 
-Updating is **100% safe and non-destructive**:
+**Before upgrading**, back up any edits to bundled files and any customized skills in `~/.agent-vault/`. The config backup does not include that separate vault.
+
+* **Scheduling:** Stop old Python loops before updating. Recreate wanted schedules with `/loop` and check `/loop status`. The installer removes recognized legacy helpers, not running processes or saved schedules.
+* **Media:** `/img` and `/video` use native generation. Linux moves old vault generators outside the skill index, under `~/.agent-vault/retired-*`. No generation request is made during installation.
+* **Browser:** Tool names come from the current session. The old `browser-tools` cache is no longer required. Linux links `browser-ctl` and `undo-list` from the installed config when their destinations are available.
 * 🛡️ **API keys preserved:** `free-models.env` (Linux) and Windows User Environment variables are never overwritten.
-* 🔌 **MCP servers & custom skills kept:** Your existing MCP servers, custom providers, default preferences, and personal skills stay intact. Local MCP servers whose binary is missing are cleanly disabled (`"enabled": false`) instead of breaking startup.
+* **Config merge:** The installers merge supported preferences, custom providers and MCP servers from a readable `opencode.json`. Check the backup if a merge warning appears. Bundled skills replace same-named copies.
 * 📦 **Automatic backup:** Previous config is saved to `~/.config/opencode.bak.<timestamp>` (Linux) or `%USERPROFILE%\.config\opencode.backup-<timestamp>` (Windows).
 * ⚡ **Engine & watcher updated:** OpenCode CLI, bundled skills, `~/.agent-vault/`, and `opencode-stack-watch.service` are refreshed automatically.
 
@@ -159,19 +172,39 @@ opencode
 
 ### Essential Slash Commands (`/command`)
 
-| Slash Command | What It Does | When to Use It | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`/plan <task>`** | Researches the codebase, creates a step-by-step plan with risk analysis, and **waits for approval** before editing code. | Before any major feature or multi-file refactor. | `/plan build a REST API endpoint for user profile pictures` |
-| **`/goal <task>`** | Autonomous objective loop — keeps testing, diagnosing, and iterating until verifiably complete. | Complex or overnight tasks where you want full completion. | `/goal fix all failing tests in the auth suite and ensure clean build` |
-| **`/loop [interval] <task>`** | Runs a task on a repeating interval or continuous loop until halted with `/stop`. | Periodic health checks, recurring scans, or unattended automation. | `/loop 30m scan system health and log to ~/scan.md` |
-| **`/stop`** | Immediately halts any active `/loop`, schedule, or unattended automation. | Whenever you want to stop a running loop. | `/stop` |
-| **`/grill-me <idea>`** | Asks 3–5 sharp architectural questions to stress-test decisions before coding. | Resolving edge cases and trade-offs upfront. | `/grill-me migrate state management from Redux to Zustand` |
-| **`/debug <issue>`** | 4-phase systematic root-cause debugging (Evidence → Isolation → Surgical Fix → Verification). | Any bug, crash, or unexpected behavior. | `/debug why does the session token expire immediately on reload?` |
-| **`/verify`** | Runs type-checks, linters, unit tests, and build verification before claiming done. | Before committing or opening a PR. | `/verify ensure all TypeScript types and unit tests pass` |
-| **`/explore <topic>`** | Fast, read-only survey of repository structure and entry points. | Orienting yourself in an unfamiliar codebase. | `/explore find where user permissions are checked` |
-| **`/oc-status`** | Displays live benchmark scores, active model ladders, and router health. | Checking model rankings and provider status. | `/oc-status` |
+27 commands ship in `config/commands/` (full usage guide in the [Skills Catalog](docs/skills-catalog.md#1-slash-commands-command)):
 
-*(For all 27 slash commands, see [docs/skills-catalog.md](docs/skills-catalog.md).)*
+| Command | What it does | Example |
+| :--- | :--- | :--- |
+| `/aside` | Answer a quick side question without interrupting or losing context from the current task. Resume work automatically after answering. | `/aside what is the difference between TCP and UDP?` |
+| `/build-fix` | Fix build and compiler errors surgically one error at a time | `/build-fix `npm run build` fails with TS2322 in auth.ts` |
+| `/checkpoint` | Save verification state and progress checkpoint | `/checkpoint save where we stopped on the migration` |
+| `/code-review` | Review code for quality, security, and maintainability | `/code-review review my staged changes for security issues` |
+| `/debug` | Systematic 4-phase root-cause debugging workflow | `/debug the checkout button does nothing on Safari` |
+| `/eval` | Run evaluation against acceptance criteria | `/eval check this PR against the acceptance criteria` |
+| `/explore` | Explore, locate, and explain codebase features using the explorer subagent | `/explore how does request routing reach the database?` |
+| `/feature-dev` | Guided feature development with codebase understanding and architecture focus | `/feature-dev add CSV export to the reports page` |
+| `/goal` | Autonomous deep-dive execution. Persist until the objective is objectively achieved and verified. | `/goal migrate retries to exponential backoff and prove the tests pass` |
+| `/graphify` | Navigate and operate the Graphify knowledge graph for the current project. Provides access to graph extraction, querying, pathfinding, clustering, and export commands… | `/graphify query "what calls the payment service?"` |
+| `/grill-me` | Interactive design alignment interview. Grills the user with sharp, targeted questions before major architectural changes. | `/grill-me stress-test my checkout redesign before I build it` |
+| `/img` | Create or edit an image with generate_image | `/img a minimal isometric workshop illustration, square, no text` |
+| `/lab` | Run the live model capability lab and recalibrate the ladders (daily round, smoke, full, budget, or single model) | `/lab compare the free-model ladders on the fix-bug task` |
+| `/loop` | Schedule a recurring task with native automations, or run a self-paced task in this session (/loop [interval] <task>, stop with /stop) | `/loop 30m check system health and record to scan-report.md` |
+| `/oc-status` | Show the live state of the OpenCode harness — models, ladders, cooldowns, services, package updates | `/oc-status` |
+| `/plan` | Create implementation plan with change-impact blast-radius analysis | `/plan propose a rollout for the auth rewrite` |
+| `/refactor-clean` | Remove dead code and consolidate duplicates | `/refactor-clean src/legacy` |
+| `/review-pr` | Comprehensive PR review using specialized agents (code-reviewer, comment-analyzer, pr-test-analyzer, silent-failure-hunter, type-design-analyzer, code-simplifier). Use… | `/review-pr 142 focus on auth and migrations` |
+| `/scratch` | Create and execute an isolated scratch script to safely test an API, library, or reproduction | `/scratch test the date-parsing edge case in Python` |
+| `/security-scan` | Run AgentShield against agent, hook, MCP, permission, and secret surfaces. | `/security-scan audit the MCP servers and permissions` |
+| `/skill-create` | Generate skills from git history analysis | `/skill-create turn our release checklist into a skill` |
+| `/stop` | Stop a matching native automation scheduled by /loop (pause by default, delete when asked) | `/stop pause the health-scan loop` |
+| `/tdd` | Enforce TDD workflow with 80%+ coverage | `/tdd write the tests, then implement the discount rule` |
+| `/test-coverage` | Analyze and improve test coverage | `/test-coverage raise coverage on src/billing` |
+| `/update-docs` | Update documentation for recent changes | `/update-docs document the new API flags` |
+| `/verify` | Run 6-phase mechanical verification pipeline with raw exit codes | `/verify` |
+| `/video` | Create a video with generate_video | `/video a paper plane looping over a desk, 5 seconds, silent` |
+
+Scheduling note: `/loop` and `/stop` use only the native `tools.automation.*` tools — never a custom binary, shell loop, or PID file.
 
 ### The `#noreview` Tag (Fast Single-Turn Mode)
 OpenCode's `verify-claims` plugin audits coding turns so free models never hallucinate edits. For **visual, interactive, or browser tasks** you are watching yourself, append **`#noreview`** to finish cleanly on Attempt 1:
@@ -184,256 +217,59 @@ open localhost:3000 in chrome and inspect the navbar #noreview
 
 ## 🌐 Browser Remote Control & Extension Setup
 
-OpenCode Zenith integrates with the official **OpenCode Browse** extension (`http://127.0.0.1:19988`):
+Zenith routes web work by job (the same rules ship in `config/CONNECTORS.md` and the `browser` subagent):
 
-1. **Install the Extension:** [OpenCode Browse (Chrome Web Store)](https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg)
-   - Works on **Chrome, Brave, Opera, Vivaldi, Arc**, and **Edge** (click *"Allow extensions from other stores"* → *"Add to Edge"*).
-   - *Firefox does not support Chromium extensions — keep a Chromium-based browser installed for browser automation.*
-2. **Recommended Extension Options** (right-click the toolbar icon → **Options**):
-   - **Collapse agent groups:** Set to **`Never`** so opened agent tabs remain visible in your tab strip.
-   - **Where agents open their tabs:** **`Your window`** (shared tab group) or **`Own window`**.
-3. **Usage:**
-   - **Real Desktop Browser:** `open news.ycombinator.com in my browser #noreview` (uses your real logins and cookies). Check connection status with `browse status`.
-   - **Background Web Search:** `search the web to find solutions for this docker build error` (uses Exa + Context7 quietly without opening windows).
+| Job | Tool |
+| :--- | :--- |
+| Discover sources | Native `websearch` (the shipped template sets its provider to Exa) |
+| Read a known URL / file | Native `webfetch` |
+| Advanced search, batch URL reads | Exa MCP (`web_search_exa` / `web_fetch_exa`) — discover signatures with `search({ namespace: "exa" })` in Code Mode |
+| Library / framework API docs | Context7 MCP via the `docs-lookup` subagent (e.g. `@docs-lookup React useTransition server vs client behavior`) |
+| Interactive / signed-in pages in your **real desktop browser** | `browse` MCP (local server `browse mcp`) through the OpenCode Browse extension you connect yourself — work in a new tab and close only that tab; the shipped `tab-guard` plugin enforces this |
+| Inspect the page in the **Rune UI** | `rune` browser tools — discover with `search({ namespace: "rune", query: "browser" })` in Code Mode and use the tab you selected |
+| Delegate a whole web task | The `browser` **subagent** (`config/agents/browser.md`) — give it URL(s) + goal; it returns findings with evidence/artifact paths |
 
----
+Rules that matter: confirm the requested browser is the connected one (check `browse` status); if it is not connected, stop and ask — never switch, stop, or restart browsers without permission. Anything that publishes or sends from a browser is held by the `approval-gate` plugin until you approve it in chat. The shipped `browser-ctl` helper (Linux: copied to `~/.local/bin/` by `install.sh`) only **discovers and matches** installed browsers (`list` / `status` / `match`) for routing — the `browse` flow uses your already-connected browser; do not use `browser-ctl start/stop` as the default path.
 
-## 📚 Complete Skills Catalog (140 Skills)
+**Extension setup (one time, Chromium-based browser you want driven):** install the [OpenCode Browse extension](https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg) (Chrome, Brave, Opera, Vivaldi, Arc, Edge — click *"Allow extensions from other stores"* → *"Add to Edge"* there; Firefox does not support Chromium extensions), open the target site and sign in yourself, then click the extension icon to connect. Optional right-click → **Options**: **Collapse agent groups: `Never`** (agent tabs stay visible) and **Where agents open their tabs: `Your window`** (shared tab group) or **`Own window`**. The installers set up the `browse` CLI/MCP for you (`curl -fsSL https://opencode.ai/browse/install | bash -s -- -a opencode --no-wait` on Linux; the PowerShell equivalent on Windows).
 
-OpenCode Zenith bundles **140 curated skills** deployed into your progressive-disclosure vault (`~/.agent-vault/skills/<domain>/` + `~/.agent-vault/INDEX.md`). Only **8 universal `core/` skills** are auto-loaded; all other 132 skills consume **zero token budget** until you invoke them with `@<name>` (e.g. `@godot-shaders` or `@test-driven-development`) or read them on demand.
+## 📚 Complete Skills Catalog (191 Skills)
 
-For decision matrices and full prompt recipes, see the [Skills Catalog Guide](docs/skills-catalog.md).
+Zenith bundles **191 skills** — every `config/skills/<name>/SKILL.md` in this repo (count them: `ls config/skills/*/SKILL.md | wc -l`). The full per-skill guide (what it does, when to use it, example prompt, source folder) lives in the [Complete Skills Catalog](docs/skills-catalog.md); this section is the map.
 
-> [!TIP]
-> **Why is Graphify run on demand (not as a persistent MCP server)?**
-> Persistent MCP servers inject 10+ tool schemas into every turn, lock onto a single repo's `graph.json`, break inside Windows/VM containers, and suffer idle disconnects. Running `/graphify` on demand keeps baseline token overhead at zero and always analyzes your current repository.
+**Auto-loaded core (8)** — symlinked live on Linux (copied live on Windows), safe to invoke anywhere: [`brainstorming`](docs/skills-catalog.md#skill-brainstorming), [`code-review`](docs/skills-catalog.md#skill-code-review), [`find-skills`](docs/skills-catalog.md#skill-find-skills), [`git-workflow`](docs/skills-catalog.md#skill-git-workflow), [`plans`](docs/skills-catalog.md#skill-plans), [`skill-creator`](docs/skills-catalog.md#skill-skill-creator), [`systematic-debugging`](docs/skills-catalog.md#skill-systematic-debugging), [`verification-before-completion`](docs/skills-catalog.md#skill-verification-before-completion).
 
-### 🗂️ All 140 Bundled Skills by Category
+**How they ship depends on your OS:**
 
-<details>
-<summary><b>1. Document, Office & Content Creation</b> (6 skills) — <i>Word, PowerPoint, Excel, PDF, Markdown conversion, and visual posters.</i></summary>
+- **Linux (`install.sh`):** a vault sync copies every bundled skill to `~/.agent-vault/skills/<domain>/` (indexed by `~/.agent-vault/INDEX.md`), then removes the bundled copies from `~/.config/opencode/skills/` except the 8 `core/` symlinks. Domains come from the installer's `domain_for()` table; bundled skills it doesn't list fall back to `engineering`. Your own non-bundled skills in `~/.config/opencode/skills/` are untouched.
+- **Windows (`windows/install.ps1`):** copies the whole `config/` tree to `~/.config/opencode/`, so all 191 skill folders land live in `~/.config/opencode/skills/` (no vault folders, no domain split). The 8 core skills are still the recommended always-available set.
 
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`docx`** | [anthropics/skills](https://github.com/anthropics/skills) | Create or edit formatted Word documents and reports. | `@docx create a formatted report from notes.txt and save as report.docx` |
-| **`pptx`** | [anthropics/skills](https://github.com/anthropics/skills) | Build polished PowerPoint slide decks. | `@pptx design a 7-slide deck summarizing quarterly progress` |
-| **`xlsx`** | [anthropics/skills](https://github.com/anthropics/skills) | Build Excel spreadsheets, financial models, and audit formulas. | `@xlsx build a monthly budget sheet with auto-sum formulas` |
-| **`pdf`** | [anthropics/skills](https://github.com/anthropics/skills) | Extract text/tables, merge, split, or inspect PDF layouts. | `@pdf extract all tables from annual_report.pdf` |
-| **`markitdown`** | [microsoft/markitdown](https://github.com/microsoft/markitdown) | Convert PDFs, Office files, or HTML into clean Markdown. | `@markitdown convert spec.pdf into clean markdown` |
-| **`canvas-design`** | [anthropics/skills](https://github.com/anthropics/skills) | Design posters, banners, certificates, and visual cheat sheets. | `@canvas-design design a minimalist event poster as poster.png` |
+**Linux vault domains (18, 191 total):**
 
-</details>
+| Vault domain | Skills | Examples |
+| :--- | :--- | :--- |
+| `academic` | 6 | `academic-paper`, `academic-paper-reviewer`, `academic-pipeline`, … |
+| `core` | 8 | `brainstorming`, `code-review`, `find-skills`, … |
+| `data-science` | 19 | `data-analyze`, `data-build-dashboard`, `data-context-extractor`, … |
+| `engineering` | 38 | `agentskills`, `anti-sycophancy`, `benchmark-checklist`, … |
+| `gamedev-core` | 16 | `ai-behavior-trees-utility-ai`, `audio-design`, `camera-systems`, … |
+| `gamedev-genres` | 9 | `card-game`, `fps-shooter`, `platformer`, … |
+| `gamedev-workflows` | 5 | `game-docs`, `game-jam`, `itch-publish`, … |
+| `godot` | 22 | `godot-2d-movement`, `godot-3d-essentials`, `godot-animation`, … |
+| `media-audio` | 4 | `algorithmic-art`, `canvas-design`, `ffmpeg`, … |
+| `minecraft` | 3 | `dual-viewport-ui`, `mcfunction-builder`, `voxel-craft-cad` |
+| `other-engines` | 5 | `bevy-ecs`, `defold-core`, `ebitengine-game`, … |
+| `roblox` | 9 | `roblox-characters`, `roblox-datastores`, `roblox-luau`, … |
+| `threejs` | 12 | `threejs-animation`, `threejs-fundamentals`, `threejs-geometry`, … |
+| `unity` | 9 | `unity-animation`, `unity-build-pipeline`, `unity-build-size`, … |
+| `unreal` | 6 | `unreal-behavior-trees`, `unreal-blueprints`, `unreal-cpp-gameplay`, … |
+| `verification-debugging` | 7 | `debugging-and-error-recovery`, `debugging-strategies`, `parallel-debugging`, … |
+| `web-dev` | 10 | `browser-automation`, `create-design-md`, `design-quality`, … |
+| `web-engines` | 3 | `phaser-arcade-physics`, `phaser-core`, `pixijs-rendering` |
 
-<details>
-<summary><b>2. Web, Frontend & UI/UX Design</b> (7 skills) — <i>Modern CSS, UI polish, accessibility, design systems, and single-file web widgets.</i></summary>
+In the catalog's reader-facing categories the same 191 break down as: Document/Office 6 · Web/UI 7 · Architecture 10 · Testing 13 · Code review/security 7 · Git/devops/deploy 7 · Database/backend/cloud 4 · Data science 12 · Research/academic 8 · Multi-agent orchestration 7 · Creative/media/gaming/3D 101 · System/desktop/browser/tooling 9 (see the [catalog index](docs/skills-catalog.md#alphabetical-index-of-all-191-skills)).
 
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`modern-web-guidance`** | [anthropics/skills](https://github.com/anthropics/skills) | Modern HTML/CSS patterns (native dialogs, popovers, container queries). | `@modern-web-guidance style this modal using native HTML dialog` |
-| **`frontend-design`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Distinctive, non-generic web UI design. | `@frontend-design redesign the landing page with a dark theme` |
-| **`web-design-guidelines`** | [anthropics/skills](https://github.com/anthropics/skills) | Accessibility and UX design audits. | `@web-design-guidelines audit index.html for a11y and UI issues` |
-| **`web-artifacts-builder`** | [anthropics/skills](https://github.com/anthropics/skills) | Interactive single-file HTML prototypes and widgets. | `@web-artifacts-builder build an interactive loan calculator in one html file` |
-| **`dual-viewport-ui`** | [anthropics/skills](https://github.com/anthropics/skills) | Split-screen 3D visualizers, maps, or CAD-style inspectors. | `@dual-viewport-ui create a 3D viewer with a side inspector panel` |
-| **`design-quality`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Layout, spacing, and visual hierarchy critiques. | `@design-quality review the checkout page layout` |
-| **`create-design-md`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Extract and document a project's design tokens into `DESIGN.md`. | `@create-design-md inspect our frontend and write DESIGN.md` |
-
-</details>
-
-<details>
-<summary><b>3. Software Architecture, Coding & Refactoring</b> (10 skills) — <i>Clean architecture, TypeScript safety, debt audits, and boilerplate cleanup.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`codebase-onboarding`** | [anthropics/skills](https://github.com/anthropics/skills) | Fast architectural map of an unfamiliar repository. | `@codebase-onboarding explain this repo's architecture and key entry points` |
-| **`codebase-design`** | [anthropics/skills](https://github.com/anthropics/skills) | Decoupled service and module architecture design. | `@codebase-design design a decoupled authentication service` |
-| **`engineering-principles`** | [anthropics/skills](https://github.com/anthropics/skills) | Simplify over-engineered abstractions and bloat. | `@engineering-principles simplify this module and remove boilerplate` |
-| **`ponytail`** | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | Minimalist, zero-bloat implementation discipline. | `@ponytail implement this file watcher with zero third-party packages` |
-| **`ponytail-debt`** | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) | Technical debt inventory before cleanup sprints. | `@ponytail-debt scan the repo and build a tech-debt report` |
-| **`deslop`** | [anthropics/skills](https://github.com/anthropics/skills) | Strip repetitive AI-generated boilerplate and defensive clutter. | `@deslop clean up this controller file` |
-| **`no-comments`** | [anthropics/skills](https://github.com/anthropics/skills) | Remove noisy, obvious comments in favor of self-documenting code. | `@no-comments strip redundant comments from src/parser.ts` |
-| **`typescript-best-practices`** | [anthropics/skills](https://github.com/anthropics/skills) | Strict type safety, discriminated unions, and inference. | `@typescript-best-practices refactor these API types with discriminated unions` |
-| **`schema-to-type`** | [anthropics/skills](https://github.com/anthropics/skills) | Generate TypeScript types and Zod schemas from JSON payloads. | `@schema-to-type generate TS types and Zod schemas for this payload` |
-| **`chisle`** | [anthropics/skills](https://github.com/anthropics/skills) | Lean, minimal-context edits for free/low-context models. | `@chisle refactor this script with minimal context usage` |
-
-</details>
-
-<details>
-<summary><b>4. Testing, Verification & Debugging</b> (13 skills) — <i>Root-cause debugging, TDD, Playwright E2E, verification loops, and profiling.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`systematic-debugging`** *(core)* | [obra/superpowers](https://github.com/obra/superpowers) | Evidence-first root-cause debugging before proposing fixes. | `@systematic-debugging investigate why session auth fails on reload` |
-| **`verification-before-completion`** *(core)* | [obra/superpowers](https://github.com/obra/superpowers) | Require fresh command output before claiming work is done. | `@verification-before-completion run the full test suite and verify` |
-| **`test-driven-development`** | [obra/superpowers](https://github.com/obra/superpowers) | Strict Red-Green-Refactor TDD workflow. | `@test-driven-development implement a sliding-window rate limiter` |
-| **`webapp-testing`** | [anthropics/skills](https://github.com/anthropics/skills) | Automated browser verification of local web applications. | `@webapp-testing verify the signup and checkout flows on localhost:3000` |
-| **`playwright-best-practices`** | [currents-dev/playwright-best-practices-skill](https://github.com/currents-dev/playwright-best-practices-skill) | Flake-free Playwright locators, auth fixtures, and E2E patterns. | `@playwright-best-practices write stable E2E tests for the dashboard` |
-| **`debugging-and-error-recovery`** | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Structured error triage, isolation, and safe recovery loops. | `@debugging-and-error-recovery diagnose the intermittent 502 timeouts` |
-| **`verification-loop`** | [affaan-m/ecc](https://github.com/affaan-m/ecc) | End-to-end build, type, lint, test, and security verification loop. | `@verification-loop run full pre-PR verification on this branch` |
-| **`debugging-strategies`** | [wshobson/agents](https://github.com/wshobson/agents) | Binary search, bisection, and multi-layer debugging strategies. | `@debugging-strategies bisect the regression introduced since v2.1` |
-| **`parallel-debugging`** | [wshobson/agents](https://github.com/wshobson/agents) | Hypothesis-driven parallel root-cause investigation for hard bugs. | `@parallel-debugging test competing hypotheses for the memory spike` |
-| **`test-quality`** | [anthropics/skills](https://github.com/anthropics/skills) | Strengthen weak test suites and eliminate brittle mocks. | `@test-quality audit and improve unit tests for user registration` |
-| **`performance-profiling`** | [anthropics/skills](https://github.com/anthropics/skills) | Diagnose slow loops, high RAM usage, and latency spikes. | `@performance-profiling find why the CSV parser takes 8 seconds` |
-| **`benchmark-checklist`** | [anthropics/skills](https://github.com/anthropics/skills) | Ensure microbenchmarks and comparisons are statistically valid. | `@benchmark-checklist audit our latency benchmark script` |
-| **`correct`** | [anthropics/skills](https://github.com/anthropics/skills) | Turn recurring agent mistakes into durable project guardrails. | `@correct add guardrails against our recurring build failures` |
-
-</details>
-
-<details>
-<summary><b>5. Code Review, Auditing & Security</b> (7 skills) — <i>PR audits, OWASP security checks, blast-radius analysis, and critical reviews.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`code-review`** *(core)* | [anthropics/skills](https://github.com/anthropics/skills) | Structured branch/PR code reviews. | `@code-review review the diff between main and feature-auth` |
-| **`thermo-nuclear-review`** | [anthropics/skills](https://github.com/anthropics/skills) | Maximum-rigor audit for critical security or billing code. | `@thermo-nuclear-review audit the payment processing branch` |
-| **`thermo-nuclear-code-quality-review`** | [anthropics/skills](https://github.com/anthropics/skills) | Deep architectural and maintainability review. | `@thermo-nuclear-code-quality-review audit this new backend module` |
-| **`thermos`** | [anthropics/skills](https://github.com/anthropics/skills) | All-angles review of a major feature branch in one pass. | `@thermos perform a full audit of the latest pull request` |
-| **`owasp-security`** | [anthropics/skills](https://github.com/anthropics/skills) | OWASP Top 10 security hardening and vulnerability checks. | `@owasp-security audit our API endpoints for injection and auth bypass` |
-| **`blast-radius`** | [anthropics/skills](https://github.com/anthropics/skills) | Impact analysis before modifying shared schemas or APIs. | `@blast-radius check impact of changing User.id from int to UUID` |
-| **`anti-sycophancy`** | [anthropics/skills](https://github.com/anthropics/skills) | Candid, unvarnished critique of a design or plan. | `@anti-sycophancy critically evaluate this migration plan` |
-
-</details>
-
-<details>
-<summary><b>6. Git, DevOps, Containers & Deployment</b> (7 skills) — <i>Git workflows, conflict resolution, worktrees, Docker, and CI/CD.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`git-workflow`** *(core)* | [anthropics/skills](https://github.com/anthropics/skills) | Branching, clean commit history, and PR preparation. | `@git-workflow organize staged changes into clean commits` |
-| **`git-conflict-resolver`** | [anthropics/skills](https://github.com/anthropics/skills) | Resolve complex rebase or merge conflicts safely. | `@git-conflict-resolver resolve the merge conflicts in src/app.ts` |
-| **`using-git-worktrees`** | [anthropics/skills](https://github.com/anthropics/skills) | Isolated parallel worktrees without disturbing your checkout. | `@using-git-worktrees create an isolated worktree for bugfix-auth` |
-| **`docker-infra`** | [anthropics/skills](https://github.com/anthropics/skills) | Multi-stage Dockerfiles, image slimming, and Compose setups. | `@docker-infra write a multi-stage Dockerfile for this FastAPI app` |
-| **`deployment-patterns`** | [anthropics/skills](https://github.com/anthropics/skills) | CI/CD pipelines and safe rollout strategies. | `@deployment-patterns create a GitHub Actions test & build workflow` |
-| **`publishing-release`** | [anthropics/skills](https://github.com/anthropics/skills) | Versioning, tagging, and changelog generation. | `@publishing-release prepare v1.2.0 with a changelog` |
-| **`production-hardening`** | [anthropics/skills](https://github.com/anthropics/skills) | Production readiness checklists for reliability and security. | `@production-hardening audit this service for production readiness` |
-
-</details>
-
-<details>
-<summary><b>7. Database, Backend & Cloud</b> (4 skills) — <i>Zero-downtime migrations, SQL tuning, and Supabase.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`database-migrations`** | [anthropics/skills](https://github.com/anthropics/skills) | Safe, zero-downtime schema migrations. | `@database-migrations add email_verified to users without locking` |
-| **`data-sql-queries`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Complex analytical SQL (CTEs, window functions, cohorts). | `@data-sql-queries write a Postgres query for 30-day retention cohorts` |
-| **`data-write-query`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Tune slow queries and execution plans. | `@data-write-query optimize this slow orders report query` |
-| **`supabase`** | [supabase/cli](https://github.com/supabase/cli) | Supabase Auth, RLS policies, Edge Functions, and client SDKs. | `@supabase configure Row-Level Security for multi-tenant notes` |
-
-</details>
-
-<details>
-<summary><b>8. Data Science, Analytics & Visualization</b> (12 skills) — <i>EDA, statistics, A/B testing, ML workflows, and interactive dashboards.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`data-analyze`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | End-to-end dataset analysis and insight summaries. | `@data-analyze identify the top drivers in customer_churn.csv` |
-| **`data-explore-data`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Profile new datasets (missing values, distributions, outliers). | `@data-explore-data profile sales_data.csv` |
-| **`data-statistical-analysis`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Hypothesis testing and statistical significance checks. | `@data-statistical-analysis test conversion significance between A and B` |
-| **`experiment-and-inference`** | [anthropics/skills](https://github.com/anthropics/skills) | Power analysis, sample sizing, and A/B test design. | `@experiment-and-inference calculate sample size for a 5% lift` |
-| **`data-validate-data`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | QA analytical findings and numbers before sharing. | `@data-validate-data QA our segmentation report before review` |
-| **`data-visualization`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Publication-grade Python charts (Matplotlib/Seaborn). | `@data-visualization plot monthly revenue growth cleanly` |
-| **`data-create-viz`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Quick visual plots from tables or series. | `@data-create-viz plot a histogram of session durations` |
-| **`data-build-dashboard`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Standalone interactive HTML dashboards. | `@data-build-dashboard build an interactive sales dashboard from CSV` |
-| **`ml-workflow`** | [anthropics/skills](https://github.com/anthropics/skills) | Leak-free ML training, cross-validation, and evaluation. | `@ml-workflow train an XGBoost churn model with cross-validation` |
-| **`portfolio-project-builder`** | [anthropics/skills](https://github.com/anthropics/skills) | Structure showcase data science portfolio projects. | `@portfolio-project-builder outline a bike-share analytics project` |
-| **`data-science-tutor`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Plain-English explanations of stats and ML concepts. | `@data-science-tutor explain gradient descent intuitively` |
-| **`data-context-extractor`** | [anthropics/claude-plugins-official](https://github.com/anthropics/claude-plugins-official) | Document warehouse schemas and business metric definitions. | `@data-context-extractor document our warehouse metric definitions` |
-
-</details>
-
-<details>
-<summary><b>9. Web Research, Academic & Document Intelligence</b> (8 skills) — <i>Web search, deep research dossiers, peer-review pipelines, and geolocation.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`web-research`** | [anthropics/skills](https://github.com/anthropics/skills) | Current web docs, pricing, release notes, and fact checks. | `@web-research compare current pricing of Supabase vs Firebase` |
-| **`deep-research`** | [Imbad0202/academic-research-skills](https://github.com/Imbad0202/academic-research-skills) | Multi-source deep research dossiers with citations. | `@deep-research survey local LLM quantization methods` |
-| **`academic-paper`** | [Imbad0202/academic-research-skills](https://github.com/Imbad0202/academic-research-skills) | Draft and format academic papers and rebuttals. | `@academic-paper draft the literature review for our GNN paper` |
-| **`academic-paper-reviewer`** | [Imbad0202/academic-research-skills](https://github.com/Imbad0202/academic-research-skills) | Rigorous simulated peer review before submission. | `@academic-paper-reviewer simulate a peer review of draft.pdf` |
-| **`academic-pipeline`** | [Imbad0202/academic-research-skills](https://github.com/Imbad0202/academic-research-skills) | End-to-end research, drafting, and review coordination. | `@academic-pipeline coordinate our paper from outline to review` |
-| **`sr-screener`** | [anthropics/skills](https://github.com/anthropics/skills) | Systematic literature review abstract screening. | `@sr-screener screen these 50 abstracts against inclusion criteria` |
-| **`geo-sleuth`** | [anthropics/skills](https://github.com/anthropics/skills) | Photo geolocation and visual clue analysis. | `@geo-sleuth identify the location of photo.jpg` |
-| **`documentation-lookup`** | [anthropics/skills](https://github.com/anthropics/skills) | Look up current SDK/framework APIs without hallucinating. | `@documentation-lookup check Next.js 15 App Router caching API` |
-
-</details>
-
-<details>
-<summary><b>10. Autonomous Multi-Agent & Orchestration</b> (7 skills) — <i>Planning, brainstorming, subagent execution, and prompt sharpening.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`plans`** *(core)* | [anthropics/skills](https://github.com/anthropics/skills) | Write and execute structured implementation plans. | `/plan design and implement a token-bucket rate limiter` |
-| **`brainstorming`** *(core)* | [anthropics/skills](https://github.com/anthropics/skills) | Explore design trade-offs and requirements before coding. | `@brainstorming explore caching options for our query layer` |
-| **`agentskills`** | [agentskills/agentskills](https://github.com/agentskills/agentskills) | Multi-stage project workflow orchestration. | `@agentskills route this feature through plan, build, and verify` |
-| **`subagent-driven-development`** | [anthropics/skills](https://github.com/anthropics/skills) | Execute modular multi-file plans with subagents. | `@subagent-driven-development execute the tasks in PLAN.md` |
-| **`ruflo`** | [ruvnet/ruflo](https://github.com/ruvnet/ruflo) | Coordinate multi-agent swarms via the Ruflo CLI. | `@ruflo coordinate a multi-agent audit of this repo` |
-| **`rea`** | [rea-agent/rea](https://github.com/rea-agent/rea) | Agent evaluation and benchmark harnesses. | `@rea run evaluation benchmarks on our current setup` |
-| **`sharpen`** | [anthropics/skills](https://github.com/anthropics/skills) | Turn a rough idea into a crisp engineering specification. | `@sharpen turn "make a dashboard" into a clear spec` |
-
-</details>
-
-<details>
-<summary><b>11. Game Development — Core Design, Godot 4, Unity, Unreal & Three.js</b> (45 skills) — <i>Complete cross-engine game development suite covering game feel, AI, level design, Godot 4 + add-ons, Unity, Unreal Engine, Three.js/WebGL, and voxel/Minecraft tooling.</i></summary>
-
-#### Game Design & Core Systems (8 skills — [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills))
-- **`game-feel`** — Camera shake, hitstop, particles, easing, and responsive tactile feedback.
-- **`game-ui-ux`** — HUDs, menus, controller navigation, and responsive game UI flows.
-- **`level-design`** — Pacing, sightlines, encounter flow, and blockout iteration.
-- **`audio-design`** — Adaptive music, SFX layering, spatial audio, and mixing.
-- **`performance-optimization`** — Frame budgets, draw calls, pooling, and profiling.
-- **`create-game-assets`** — Art direction briefs, raster/3D pipelines, and asset manifests.
-- **`game-ai`** — FSMs, steering behaviors, perception, and pathfinding.
-- **`camera-systems`** — Follow cams, framing, smoothing, and collision avoidance.
-
-#### Godot 4 & Add-Ons (15 skills)
-- **Core Godot 4** ([gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills)): **`godot-gdscript`**, **`godot-nodes-scenes`**, **`godot-signals-groups`**, **`godot-resources`**, **`godot-ui-control`**, **`godot-animation`**, **`godot-physics`**, **`godot-shaders`**, **`godot-3d-essentials`**.
-- **Godot Engine & Add-Ons**: **`godot4-dev`** ([godotengine/godot](https://github.com/godotengine/godot)), **`godot-jolt-physics`** & **`godot-navigation-recast`** ([godotengine/godot-docs](https://github.com/godotengine/godot-docs)), **`godot-terrain3d`** ([TokisanGames/Terrain3D](https://github.com/TokisanGames/Terrain3D)), **`godot-voxel-tools`** ([Zylann/godot_voxel](https://github.com/Zylann/godot_voxel)), **`godot-effekseer`** ([effekseer/EffekseerForGodot4](https://github.com/effekseer/EffekseerForGodot4)).
-
-#### Unity (5 skills — [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills))
-- **`unity-csharp-scripting`**, **`unity-scriptableobjects`**, **`unity-input-system`**, **`unity-animation`**, **`unity-physics`**.
-
-#### Unreal Engine (6 skills — [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills))
-- **`unreal-blueprints`**, **`unreal-cpp-gameplay`**, **`unreal-behavior-trees`**, **`unreal-niagara`**, **`unreal-enhanced-input`**, **`unreal-packaging`**.
-
-#### Three.js & WebGL (9 skills — [cloudai-x/threejs-skills](https://github.com/cloudai-x/threejs-skills))
-- **`threejs-fundamentals`**, **`threejs-geometry`**, **`threejs-materials`**, **`threejs-lighting`**, **`threejs-shaders`**, **`threejs-animation`**, **`threejs-postprocessing`**, **`threejs-interaction`**, **`threejs-loaders`**.
-
-#### Voxel & Minecraft Tooling (2 skills)
-- **`voxel-craft-cad`** ([anthropics/skills](https://github.com/anthropics/skills)) — Procedural voxel structures and algorithmic generators.
-- **`mcfunction-builder`** ([anthropics/skills](https://github.com/anthropics/skills)) — Minecraft command/datapack functions and build calculators.
-
-</details>
-
-<details>
-<summary><b>12. Creative Media, Video & Audio</b> (5 skills) — <i>AI image/video generation, FFmpeg editing, line-art animation, and generative art.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`image-gen`** | [anthropics/skills](https://github.com/anthropics/skills) | Generate illustrations, icons, textures, or avatars. | `@image-gen generate an illustration of a cozy cyberpunk cafe` |
-| **`video-gen`** | [anthropics/skills](https://github.com/anthropics/skills) | Generate short AI video clips with ffprobe verification. | `@video-gen generate a 5-second clip of ocean waves at sunset` |
-| **`ffmpeg`** | [kajisho5/ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill) | Local video/audio editing (cut, join, captions, loudness, exports). | `@ffmpeg cut clip.mp4 from 0:05 to 0:20 and export for TikTok` |
-| **`line-art-animation`** | [JDhruv14/line-art-animation](https://github.com/JDhruv14/line-art-animation) | Frame-by-frame animated SVG/TypeScript ink illustrations exported to video. | `@line-art-animation animate a character walking in rain and export mp4` |
-| **`algorithmic-art`** | [anthropics/skills](https://github.com/anthropics/skills) | Generative visuals, flow fields, and interactive p5.js art. | `@algorithmic-art create an interactive flow-field simulation in p5.js` |
-
-</details>
-
-<details>
-<summary><b>13. System, Desktop, Browser & Tooling</b> (10 skills) — <i>Linux desktop control, browser automation, knowledge graphs, MCP builders, and skill creation.</i></summary>
-
-| Skill | Source Repository | When to Use | Example Prompt |
-| :--- | :--- | :--- | :--- |
-| **`find-skills`** *(core)* | [agentskills/agentskills](https://github.com/agentskills/agentskills) | Discover and install community skills from `skills.sh`. | `@find-skills search for Rust web development skills` |
-| **`skill-creator`** *(core)* | [anthropics/skills](https://github.com/anthropics/skills) | Create, optimize, and benchmark custom skills. | `@skill-creator scaffold a skill for managing Kubernetes clusters` |
-| **`desktop-control`** | [anthropics/anthropic-quickstarts](https://github.com/anthropics/anthropic-quickstarts) | Interact with GUI desktop applications on Linux. | `@desktop-control screenshot the active window and inspect its UI` |
-| **`browser-automation`** | [anomalyco/browse](https://github.com/anomalyco/browse) | Automate web tasks in your real desktop browser. | `@browser-automation open staging and verify the login flow` |
-| **`graphify`** | [Graphify-Labs/graphify](https://github.com/Graphify-Labs/graphify) | On-demand AST knowledge graph queries and dependency tracing. | `/graphify query "How does request routing reach the database?"` |
-| **`mcp-builder`** | [modelcontextprotocol/servers](https://github.com/modelcontextprotocol/servers) | Build custom MCP servers for external integrations. | `@mcp-builder build a Python MCP server for weather tools` |
-| **`memory-import`** | [anthropics/skills](https://github.com/anthropics/skills) | Import exported ChatGPT/assistant memories into OpenCode. | `@memory-import import my memories from memories.json` |
-| **`context-budget`** | [anthropics/skills](https://github.com/anthropics/skills) | Audit token overhead for low-context free models. | `@context-budget audit our active config and report token usage` |
-| **`output-skill`** | [anthropics/skills](https://github.com/anthropics/skills) | Output large files completely without mid-file truncation. | `@output-skill output the full 500-line config without truncation` |
-
-</details>
-
----
+**Not skills anymore:** `image-gen` and `video-gen` were retired (native `generate_image` / `generate_video` replace them — use `/img` and `/video`); `lemo-opuscar` and `cartoon-3d-short` were removed as unusable test films. The installers delete retired non-symlink copies on update (`config/retired-skills.txt`). Editing existing media is still a skill: `ffmpeg`.
 
 ## ❓ Frequently Asked Questions & Troubleshooting
 
@@ -447,12 +283,12 @@ OpenRouter returns this error when a request arrives without an <code>Authorizat
 
 <details>
 <summary><b>Do background services or Ollama (<code>llama</code>) stay running after I close OpenCode?</b></summary>
-On Linux, <code>opencode-stack-watch.service</code> automatically stops <code>omniroute</code>, <code>sentinel</code>, <code>camofox</code>, and <code>opencode service</code> <b>45 seconds</b> after your last OpenCode window closes, and sends <code>keep_alive: 0</code> to Ollama so the heavy <code>embeddinggemma</code> (<code>llama</code>) runner unloads from RAM/VRAM immediately. If Ollama was installed as a system service, its tiny idle HTTP daemon (~20–40 MB, 0% CPU) stays listening until stopped with <code>sudo systemctl stop ollama</code>.
+On Linux, <code>opencode-stack-watch.service</code> automatically stops <code>omniroute</code>, <code>sentinel</code>, any existing <code>camofox-browser</code> unit, and <code>opencode service</code> <b>45 seconds</b> after your last OpenCode window closes, and sends <code>keep_alive: 0</code> to Ollama so the heavy <code>embeddinggemma</code> (<code>llama</code>) runner unloads from RAM/VRAM immediately. If Ollama was installed as a system service, its tiny idle HTTP daemon (~20–40 MB, 0% CPU) stays listening until stopped with <code>sudo systemctl stop ollama</code>.
 </details>
 
 <details>
 <summary><b>How do I use a skill in the progressive-disclosure vault?</b></summary>
-Write its name with <code>@</code> in your prompt — e.g. <code>@godot-jolt-physics my CharacterBody3D slides off slopes</code> or <code>@test-driven-development build a parser</code>. Only the 8 universal <code>core/</code> skills are auto-loaded; all other 132 skills live in <code>~/.agent-vault/skills/&lt;domain&gt;/</code> (indexed by <code>~/.agent-vault/INDEX.md</code>) and cost 0 upfront tokens until used.
+Write its name with <code>@</code> in your prompt — e.g. <code>@godot-jolt-physics my CharacterBody3D slides off slopes</code> or <code>@systematic-debugging the login fails after deploy</code>. On Linux only the 8 <code>core/</code> skills are auto-loaded; the other 183 bundled skills live in <code>~/.agent-vault/skills/&lt;domain&gt;/</code> (indexed by <code>~/.agent-vault/INDEX.md</code>) and cost nothing upfront until used. On Windows the installer copies all 191 bundled folders into <code>~/.config/opencode/skills/</code> instead (no vault sync), so they are all present live there.
 </details>
 
 <details>
@@ -462,7 +298,7 @@ Yes. Add your Anthropic, OpenAI, or paid OpenRouter keys to <code>free-models.en
 
 <details>
 <summary><b>What happens to my own settings, MCP servers, and skills when I update?</b></summary>
-They are preserved. Your existing MCP servers, custom providers, preferences, API keys, and custom skills in <code>~/.config/opencode/skills/</code> stay intact, and a timestamped backup (<code>~/.config/opencode.bak.&lt;date&gt;</code>) is created before every update.
+Mostly preserved. Your existing MCP servers, custom providers, preferences, API keys, and your own non-bundled skills in <code>~/.config/opencode/skills/</code> stay intact (on Linux the vault sync never touches skill folders that aren't bundled in this repo). Two exceptions: a bundled skill replaces a same-named old copy, and retired bundled skills (see <code>config/retired-skills.txt</code>) are deleted unless yours is a symlink to your own copy. A timestamped backup (<code>~/.config/opencode.bak.&lt;date&gt;</code>) is created before every update.
 </details>
 
 <details>
@@ -471,8 +307,8 @@ Re-run the same install command: it skips what already works and repairs the res
 </details>
 
 <details>
-<summary><b><code>@video-gen</code> says "all video tiers failed" or "Authentication required: login to veoaifree.com"</b></summary>
-The two OmniRoute video tiers use <code>veo-free</code>, which needs your veoaifree.com login cookie. Sign in at veoaifree.com, press F12 → Application → Cookies → <code>https://veoaifree.com</code>, copy the full <code>wordpress_logged_in_…</code> value, and paste <code>wordpress_logged_in_…=VALUE</code> in the OmniRoute dashboard (<code>http://localhost:20128</code>) → Providers → Veo AI Free → Add PAT. Keep the cookie private. If <code>generate-video</code> is installed, <code>@video-gen</code> falls back to Hugging Face LTX-Video (<code>HF_TOKEN</code>).
+<summary><b><code>/video</code> fails or produces nothing saved</b></summary>
+Videos are generated with the native <code>generate_video</code> tool. Check the reported error and the saved output path; there is no backend chain to fall back to, so report the failure instead of retrying other services.
 </details>
 
 <details>

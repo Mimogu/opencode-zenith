@@ -12,12 +12,15 @@ import { shellWrites, validatorFor } from "./validators.mjs";
 import { browserSheet, browserServers, browserToolNames } from "./browsers.mjs";
 
 const TAG = "[harness hint";
-const KNOWN_MCP = ["playwright", "chrome-devtools", "browser-profile", "parallel", "api-anything"];
+const KNOWN_MCP = [...browserServers(), "context7", "memory"];
 let MCP_SERVERS = null;
 function mcpServers() {
   if (!MCP_SERVERS) {
     try {
-      const configured = Object.keys(JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "opencode.json"), "utf-8")).mcp || {});
+      const base = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+      const cfgFile = ["opencode.json", "opencode.json.template"].map((f) => path.join(base, f)).find((f) => fs.existsSync(f));
+      const mcp = JSON.parse(fs.readFileSync(cfgFile, "utf-8")).mcp || {};
+      const configured = Object.keys(mcp.servers || mcp);
       MCP_SERVERS = [...new Set([...configured, ...KNOWN_MCP])];
     }
     catch { MCP_SERVERS = [...KNOWN_MCP]; }
@@ -36,16 +39,16 @@ const RULES = [
   {
     // a real 429 from a search call (not search results that merely mention rate limits)
     when: (name, text) => /\bHTTP 429\b|rate[- ]limited \(|Too Many Requests|"(?:status|code)":\s*429\b/i.test(text)
-      && (/search/i.test(name) || (name === "execute" && text.length < 3000 && /search|exa|parallel/i.test(text))),
-    hint: "This search provider is rate-limited for a while; retrying it will fail again. Search with Parallel instead (a separate provider): in `execute`, `await tools.parallel.web_search({ objective: \"<what you need>\", search_queries: [\"<query 1>\", \"<query 2>\"] })`. Or fetch a page you already know.",
+      && (/search/i.test(name) || (name === "execute" && text.length < 3000 && /search|exa/i.test(text))),
+    hint: "Rate limited. Use `webfetch` for known URLs if permitted. Avoid repeating the limited request; native `websearch` may also use Exa. " + browserSheet("exa"),
   },
   {
     when: (name, text) => /webfetch|fetch/i.test(name) && BOT_WALL.test(text) && /\b(403|429|503)\b|Just a moment|Robot Check|captcha|timed out|Transport error/i.test(text),
-    hint: "This site blocks plain fetches; the page may well exist. Open it in a real browser: the `camofox` MCP (stealth) or the `browser` subagent, then read the title, price and stock from the loaded page. Until then it is not verified.",
+    hint: "The page is unverified. Read the title, price and stock only from a loaded page. " + browserSheet("browser"),
   },
   {
     when: (name, text) => /webfetch|fetch/i.test(name) && /\b(500|502|503|504)\b|timed out|Transport error|ECONNRESET|ETIMEDOUT/i.test(text),
-    hint: "Retry once. If it fails again, open it with the `playwright` MCP, or say the page could not be opened; do not report its contents.",
+    hint: "Retry once. If still inaccessible, report the failure without claiming page contents. " + browserSheet("browser"),
   },
   {
     // 2026-11-06 the read-only verifier had python3 refused 5 times in rephrased forms, then spent
@@ -58,20 +61,21 @@ const RULES = [
     // '<server>.<tool>'". 2026-11-18 a headless run read that as "playwright does not exist", started
     // Firefox by hand, tried other tools and needed 37 steps; 17 such results in a week.
     when: (name, text) => /^execute$/.test(name) && mcpServers().includes((text.match(/Unknown tool '([\w-]+)\.[\w-]+'/) || [])[1]),
-    // a tool that does exist on that server: it is still connecting; one that does not: a wrong name
-    // (2026-11-18 review: a misspelled tool on a running server was told to "repeat the same call")
     hint: (name, text) => {
       const [, server, tool] = text.match(/Unknown tool '([\w-]+)\.([\w-]+)'/);
       const known = browserToolNames(server);
-      if (known && !known.includes(tool)) return `\`${tool}\` is not a ${server} tool.\n${browserSheet(server)}\nUse an exact name from this list.`;
+      if (browserSheet(server)) {
+        const reason = known?.includes(tool) ? "The connection may still be starting." : "Check the tool name and availability.";
+        return `${reason} ${browserSheet(server)} Retry only if listed. If unavailable, report it; never switch without permission.`;
+      }
       return `The ${server} server is still starting: OpenCode connects each MCP server on its first use, which takes a few seconds. Repeat the same call to tools["${server}"].${tool} (do not switch to another browser or tool, do not start a browser by hand). If it still says Unknown tool after two tries, run \`await search({ query: "${server} ${tool}" })\` in execute and use the exact name it returns.`;
     },
   },
   {
-    // 2026-11-18: camofox answered 500 on every tab (its Camoufox browser had been removed from
-    // ~/.cache) and the agent spent 10 minutes and a 663 MB download repairing it mid-task
-    when: (name, text) => /^execute$/.test(name) && /camofox error: 5\d\d|camofox.{0,40}Internal server error/i.test(text),
-    hint: "camofox itself is failing (server error), not your call. Finish the task with another browser server (`playwright`, or `browser-profile` for logged-in pages) and tell the user camofox is broken. Its log says why: `journalctl --user -u camofox-browser -n 20`. Do not reinstall or download anything for it unless the user asks: a missing ~/.cache/camoufox is restored with `cd ~/.local/opt/camofox-browser && npm run fetch-bin` (663 MB).",
+    // a browser server answering 500 on every tab is broken server-side, not a bad call: do not
+    // spend the task reinstalling it (2026-11-18 a broken browser cache cost 10 min and 663 MB)
+    when: (name, text) => /^execute$/.test(name) && /(?:browser?|rune) (?:server )?error: 5\d\d|(?:browser?|rune).{0,40}Internal server error/i.test(text),
+    hint: "Report the browser server error. Do not switch browsers, restart, reinstall or download anything without permission.",
   },
   {
     // OpenCode runs subagents in the background: 2026-11-18 one image was sent to the vision subagent 16
@@ -85,9 +89,7 @@ const RULES = [
   },
 ];
 
-// A browser call failed: attach the exact sheet of the server(s) the script called (bin/browser-tools,
-// generated from each server's tools/list). 2026-11-18 Firefox sessions guessed Playwright names on
-// my-firefox and statements for evaluate_script, one failed step per guess, for minutes.
+// A failed Code Mode call gets discovery instructions for the namespaces it used.
 const CALL_ERROR = /### Error|\bError:|is not a function|Invalid arguments|Missing key|Unknown identifier|Invalid function format|cannot receive keyboard focus|not found in the current page snapshot|No tool named/i;
 function browserHint(name, input, text) {
   if (!/^execute$/.test(name) || !CALL_ERROR.test(text)) return "";
@@ -96,7 +98,7 @@ function browserHint(name, input, text) {
   const known = browserServers();
   const servers = used.filter((s) => known.includes(s));
   if (!servers.length) return "";
-  return `${servers.map((s) => browserSheet(s)).join("\n")}\nFix the call with an exact name and fields from this list; do not retry the same call unchanged.`;
+  return `${servers.map((s) => browserSheet(s)).join("\n")}\nUse only live names and fields; do not retry the same call unchanged.`;
 }
 
 /** A config file of the user's machine was just written: name the command that makes the program

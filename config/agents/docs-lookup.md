@@ -1,7 +1,7 @@
 ---
 description: Documentation specialist using Context7 MCP to fetch current library and API documentation with code examples.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 permissions:
   - action: shell
     resource: "*"

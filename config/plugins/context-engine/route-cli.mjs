@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // Dry-run the context engine: bun route-cli.mjs "your prompt" [agent]
 //   SHOW=1  print the exact blocks that would be injected
+import { skillDirectories } from "./router.mjs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -11,7 +12,7 @@ const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..
 const prompt = process.argv[2] || "";
 const agent = process.argv[3] || "build";
 const skills = new Skills({
-  skillsDirs: [path.join(DIR, "skills"), path.join(os.homedir(), ".agents/skills")],
+  skillsDirs: skillDirectories(DIR),
   routesPath: path.join(DIR, "skill-routes.json"),
   vectorCache: path.join(DIR, "state/skill-vectors.json"),
   examplesPath: path.join(DIR, "skill-examples.json"),

@@ -1,40 +1,40 @@
 // browsers: which browser a request should use, decided per user message.
 //
-//   the user names an installed browser ("in Firefox", "with chrome")   -> use that browser
+//   the user names an installed browser ("in Firefox", "with chrome")   -> use that browser via browse
 //   the user wants their own / a real browser driven, names none         -> ask which (question tool)
-//   any other web task                                                   -> nothing added: the built-in
-//                                                                           headless MCP servers stay default
+//   any other web task                                                   -> nothing added: native
+//                                                                           websearch/webfetch stay default
 // The installed list comes from `bin/browser-ctl list --json` (desktop entries, re-read live), cached
 // for a minute, so installing or removing a browser is picked up without touching this file.
 //   OPENCODE_NO_BROWSER_INTENT=1  off
 import { execFile } from "child_process";
-import fs from "fs";
-import path from "path";
-import { fileURLToPath } from "url";
 
 const TTL_MS = 60_000;
 const OWN_BROWSER = [
-  /\b(my|own|real|actual|personal|the user'?s|desktop|visible|regular|normal|everyday|default) (web ?)?browsers?\b/i,
-  /\b(automate|control|drive|operate|take over|use|run)\b(\W+\w+){0,4}\W+(the |a )?browser\b(?!\W+(search|tool|mcp|devtools))/i,
-  /\bbrowser automation\b/i,
+  /\b(my|own|real|actual|personal|the user'?s|desktop|visible|regular|normal|everyday|default) (web ?)?browsers?\b(?!\s*(?:\(|routing|tools?|namespace|MCP|support|configuration))/i,
+  /\b(automate|control|drive|operate|take over|use|run)\s+(?:the |a )?browser\b(?!\W+(search|tool|mcp|devtools|subagent|namespace))/i,
+  /(?<!native )(?<!rune )\bbrowser automation\b/i,
   /\bin a (real|visible|headed|non-headless) browser\b/i,
   /\b(where|so) i can (see|watch)\b(\W+\w+){0,5}\W+browser\b/i,
 ];
 
-// Exact tool sheets per browser server, generated from each server's own tools/list by bin/browser-tools
-// (state/browser-tools.json): every server names its tools differently, and 2026-11-18 a model used
-// Brave's Playwright names on Firefox, one failed step per guess. Re-read when the file changes.
-const SHEETS = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "state", "browser-tools.json");
-let sheetCache = { mtime: 0, data: {} };
-export function browserSheet(server) {
-  try {
-    const m = fs.statSync(SHEETS).mtimeMs;
-    if (m !== sheetCache.mtime) sheetCache = { mtime: m, data: JSON.parse(fs.readFileSync(SHEETS, "utf-8")) };
-  } catch { return ""; }
-  return sheetCache.data[server]?.sheet || "";
-}
-export const browserServers = () => { browserSheet(""); return Object.keys(sheetCache.data); };
-export const browserToolNames = (server) => { browserSheet(""); return sheetCache.data[server]?.tools || null; };
+// These are discovery hints, not a list of tools guaranteed to be connected.
+const SHEETS = {
+  browser: 'For interactive pages use native `browser` tools only when available. Check the live tool list and `search({ namespace: "browser" })` for Code Mode tools. The `browser` subagent requires authorized delegation. Use `browse` for a connected personal browser and `rune` for Rune UI. Respect explicit choices; never switch without permission.',
+  browse: "Discover browse signatures in Code Mode with `search({ namespace: \"browse\" })`; use only returned paths/signatures. Confirm the requested browser is connected, work in a new tab and close only that tab.",
+  rune: "Discover rune browser signatures in Code Mode with `search({ namespace: \"rune\", query: \"browser\" })`; use only returned paths/signatures and the tab the user selected.",
+  exa: "Use Exa only for advanced search or batch reads: discover signatures with `search({ namespace: \"exa\" })` (`web_search_exa`, then `web_fetch_exa`). Native websearch/webfetch stay first.",
+};
+export function browserSheet(server) { return Object.hasOwn(SHEETS, server) ? SHEETS[server] : ""; }
+export const browserServers = () => Object.keys(SHEETS);
+// Leaf tool names only (no signatures): lets toolhints tell a still-connecting server from a wrong
+// name. Signatures themselves always come from live Code Mode `search(...)`.
+const TOOL_NAMES = {
+  browse: ["click", "console", "demonstrate", "dialog", "drag", "emulate", "eval", "fill", "handoff", "hover", "navigate", "network", "press", "recording", "screenshot", "screenshot_diff", "scroll", "select", "settings", "snapshot", "status", "tabs", "type", "upload", "wait_for", "webmcp"],
+  rune: ["browser_cdp", "browser_close", "browser_evaluate", "browser_focus", "browser_highlight", "browser_navigate", "browser_open", "browser_screenshot", "browser_snapshot", "browser_tabs", "knobs_list", "knobs_reset", "knobs_set", "open_diff", "open_file", "open_terminal", "settings_get", "settings_set"],
+  exa: ["web_fetch_exa", "web_search_exa"],
+};
+export const browserToolNames = (server) => TOOL_NAMES[server] || null;
 
 export class Browsers {
   constructor({ bin, log }) {
@@ -78,27 +78,24 @@ export class Browsers {
     if (process.env.OPENCODE_NO_BROWSER_INTENT === "1" || !text) return null;
     const own = OWN_BROWSER.some((r) => r.test(text));
     const list = await this.load();
-    if (!list.length) return null;
     const hits = this.named(text, list);
-    const fmt = (b) => `${b.name} (id \`${b.id}\`, ${b.automatable ? `MCP \`${b.mcp}\`` : "desktop-control only"})`;
+    const fmt = (b) => `${b.name} (id \`${b.id}\`, check its browse connection before use)`;
     if (hits.length) {
       const b = hits[0];
       return {
         why: `named:${b.id}`,
         text: b.automatable
-          ? (b.mcp === "browse"
-            ? `If this needs a browser, use the user's ${b.name}: use the \`browse\` MCP tools in a new tab (e.g. \`tools.browse.tabs({ action: "new", url: "..." })\` or \`tools.browse.execute({ code: "..." })\`). It connects directly to your active browser via the OpenCode Browse extension on relay 127.0.0.1:19988 without restarting. Follow the browser-automation skill.${browserSheet("browse") ? `\n${browserSheet("browse")}` : ""}`
-            : `If this needs a browser, use the user's ${b.name}, not the headless servers: run \`browser-ctl start ${b.id}\` (exit 3 = it is open without its automation port: ask the user before \`browser-ctl restart ${b.id}\`; exit 4 = another browser holds the port: ask before stopping it), then use the \`${b.mcp}\` MCP tools in a new tab. Follow the browser-automation skill.${browserSheet(b.mcp) ? `\n${browserSheet(b.mcp)}` : ""}`)
-          : `The user named ${b.name}, which cannot be automated over a protocol (${b.engine}). If the task needs it, drive it with the desktop-control skill (real cursor, \`see\` for the screen).`,
+          ? `If this needs a browser, use the user's ${b.name}: confirm that browser is the connected browse browser (check browse status); if it is not connected, stop and ask the user, never switch, stop or restart browsers without permission. Discover signatures in Code Mode with \`search({ namespace: "browse" })\` and use only returned paths/signatures, in a new tab; close only that tab. Use rune browser tools only for the Rune UI/current tab. Never enter credentials, payment details or 2FA codes; hand login/challenges to the user via handoff when available or stop and ask.\n${browserSheet("browse")}`
+          : `The user named ${b.name}. If browser control is needed, stop and ask before using a different tool or browser.`,
       };
     }
     if (own) {
       const auto = list.filter((b) => b.automatable);
       return {
         why: "ask",
-        text: `The user wants a real browser driven but did not say which. Before opening any browser, ask with the question tool which one to use. Options (installed now): ${auto.map(fmt).join("; ")}; plus "built-in headless browser (no window, logged out)". Then run \`browser-ctl start <id>\` and use its MCP server.`,
+        text: `Before opening a personal browser, ask which one to use. ${auto.length ? `Installed candidates: ${auto.map(fmt).join("; ")}.` : "No installed candidates detected."} ${browserSheet("browse")} Rune browser tools are for the Rune UI only. Stop if unavailable; never switch, stop or restart browsers without permission.`,
       };
     }
-    return null; // ordinary web task: the built-in headless servers (browser-automation skill) are the default
+    return null; // ordinary web task: native websearch/webfetch first, Exa for advanced/batch, browse/rune for interaction
   }
 }

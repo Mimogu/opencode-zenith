@@ -21,6 +21,10 @@ for u in "${CANDIDATE_UNITS[@]}"; do
 done
 
 resolve_cli() {
+    if [ -x /usr/share/opencode/opencode-cli ]; then
+        printf '%s\n' /usr/share/opencode/opencode-cli
+        return
+    fi
     if [ -x /usr/lib/opencode-desktop/opencode-cli ]; then
         printf '%s\n' /usr/lib/opencode-desktop/opencode-cli
         return
@@ -60,6 +64,8 @@ clients() { # prints pids of active OpenCode clients (CLI or desktop app)
         case "$exe" in
             */opencode-cli|*/opencode)
                 ;;
+            */opencode-desktop)
+                [[ "$args" == *"--type="* ]] && continue ;;
             */electron*)
                 [[ "$args" == *"opencode-desktop"* ]] || continue
                 [[ "$args" == *"--type="* ]] && continue ;;
@@ -102,9 +108,6 @@ unload_ollama_embed() {
         curl -s -m 2 http://127.0.0.1:11434/api/embed \
             -H 'Content-Type: application/json' \
             -d '{"model":"embeddinggemma","keep_alive":0}' >/dev/null 2>&1 || true
-    fi
-    if systemctl --user is-active --quiet ollama.service 2>/dev/null; then
-        systemctl --user stop ollama.service 2>/dev/null || true
     fi
 }
 

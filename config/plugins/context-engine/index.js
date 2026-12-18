@@ -19,19 +19,18 @@
 //   OPENCODE_NO_STRONG_START=1  keep the ladder model for changes on the user's own machine
 //   "#noskills" / "#nomem" / "#noimgread"   opt out for one prompt
 import fs from "fs";
-import { execFile } from "child_process";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { createRequire } from "module";
 const require = createRequire(import.meta.url);
-import { lastUserText, maskPaths } from "./router.mjs";
+import { lastUserText, maskPaths, skillDirectories } from "./router.mjs";
 import { Recall, formatRecall, saveHint } from "./memory.mjs";
 import { Skills, hintBlock, injectedNote, loadedSkills, compactCatalog, skillContent } from "./skills.mjs";
 import { SkillFinder } from "./skill-finder.mjs";
 import { warm, embedQuery, embedDocs } from "./embed.mjs";
 import { prune, supersedeSystemCatalog } from "./prune.mjs";
-import { capMedia } from "./media.mjs";
+import { capMedia, routeMediaSkills } from "./media.mjs";
 import { Playbooks, appendToUser } from "./playbooks.mjs";
 import { LinkCheck } from "./linkcheck.mjs";
 import { addHints } from "./toolhints.mjs";
@@ -254,23 +253,11 @@ export default {
     const learnLater = (sessionID, delayMs, fn) => { const t = setTimeout(() => fn().catch((e) => log(`lessons: ${e.message}`)), delayMs); t.unref?.(); return t; };
     const finder = new SkillFinder({ dir: DIR, routesPath: path.join(DIR, "skill-routes.json"), statePath: path.join(DIR, "state/skill-finder.json"), log });
     const browsers = new Browsers({ bin: path.join(DIR, "bin/browser-ctl"), log });
-    if (process.env.OPENCODE_NO_BROWSER_TOOLS_REFRESH !== "1") {
-      try { execFile(path.join(DIR, "bin/browser-tools"), { timeout: 300_000 }, (err, out) => { if (out?.trim()) log(`browser-tools: ${out.trim()}`); }); } catch {}
-    }
     const playbooks = new Playbooks(path.join(DIR, "playbooks.json"), path.join(DIR, "state/playbook-vectors.json"));
 
     const recall = new Recall(MEMORY_DB);
-    const vaultSkillsRoot = path.join(os.homedir(), ".agent-vault/skills");
-    let vaultDirs = [];
-    try {
-      if (fs.existsSync(vaultSkillsRoot)) {
-        vaultDirs = fs.readdirSync(vaultSkillsRoot, { withFileTypes: true })
-          .filter((e) => e.isDirectory() && e.name !== "core")
-          .map((e) => path.join(vaultSkillsRoot, e.name));
-      }
-    } catch {}
     const skills = new Skills({
-      skillsDirs: [path.join(DIR, "skills"), path.join(os.homedir(), ".agents/skills"), ...vaultDirs],
+      skillsDirs: skillDirectories(DIR),
       routesPath: path.join(DIR, "skill-routes.json"),
       vectorCache: path.join(DIR, "state/skill-vectors.json"),
       examplesPath: path.join(DIR, "skill-examples.json"),
@@ -327,7 +314,7 @@ export default {
       // one embedding per message, shared (via the cache) by skills and recall; timed separately
       if ((doSkills || doRecall) && !text.includes("#nomem")) await embedQuery(text).catch(() => null);
       const tEmbed = performance.now() - t0;
-      const [sk, mem, pb, br] = await Promise.all([
+      const [selected, mem, pb, br] = await Promise.all([
         doSkills ? skills.select(text, { ...opts, loaded: loadedSkills(ev.messages) }).catch((e) => (log(`skills: ${e.message}`), null)) : null,
         doRecall && !text.includes("#nomem")
           ? recall.recall(text, { sessionID: ev.sessionID }).catch((e) => (log(`recall: ${e.message}`), null))
@@ -335,6 +322,13 @@ export default {
         doPlaybooks ? playbooks.select(text, ev.agent, { force: ownMachineChange(text) || ownMachineSession(ev.messages, text) ? ["own-machine"] : [] }).catch((e) => (log(`playbooks: ${e.message}`), null)) : null,
         browsers.decide(maskPaths(text)).catch((e) => (log(`browsers: ${e.message}`), null)),
       ]);
+      const sk = selected && routeMediaSkills(selected);
+      const nativeMedia = (tools) => {
+        if (!tools.length) return;
+        blocks.push(`Only for explicit requests to create or edit the corresponding media, use the native ${tools.join(" or ")} tool. Wait for its completion notification without polling. If unavailable or unsuccessful, report the issue without switching backends.`);
+        notes.push(`native:${tools.join(",")}`);
+      };
+      if (sk) nativeMedia(sk.tools);
       if (br) notes.push(`browser:${br.why}`);
       // A change on the user's own machine (fix/install/configure…) is where a weak model does damage:
       // 2026-11-05 a free model killed the user's Discord/Vesktop with kill -9 and then itself. Such
@@ -361,8 +355,8 @@ export default {
       // awaited, the lookup held up the first step 1-4 s on every such request (72 times by 2026-11-06,
       // mostly "no skill needed") and an install up to 90 s; a found skill joins from the next step.
       // Subagents never look: their task is a slice of the parent's, which already looked.
-      if (sk && !sk.inject.length && !sk.hint.length && !text.includes("#noskills") && !SUBAGENT.test(text)) {
-        finder.find(text, new Set(skills.meta.keys())).then((found) => {
+      if (sk && !sk.tools.length && !sk.inject.length && !sk.hint.length && !text.includes("#noskills") && !SUBAGENT.test(text)) {
+        finder.find(text, new Set([...skills.meta.keys(), "image-gen", "video-gen"])).then((found) => {
           if (!found) return;
           try { skills.refresh(); } catch {}
           const m = skills.meta.get(found.id);
@@ -389,7 +383,9 @@ export default {
       // "@godot-effekseer This is a Godot project..." was read as decoration: no skill call, 40 shell commands
       // and 4 web fetches rediscovering what the skill documents. Only named skills, at most 2, never guessed.
       if (!doSkills && !text.includes("#noskills") && !SUBAGENT.test(text)) {
-        const named = mentionedSkills(text, skills.refresh().skills, loadedSkills(ev.messages));
+        const matches = mentionedSkills(text, skills.refresh().skills, loadedSkills(ev.messages));
+        const { inject: named, tools } = routeMediaSkills({ inject: matches, hint: [] });
+        nativeMedia(tools);
         if (named.length) {
           blocks.push(injectedNote(named.map((s) => s.id)), ...named.map((s) => skillContent({ id: s.id, ...(skills.meta.get(s.id) || {}) })));
           notes.push(`skills:${named.map((s) => `+${s.id}(@named)`).join(" ")}`);
@@ -419,13 +415,10 @@ export default {
       }
       const total = performance.now() - t0;
       log(`${ev.agent || "-"} ${ev.sessionID} ${Math.round(total)}ms (embed ${Math.round(tEmbed)} rest ${Math.round(total - tEmbed)}) ${notes.join(" ") || "nothing"} | ${text.slice(0, 90).replace(/\s+/g, " ")}`);
-      // no browser named: the headless default (playwright) is the one in use, so its exact tool list goes along
-      // a browser *server* named in the request ("using camofox", "with chrome-devtools") gets its own list:
-      // 2026-11-18 "using camofox, open youtube…" opened tabs in playwright three times
-      const named = !br ? browserServers().find((s) => new RegExp(`(?<![\\w-])${s}(?![\\w-])`, "i").test(text)) : "";
-      const headless = named ? browserSheet(named) : !br && pb?.ids?.includes("browser-task") ? browserSheet("playwright") : "";
+      const named = !br && browserServers().find((s) => new RegExp(`\\btools\\.${s}\\b`, "i").test(text));
+      const sheet = named ? browserSheet(named) : pb?.ids?.includes("browser-task") ? browserSheet("browser") : "";
       const brNote = br ? `<system-reminder>\nBrowser choice (from the harness, not the user; do not mention it):\n${br.text}\n</system-reminder>`
-        : headless ? `<system-reminder>\nBrowser tools (from the harness, not the user; do not mention it): ${named ? `the user asked for \`${named}\`: use only its tools.` : "use the headless `playwright` server unless the page needs a login (`browser-profile`) or blocks bots (`camofox`)."}\n${headless}\n</system-reminder>` : "";
+        : sheet ? `<system-reminder>\nBrowser tools (from the harness, not the user): ${sheet}\n</system-reminder>` : "";
       return { blocks, reminder: [pb?.text, brNote].filter(Boolean).join("\n"), fix: !!pb?.ids?.includes("own-machine") };
     }
 

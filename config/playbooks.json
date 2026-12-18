@@ -176,7 +176,7 @@
       "checklist": [
         "Shortest path: go straight to the URL that shows the result (search and result pages: youtube.com/results?search_query=…, google.com/search?q=…, a shop's search URL, the product page) instead of clicking through menus or typing into a box and pressing Enter.",
         "Read data, not pixels: get facts from the page in one call — a function that returns the titles, lengths, prices or links as JSON, or the page text — and answer from that. Use a screenshot with `see` only to check how something looks.",
-        "Use the exact tool names and fields from the tool list next to this request: each browser server names them differently (Playwright browser_click({target}), Firefox click_by_uid({uid}), camofox camofox_click({tabId, ref})). One snapshot, then act by its refs/uids; after any navigation take a new snapshot. Do several steps in one execute script.",
+        "Discover the available browser tools and signatures with search. Target the correct tab explicitly, act on refs from a fresh snapshot, and take another snapshot after navigation.",
         "A failed call: read the error and fix the name or fields from that list; never send the same call again unchanged, and never call a background subagent twice for the same thing.",
         "Act, then look: after each action that changes the page, confirm with a snapshot or the page data that it did what you intended before the next action.",
         "Done means you saw the final state yourself (the video playing, the form sent, the file on disk). Report what you actually saw: page title, URL, the value you read.",

@@ -1,7 +1,7 @@
 ---
 description: "Thermo-nuclear branch audit (bugs, breaking changes, security, devex, feature-flag leaks) scoped to the diff. Invoked through the subagent tool after a parent gathers diff and file contents. Loads rubric from the thermo-nuclear-review skill."
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 permissions:
   - action: shell
     resource: "*"

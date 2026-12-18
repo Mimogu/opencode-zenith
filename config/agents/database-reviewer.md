@@ -1,7 +1,7 @@
 ---
 description: PostgreSQL database specialist for query optimization, schema design, security, and performance. Incorporates Supabase best practices.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 permissions:
   - action: shell
     resource: "*"

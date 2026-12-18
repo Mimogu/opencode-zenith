@@ -103,8 +103,6 @@ SKILL_POSITIVE = [
     ("fill in this pdf form for me", {"pdf"}),
     ("build a budget spreadsheet with formulas", {"xlsx"}),
     ("write this report up as a word document", {"docx"}),
-    ("draw me a picture of a dragon over a castle", {"image-gen"}),
-    ("make a short video clip of ocean waves", {"video-gen"}),
     ("audit my whole branch for bugs, security and code quality", {"thermos", "thermo-nuclear-review"}),
     ("what else might break if I rename this public API", {"blast-radius"}),
     ("strip the ai slop out of this diff", {"deslop", "unslop"}),

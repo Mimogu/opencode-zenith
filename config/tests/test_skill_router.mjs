@@ -1,12 +1,26 @@
 // Offline tests for plugins/context-engine/router.mjs: node --test tests/test_skill_router.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { loadIndex, route, lastUserText, frontmatter, hintText } from "../plugins/context-engine/router.mjs";
+import { loadIndex, route, lastUserText, frontmatter, hintText, skillDirectories } from "../plugins/context-engine/router.mjs";
 
 const CFG = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const idx = loadIndex(path.join(CFG, "skills"), path.join(CFG, "skill-routes.json"));
+const bundle = path.join(CFG, "skills");
+const routes = path.join(CFG, "skill-routes.json");
+const idx = loadIndex(bundle, routes);
+// Don't let a developer's vault mask missing skills in a standalone checkout.
+if (fs.existsSync(path.join(CFG, "opencode.json"))) {
+  const seen = new Set(idx.skills.map((s) => s.id));
+  for (const dir of skillDirectories(CFG).slice(1)) {
+    for (const s of loadIndex(dir, routes).skills) {
+      if (seen.has(s.id)) continue;
+      seen.add(s.id);
+      idx.skills.push(s);
+    }
+  }
+}
 const ids = (p, agent = "build") => route(p, idx, agent).map((m) => m.id);
 
 const POSITIVE = [
@@ -16,7 +30,6 @@ const POSITIVE = [
   ["the tests are failing after the refactor, fix them", "test-quality"],
   ["the tests are failing after the refactor, fix them", "systematic-debugging"],
   ["review my diff before i merge", "code-review"],
-  ["generate an image of a castle at sunset", "image-gen"],
   ["I have a merge conflict in package.json", "git-conflict-resolver"],
   ["my react app is so slow when rendering the table, profile it", "performance-profiling"],
   ["E 0:00:03 Invalid call. Nonexistent function in BattleController.gd", "godot4-dev"],

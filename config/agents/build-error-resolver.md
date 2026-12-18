@@ -1,7 +1,7 @@
 ---
 description: Build and TypeScript error resolution specialist. Use when build fails or type errors occur. Fixes build/type errors only with minimal diffs.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 ---
 
 # Build Error Resolver

@@ -7,8 +7,8 @@ What this installs
   Python, ripgrep and fd if they are missing (via winget, Windows may ask
   for permission).
 - A ready-made OpenCode configuration: lean Tier-1 AGENTS.md (full directive in
-  docs/FULL_DIRECTIVE.md), specialised agents, 27 slash commands, 140 curated
-  skills in on-demand manual mode (0 upfront token overhead), and an
+  docs/FULL_DIRECTIVE.md), specialised agents, slash commands, bundled
+  skills in the OpenCode config folder under skills\, and an
   auto-failover plugin (switches to the next model on rate limits, missing keys,
   or retired models).
 - Automatic model ranking: every day at 04:00 (or as soon as the PC is on
@@ -32,6 +32,14 @@ How to install
      add AI accounts under Providers, create a key under API Keys, paste it.
    Press Enter to skip any key; you can add it later.
 4. When it says "Setup finished", open a NEW terminal and type:  opencode
+
+Upgrading
+---------
+Run install.bat again from the latest extracted release. Setup backs up
+the existing configuration and checks for OpenCode 2.6.1 or newer.
+Use /img and /video for native media generation and /loop and /stop for
+native automation. These commands require the corresponding tools in
+your OpenCode session. Windows does not create the Linux skill vault.
 
 Adding a key later
 ------------------

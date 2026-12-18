@@ -1,945 +1,910 @@
 {
   "schema_version": 2,
-  "updated": "2026-11-19T04:11:57+0200",
+  "updated": "2026-12-17T04:19:50+0200",
   "categories": {
     "build": [
-      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
-      "opencode/deepseek-v4.1-flash-free",
-      "opencode/iceman-free",
-      "opencode/flint-40b-free",
-      "opencode/mimo-v2.6-flash-free",
-      "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+      "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
-      "nvidia/stepfun-ai/step-5-preview",
-      "openrouter/particle-ai/particle-1:free",
-      "nvidia/poolside/laguna-xs-2.1",
-      "opencode/hy4-flash-free",
-      "opencode/tidepool-alpha-free",
-      "omniroute/auto/fast",
-      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
+      "explabs/gpt-6-luna",
+      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
       "opencode/nemotron-3.5-lightning-free",
-      "omniroute/auto/best-reasoning",
+      "opencode/flint-v1.1-free",
+      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "opencode/deepseek-v4.1-flash-free",
+      "nvidia/poolside/laguna-xs-2.1",
+      "opencode/mimo-v2.6-flash-free",
       "openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "omniroute/omni-quick",
-      "openrouter/liquid/lfm-3-1.7b:free",
-      "omniroute/antigravity/gemini-3.5-flash-lite",
-      "omniroute/auto/best-coding",
-      "omniroute/auto/best-fast",
-      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-      "omniroute/agnes/agnes-3.0-flash",
+      "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+      "opencode/iceman-free",
       "openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "omniroute/agy/claude-sonnet-4-6",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
-      "omniroute/antigravity/claude-sonnet-4-6",
+      "opencode/subq-savant-1.4-free",
+      "openrouter/recursive/flint-v1.1:free",
+      "opencode/hy4-flash-free",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+      "nvidia/stepfun-ai/step-5-preview",
       "omniroute/omni-explore",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
+      "omniroute/agnes/agnes-3.0-flash",
+      "omniroute/auto/best-fast",
+      "omniroute/antigravity/claude-sonnet-4-6",
+      "omniroute/omni-quick",
+      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
+      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "omniroute/auto/best-reasoning",
+      "omniroute/antigravity/claude-opus-4-6-thinking",
+      "omniroute/antigravity/gemini-3.8-flash-tiered",
       "omniroute/omni-review",
       "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "omniroute/antigravity/claude-opus-4-6-thinking",
-      "omniroute/omni-code"
+      "omniroute/omni-code",
+      "omniroute/auto/fast",
+      "explabs/deepseek-v4.1-flash",
+      "omniroute/agy/claude-sonnet-4-6"
     ],
     "plan": [
-      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-      "opencode/deepseek-v4.1-flash-free",
-      "opencode/flint-40b-free",
-      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
-      "opencode/iceman-free",
-      "opencode/mimo-v2.6-flash-free",
+      "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
-      "openrouter/particle-ai/particle-1:free",
-      "nvidia/stepfun-ai/step-5-preview",
-      "omniroute/auto/fast",
-      "opencode/hy4-flash-free",
-      "opencode/tidepool-alpha-free",
-      "openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "omniroute/antigravity/gemini-3.5-flash-lite",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
-      "omniroute/antigravity/claude-sonnet-4-6",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
-      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/auto/best-reasoning",
-      "nvidia/poolside/laguna-xs-2.1",
+      "explabs/gpt-6-luna",
+      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
       "opencode/nemotron-3.5-lightning-free",
-      "omniroute/auto/best-coding",
-      "openrouter/liquid/lfm-3-1.7b:free",
-      "omniroute/auto/best-fast",
-      "omniroute/agnes/agnes-3.0-flash",
-      "omniroute/omni-quick",
-      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "omniroute/agy/claude-sonnet-4-6",
-      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-      "openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/omni-explore",
+      "opencode/deepseek-v4.1-flash-free",
+      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "opencode/flint-v1.1-free",
+      "opencode/subq-savant-1.4-free",
+      "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "opencode/hy4-flash-free",
+      "nvidia/stepfun-ai/step-5-preview",
+      "opencode/mimo-v2.6-flash-free",
+      "nvidia/poolside/laguna-xs-2.1",
       "omniroute/omni-review",
+      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+      "omniroute/auto/best-reasoning",
+      "opencode/iceman-free",
+      "openrouter/nvidia/nemotron-3.5-lightning:free",
+      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+      "omniroute/agnes/agnes-3.0-flash",
+      "omniroute/omni-explore",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "openrouter/recursive/flint-v1.1:free",
+      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
       "omniroute/antigravity/claude-opus-4-6-thinking",
-      "omniroute/omni-code"
+      "omniroute/antigravity/gemini-3.8-flash-tiered",
+      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+      "omniroute/auto/best-fast",
+      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
+      "omniroute/antigravity/claude-sonnet-4-6",
+      "explabs/deepseek-v4.1-flash",
+      "omniroute/auto/fast",
+      "omniroute/omni-quick",
+      "omniroute/omni-code",
+      "omniroute/agy/claude-sonnet-4-6"
     ],
     "explore": [
-      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
-      "opencode/deepseek-v4.1-flash-free",
-      "opencode/flint-40b-free",
-      "opencode/iceman-free",
-      "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
-      "opencode/mimo-v2.6-flash-free",
+      "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
-      "nvidia/stepfun-ai/step-5-preview",
-      "nvidia/poolside/laguna-xs-2.1",
-      "openrouter/particle-ai/particle-1:free",
-      "opencode/hy4-flash-free",
-      "opencode/tidepool-alpha-free",
-      "omniroute/auto/fast",
-      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/omni-quick",
-      "omniroute/auto/best-reasoning",
+      "explabs/gpt-6-luna",
+      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+      "opencode/flint-v1.1-free",
       "opencode/nemotron-3.5-lightning-free",
+      "opencode/deepseek-v4.1-flash-free",
+      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "nvidia/poolside/laguna-xs-2.1",
+      "opencode/subq-savant-1.4-free",
+      "opencode/mimo-v2.6-flash-free",
+      "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+      "opencode/hy4-flash-free",
+      "openrouter/nvidia/nemotron-3.5-lightning:free",
       "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "nvidia/stepfun-ai/step-5-preview",
       "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-      "omniroute/antigravity/gemini-3.5-flash-lite",
-      "omniroute/auto/best-coding",
+      "omniroute/omni-review",
+      "openrouter/recursive/flint-v1.1:free",
+      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "openrouter/liquid/lfm-3-1.7b:free",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
+      "omniroute/omni-explore",
+      "omniroute/auto/best-reasoning",
+      "opencode/iceman-free",
+      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
+      "explabs/deepseek-v4.1-flash",
       "omniroute/auto/best-fast",
       "omniroute/agnes/agnes-3.0-flash",
-      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/agy/claude-sonnet-4-6",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "omniroute/antigravity/claude-sonnet-4-6",
-      "omniroute/omni-explore",
-      "omniroute/omni-review",
+      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
+      "omniroute/omni-code",
+      "omniroute/omni-quick",
+      "omniroute/auto/fast",
       "omniroute/antigravity/claude-opus-4-6-thinking",
-      "omniroute/omni-code"
+      "omniroute/antigravity/gemini-3.8-flash-tiered",
+      "omniroute/agy/claude-sonnet-4-6"
     ],
     "review": [
+      "opencode/muse-ember-1.1-free",
+      "opencode/nemotron-3.5-super-vl-free",
+      "explabs/gpt-6-luna",
+      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+      "opencode/nemotron-3.5-lightning-free",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
       "opencode/deepseek-v4.1-flash-free",
-      "opencode/flint-40b-free",
-      "opencode/iceman-free",
+      "opencode/subq-savant-1.4-free",
       "opencode/mimo-v2.6-flash-free",
-      "openrouter/particle-ai/particle-1:free",
+      "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "opencode/flint-v1.1-free",
       "opencode/hy4-flash-free",
-      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
-      "opencode/tidepool-alpha-free",
-      "opencode/nemotron-3.5-super-vl-free",
-      "omniroute/auto/fast",
-      "omniroute/antigravity/gemini-3.5-flash-lite",
+      "opencode/iceman-free",
+      "nvidia/poolside/laguna-xs-2.1",
       "nvidia/stepfun-ai/step-5-preview",
-      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
+      "openrouter/nvidia/nemotron-3.5-lightning:free",
+      "openrouter/recursive/flint-v1.1:free",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "omniroute/omni-explore",
+      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "omniroute/auto/best-fast",
       "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
       "omniroute/auto/best-reasoning",
-      "omniroute/antigravity/claude-sonnet-4-6",
-      "openrouter/liquid/lfm-3-1.7b:free",
-      "omniroute/auto/best-coding",
       "omniroute/agnes/agnes-3.0-flash",
-      "omniroute/auto/best-fast",
-      "nvidia/poolside/laguna-xs-2.1",
-      "omniroute/agy/claude-sonnet-4-6",
+      "explabs/deepseek-v4.1-flash",
+      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
+      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
+      "omniroute/antigravity/claude-sonnet-4-6",
       "omniroute/omni-quick",
-      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "opencode/nemotron-3.5-lightning-free",
-      "omniroute/omni-review",
-      "omniroute/omni-explore",
       "omniroute/antigravity/claude-opus-4-6-thinking",
-      "omniroute/omni-code",
+      "omniroute/antigravity/gemini-3.8-flash-tiered",
       "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-      "openrouter/nvidia/nemotron-3.5-lightning:free"
+      "omniroute/omni-review",
+      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+      "omniroute/auto/fast",
+      "omniroute/omni-code",
+      "omniroute/agy/claude-sonnet-4-6"
     ],
     "quick": [
-      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "opencode/muse-ember-1.1-free",
+      "explabs/gpt-6-luna",
       "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+      "opencode/nemotron-3.5-super-vl-free",
+      "opencode/nemotron-3.5-lightning-free",
       "opencode/deepseek-v4.1-flash-free",
       "opencode/iceman-free",
-      "openrouter/particle-ai/particle-1:free",
-      "opencode/hy4-flash-free",
-      "opencode/mimo-v2.6-flash-free",
-      "opencode/tidepool-alpha-free",
-      "opencode/flint-40b-free",
-      "opencode/nemotron-3.5-super-vl-free",
-      "openrouter/liquid/lfm-3-1.7b:free",
+      "opencode/flint-v1.1-free",
+      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
       "nvidia/poolside/laguna-xs-2.1",
-      "omniroute/auto/fast",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
-      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
-      "nvidia/stepfun-ai/step-5-preview",
-      "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
-      "omniroute/agy/claude-sonnet-4-6",
+      "opencode/mimo-v2.6-flash-free",
+      "opencode/hy4-flash-free",
       "openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "omniroute/antigravity/gemini-3.5-flash-lite",
-      "omniroute/antigravity/claude-sonnet-4-6",
-      "omniroute/auto/best-coding",
-      "omniroute/agnes/agnes-3.0-flash",
-      "omniroute/auto/best-reasoning",
-      "omniroute/antigravity/claude-opus-4-6-thinking",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "omniroute/omni-code",
-      "omniroute/auto/best-fast",
-      "omniroute/omni-explore",
-      "omniroute/omni-quick",
-      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "opencode/nemotron-3.5-lightning-free",
       "openrouter/nvidia/nemotron-3.5-lightning:free",
+      "nvidia/stepfun-ai/step-5-preview",
+      "opencode/subq-savant-1.4-free",
+      "omniroute/omni-explore",
+      "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
+      "explabs/deepseek-v4.1-flash",
       "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-      "omniroute/omni-review"
+      "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+      "omniroute/auto/best-reasoning",
+      "omniroute/auto/best-fast",
+      "openrouter/liquid/lfm-3-1.7b:free",
+      "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
+      "omniroute/agnes/agnes-3.0-flash",
+      "omniroute/antigravity/claude-sonnet-4-6",
+      "openrouter/recursive/flint-v1.1:free",
+      "omniroute/antigravity/gemini-3.8-flash-tiered",
+      "omniroute/antigravity/claude-opus-4-6-thinking",
+      "omniroute/omni-review",
+      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
+      "omniroute/omni-quick",
+      "omniroute/auto/fast",
+      "omniroute/omni-code",
+      "omniroute/agy/claude-sonnet-4-6"
     ]
   },
   "scores": {
-    "opencode/nemotron-3.5-super-vl-free": {
+    "openrouter/google/gemma-4-26b-a4b-it:free": {
       "per_category": {
-        "build": 73.3,
-        "plan": 71.3,
-        "explore": 73.4,
-        "review": 60.3,
-        "quick": 67.5
-      },
-      "latency": 28.0,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 5
-    },
-    "opencode/deepseek-v4.1-flash-free": {
-      "per_category": {
-        "build": 80.5,
-        "plan": 81.6,
-        "explore": 80.3,
-        "review": 81.2,
-        "quick": 78.1
-      },
-      "latency": 18.5,
-      "tokens": 25078,
-      "cost": 0.0,
-      "runs": 2
-    },
-    "opencode/glm-5.3-flash-free": {
-      "per_category": {
-        "build": 75.8,
-        "plan": 61.5,
-        "explore": 77.7,
-        "review": 71.8,
-        "quick": 75.5
-      },
-      "latency": 20.0,
-      "tokens": 24168,
-      "cost": 0.0,
-      "runs": 2
-    },
-    "opencode/beam-free": {
-      "per_category": {
-        "build": 78.3,
-        "plan": 78.4,
-        "explore": 76.8,
-        "review": 78.7,
-        "quick": 72.8
-      },
-      "latency": 21.2,
-      "tokens": 52170,
-      "cost": 0.0,
-      "runs": 3
-    },
-    "opencode/flint-40b-free": {
-      "per_category": {
-        "build": 79.5,
-        "plan": 81.1,
-        "explore": 79.9,
-        "review": 80.9,
-        "quick": 79.1
-      },
-      "latency": 67.2,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 2
-    },
-    "opencode/nemotron-3.5-lightning-free": {
-      "per_category": {
-        "build": 63.4,
-        "plan": 47.8,
-        "explore": 60.6,
-        "review": 48.6,
-        "quick": 53.9
-      },
-      "latency": 174.4,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 2
-    },
-    "ollama/qwen3.5:4b": {
-      "per_category": {
-        "build": 60.8,
-        "plan": 54.4,
-        "explore": 59.4,
-        "review": 57.7,
-        "quick": 58.0
-      }
-    },
-    "ollama/qwen35-bench": {
-      "per_category": {
-        "build": 48.1,
-        "plan": 44.9,
-        "explore": 45.4,
-        "review": 46.4,
-        "quick": 43.5
-      }
-    },
-    "opencode/mimo-v2.6-flash-free": {
-      "per_category": {
-        "build": 75.2,
-        "plan": 75.2,
-        "explore": 73.9,
-        "review": 75.5,
-        "quick": 71.2
-      }
-    },
-    "omniroute/omni-quick": {
-      "per_category": {
-        "build": 68.5,
-        "plan": 53.5,
-        "explore": 71.6,
-        "review": 60.3,
-        "quick": 65.5
-      },
-      "latency": 116.1,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 2
-    },
-    "openrouter/nvidia/nemotron-3.5-super-vl:free": {
-      "per_category": {
-        "build": 70.1,
-        "plan": 68.7,
-        "explore": 68.7,
-        "review": 58.9,
-        "quick": 64.0
-      },
-      "latency": 23.1,
-      "tokens": 75345,
-      "cost": 0.0,
-      "runs": 4
-    },
-    "openrouter/nvidia/nemotron-3.5-lightning:free": {
-      "per_category": {
-        "build": 68.9,
-        "plan": 51.1,
-        "explore": 65.3,
-        "review": 52.8,
-        "quick": 63.3
-      },
-      "latency": 68.7,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 4
-    },
-    "openrouter/cohere/north-mini-code:free": {
-      "per_category": {
-        "build": 69.1,
-        "plan": 52.0,
-        "explore": 70.7,
-        "review": 53.1,
-        "quick": 60.1
-      },
-      "latency": 14.4,
-      "tokens": 91869,
-      "cost": 0.0,
-      "runs": 4
-    },
-    "omniroute/omni-code": {
-      "per_category": {
-        "build": 51.5,
-        "plan": 42.6,
-        "explore": 42.2,
-        "review": 50.8,
-        "quick": 48.1
+        "build": 39.2,
+        "plan": 35.1,
+        "explore": 36.3,
+        "review": 36.1,
+        "quick": 43.0
       },
       "latency": 91.4,
-      "tokens": 510,
-      "cost": 0.0,
-      "runs": 3
-    },
-    "omniroute/antigravity/claude-sonnet-4-6": {
-      "per_category": {
-        "build": 59.7,
-        "plan": 64.1,
-        "explore": 59.3,
-        "review": 60.1,
-        "quick": 53.7
-      },
-      "latency": 50.6,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 3
-    },
-    "omniroute/auto/best-reasoning": {
-      "per_category": {
-        "build": 70.9,
-        "plan": 56.6,
-        "explore": 71.1,
-        "review": 63.1,
-        "quick": 68.2
-      },
-      "latency": 76.0,
-      "tokens": 52005,
-      "cost": 0.0,
-      "runs": 4
-    },
-    "omniroute/agnes/agnes-3.0-flash": {
-      "per_category": {
-        "build": 65.9,
-        "plan": 53.0,
-        "explore": 63.4,
-        "review": 59.9,
-        "quick": 62.5
-      },
-      "latency": 38.9,
-      "tokens": 24883,
+      "tokens": 1063,
       "cost": 0.0,
       "runs": 3
     },
     "omniroute/auto/best-fast": {
       "per_category": {
-        "build": 67.4,
-        "plan": 54.5,
-        "explore": 65.0,
-        "review": 60.9,
-        "quick": 66.2
+        "build": 58.5,
+        "plan": 52.6,
+        "explore": 60.4,
+        "review": 61.0,
+        "quick": 56.4
       },
-      "latency": 82.5,
-      "tokens": 0,
+      "latency": 11.9,
+      "tokens": 8954,
       "cost": 0.0,
       "runs": 2
     },
-    "omniroute/antigravity/gemini-3.5-flash-lite": {
+    "omniroute/antigravity/claude-sonnet-4-6": {
       "per_category": {
-        "build": 66.3,
-        "plan": 66.2,
-        "explore": 63.8,
-        "review": 64.2,
-        "quick": 59.3
+        "build": 57.8,
+        "plan": 53.0,
+        "explore": 61.1,
+        "review": 57.0,
+        "quick": 58.5
+      }
+    },
+    "omniroute/omni-code": {
+      "per_category": {
+        "build": 55.7,
+        "plan": 47.8,
+        "explore": 61.1,
+        "review": 48.4,
+        "quick": 50.6
+      },
+      "latency": 102.6,
+      "tokens": 778,
+      "cost": 0.0,
+      "runs": 2
+    },
+    "omniroute/sambanova/Meta-Llama-3.3-70B-Instruct": {
+      "per_category": {
+        "build": 49.5,
+        "plan": 47.0,
+        "explore": 55.3,
+        "review": 51.8,
+        "quick": 50.9
+      },
+      "latency": 2.4,
+      "tokens": 0,
+      "cost": 0.0,
+      "runs": 1
+    },
+    "omniroute/sambanova/MiniMax-M3.1-Flash": {
+      "per_category": {
+        "build": 49.5,
+        "plan": 47.0,
+        "explore": 55.3,
+        "review": 51.8,
+        "quick": 50.9
+      },
+      "latency": 13.4,
+      "tokens": 500,
+      "cost": 0.0,
+      "runs": 1
+    },
+    "opencode/beam-free": {
+      "per_category": {
+        "build": 56.1,
+        "plan": 55.2,
+        "explore": 57.3,
+        "review": 55.6,
+        "quick": 57.6
+      }
+    },
+    "opencode/deepseek-v4.1-flash-free": {
+      "per_category": {
+        "build": 76.3,
+        "plan": 81.6,
+        "explore": 82.1,
+        "review": 80.6,
+        "quick": 79.5
       },
       "latency": 20.1,
-      "tokens": 0,
+      "tokens": 18993,
       "cost": 0.0,
       "runs": 2
     },
-    "omniroute/auto/best-coding": {
+    "opencode/mimo-v2.6-flash-free": {
       "per_category": {
-        "build": 67.4,
-        "plan": 54.5,
-        "explore": 65.0,
-        "review": 60.9,
-        "quick": 66.2
+        "build": 74.3,
+        "plan": 60.7,
+        "explore": 72.5,
+        "review": 71.9,
+        "quick": 69.9
       },
-      "latency": 48.8,
-      "tokens": 0,
+      "latency": 101.6,
+      "tokens": 18624,
       "cost": 0.0,
       "runs": 3
     },
-    "omniroute/omni-review": {
+    "opencode/seaglass-alpha-free": {
       "per_category": {
-        "build": 56.3,
-        "plan": 45.9,
-        "explore": 55.8,
-        "review": 53.9,
-        "quick": 49.5
+        "build": 78.1,
+        "plan": 83.3,
+        "explore": 83.9,
+        "review": 81.8,
+        "quick": 84.2
       },
-      "latency": 106.3,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 2
-    },
-    "omniroute/antigravity/gemini-3.8-flash-tiered": {
-      "per_category": {
-        "build": 64.1,
-        "plan": 66.2,
-        "explore": 63.8,
-        "review": 63.0,
-        "quick": 64.9
-      },
-      "latency": 67.5,
-      "tokens": 41592,
+      "latency": 18.4,
+      "tokens": 17575,
       "cost": 0.0,
       "runs": 1
     },
-    "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free": {
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {
       "per_category": {
-        "build": 65.9,
-        "plan": 53.0,
-        "explore": 63.4,
-        "review": 59.9,
-        "quick": 62.5
+        "build": 86.4,
+        "plan": 86.4,
+        "explore": 86.4,
+        "review": 86.4,
+        "quick": 86.4
       },
-      "latency": 57.1,
-      "tokens": 24820,
+      "latency": 29.4,
+      "tokens": 52328,
       "cost": 0.0,
-      "runs": 3
-    },
-    "openrouter/google/gemma-4-26b-a4b-it:free": {
-      "per_category": {
-        "build": 41.7,
-        "plan": 37.8,
-        "explore": 37.6,
-        "review": 44.9,
-        "quick": 46.7
-      },
-      "latency": 92.0,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 3
-    },
-    "openrouter/google/gemma-4-31b-it:free": {
-      "per_category": {
-        "build": 34.8,
-        "plan": 34.9,
-        "explore": 32.5,
-        "review": 40.7,
-        "quick": 41.1
-      },
-      "latency": 95.5,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 3
-    },
-    "openrouter/liquid/lfm-2.5-2.6b:free": {
-      "per_category": {
-        "build": 59.5,
-        "plan": 51.7,
-        "explore": 59.3,
-        "review": 56.3,
-        "quick": 57.8
-      }
-    },
-    "opencode/pulse-alpha-free": {
-      "per_category": {
-        "build": 57.0,
-        "plan": 54.3,
-        "explore": 57.5,
-        "review": 55.2,
-        "quick": 55.3
-      }
-    },
-    "omniroute/openrouter/google/gemma-4-31b-it:free": {
-      "per_category": {
-        "build": 50.2,
-        "plan": 40.7,
-        "explore": 42.1,
-        "review": 49.9,
-        "quick": 47.2
-      },
-      "latency": 90.0,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 1
-    },
-    "omniroute/agy/claude-sonnet-4-6": {
-      "per_category": {
-        "build": 63.0,
-        "plan": 50.2,
-        "explore": 60.4,
-        "review": 58.1,
-        "quick": 55.1
-      },
-      "latency": 22.6,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 1
-    },
-    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
-      "per_category": {
-        "build": 69.4,
-        "plan": 52.5,
-        "explore": 69.4,
-        "review": 53.1,
-        "quick": 62.6
-      },
-      "latency": 87.4,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 3
-    },
-    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": {
-      "per_category": {
-        "build": 55.5,
-        "plan": 64.2,
-        "explore": 62.9,
-        "review": 58.7,
-        "quick": 64.5
-      },
-      "latency": 46.1,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 2
+      "runs": 5
     },
     "openrouter/recursive/flint-v1.0:free": {
       "per_category": {
-        "build": 75.1,
-        "plan": 75.2,
-        "explore": 71.0,
-        "review": 75.4,
-        "quick": 75.1
-      },
-      "latency": 71.4,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 3
-    },
-    "opencode/crouton-alpha-free": {
-      "per_category": {
-        "build": 57.0,
-        "plan": 54.2,
-        "explore": 56.4,
-        "review": 55.1,
-        "quick": 56.9
+        "build": 60.8,
+        "plan": 65.5,
+        "explore": 64.5,
+        "review": 62.3,
+        "quick": 57.8
       }
     },
-    "opencode/iceman-free": {
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": {
       "per_category": {
-        "build": 81.6,
-        "plan": 80.7,
-        "explore": 79.8,
-        "review": 80.7,
-        "quick": 79.9
+        "build": 56.4,
+        "plan": 67.8,
+        "explore": 69.6,
+        "review": 54.2,
+        "quick": 66.4
       },
-      "latency": 22.1,
-      "tokens": 24687,
+      "latency": 31.8,
+      "tokens": 18017,
+      "cost": 0.0,
+      "runs": 2
+    },
+    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
+      "per_category": {
+        "build": 70.6,
+        "plan": 54.9,
+        "explore": 70.3,
+        "review": 55.1,
+        "quick": 64.5
+      },
+      "latency": 15.5,
+      "tokens": 40321,
+      "cost": 0.0,
+      "runs": 5
+    },
+    "openrouter/inclusionai/ling-3.2-flash:free": {
+      "per_category": {
+        "build": 55.5,
+        "plan": 55.0,
+        "explore": 57.6,
+        "review": 55.6,
+        "quick": 56.1
+      }
+    },
+    "openrouter/google/gemma-4-31b-it:free": {
+      "per_category": {
+        "build": 33.3,
+        "plan": 32.7,
+        "explore": 31.9,
+        "review": 32.1,
+        "quick": 38.2
+      },
+      "latency": 90.0,
+      "tokens": 1205,
       "cost": 0.0,
       "runs": 4
     },
-    "opencode/inkling-2-small-free": {
+    "opencode/tidepool-alpha-free": {
       "per_category": {
-        "build": 75.2,
-        "plan": 76.5,
-        "explore": 75.4,
-        "review": 75.8,
-        "quick": 75.4
+        "build": 55.7,
+        "plan": 50.5,
+        "explore": 57.4,
+        "review": 55.1,
+        "quick": 53.1
       },
-      "latency": 10.2,
+      "latency": 4.3,
       "tokens": 0,
       "cost": 0.0,
       "runs": 1
     },
-    "omniroute/antigravity/claude-opus-4-6-thinking": {
+    "opencode/hy4-flash-free": {
       "per_category": {
-        "build": 51.5,
-        "plan": 42.6,
-        "explore": 42.2,
-        "review": 50.8,
-        "quick": 48.1
+        "build": 65.2,
+        "plan": 70.3,
+        "explore": 67.4,
+        "review": 69.0,
+        "quick": 69.8
       },
-      "latency": 49.3,
-      "tokens": 28036,
+      "latency": 19.4,
+      "tokens": 18991,
       "cost": 0.0,
-      "runs": 3
+      "runs": 2
     },
-    "openrouter/xingchen-agi/xing4.0-29b-a4b:free": {
+    "opencode/nemotron-3.5-lightning-free": {
       "per_category": {
-        "build": 61.8,
-        "plan": 62.9,
-        "explore": 61.7,
-        "review": 60.6,
-        "quick": 60.7
+        "build": 80.4,
+        "plan": 82.3,
+        "explore": 81.2,
+        "review": 82.1,
+        "quick": 78.1
+      },
+      "latency": 111.4,
+      "tokens": 18683,
+      "cost": 0.0,
+      "runs": 2
+    },
+    "openrouter/particle-ai/particle-1:free": {
+      "per_category": {
+        "build": 58.0,
+        "plan": 61.8,
+        "explore": 59.8,
+        "review": 59.4,
+        "quick": 56.0
       }
     },
     "openrouter/liquid/lfm-3-1.7b:free": {
       "per_category": {
-        "build": 67.5,
-        "plan": 53.8,
-        "explore": 64.2,
-        "review": 60.7,
-        "quick": 65.2
+        "build": 69.1,
+        "plan": 59.5,
+        "explore": 69.5,
+        "review": 68.8,
+        "quick": 68.5
       },
-      "latency": 36.1,
-      "tokens": 91635,
-      "cost": 0.0,
-      "runs": 4
-    },
-    "omniroute/omni-explore": {
-      "per_category": {
-        "build": 67.4,
-        "plan": 54.5,
-        "explore": 65.0,
-        "review": 60.9,
-        "quick": 66.2
-      },
-      "latency": 58.8,
-      "tokens": 588,
-      "cost": 0.0,
-      "runs": 4
-    },
-    "omniroute/auto/fast": {
-      "per_category": {
-        "build": 70.9,
-        "plan": 71.1,
-        "explore": 71.7,
-        "review": 67.2,
-        "quick": 69.6
-      },
-      "latency": 20.6,
-      "tokens": 52546,
+      "latency": 45.0,
+      "tokens": 21195,
       "cost": 0.0,
       "runs": 3
     },
-    "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free": {
+    "omniroute/auto/best-reasoning": {
       "per_category": {
-        "build": 69.2,
-        "plan": 55.1,
-        "explore": 69.4,
-        "review": 62.1,
-        "quick": 64.2
-      },
-      "latency": 10.0,
-      "tokens": 52378,
-      "cost": 0.0,
-      "runs": 2
+        "build": 55.9,
+        "plan": 65.5,
+        "explore": 64.0,
+        "review": 60.4,
+        "quick": 63.2
+      }
     },
-    "omniroute/cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast": {
+    "omniroute/antigravity/gemini-3.8-flash-tiered": {
       "per_category": {
-        "build": 50.2,
-        "plan": 40.7,
-        "explore": 42.1,
-        "review": 49.9,
-        "quick": 47.2
-      },
-      "latency": 55.2,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 2
-    },
-    "opencode/longcat-2.5-free": {
-      "per_category": {
-        "build": 78.7,
-        "plan": 78.7,
-        "explore": 77.4,
-        "review": 78.4,
-        "quick": 77.3
-      },
-      "latency": 33.1,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 5
-    },
-    "openrouter/thinkingmachines/inkling-2-small:free": {
-      "per_category": {
-        "build": 75.1,
-        "plan": 75.2,
-        "explore": 71.0,
-        "review": 75.4,
-        "quick": 75.1
-      },
-      "latency": 17.7,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 4
-    },
-    "omniroute/cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct": {
-      "per_category": {
-        "build": 50.2,
-        "plan": 40.7,
-        "explore": 42.1,
-        "review": 49.9,
-        "quick": 47.2
-      },
-      "latency": 14.8,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 2
+        "build": 55.5,
+        "plan": 55.0,
+        "explore": 57.6,
+        "review": 55.6,
+        "quick": 56.1
+      }
     },
     "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash": {
       "per_category": {
-        "build": 50.2,
-        "plan": 40.7,
-        "explore": 42.1,
-        "review": 49.9,
-        "quick": 47.2
-      },
-      "latency": 98.6,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 3
+        "build": 57.1,
+        "plan": 56.3,
+        "explore": 60.4,
+        "review": 57.8,
+        "quick": 55.5
+      }
     },
-    "omniroute/sambanova/gpt-oss-120b": {
+    "omniroute/omni-review": {
       "per_category": {
-        "build": 50.2,
-        "plan": 40.7,
-        "explore": 42.1,
-        "review": 49.9,
-        "quick": 47.2
+        "build": 56.4,
+        "plan": 67.8,
+        "explore": 69.6,
+        "review": 54.2,
+        "quick": 66.4
       },
-      "latency": 11.8,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 3
-    },
-    "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {
-      "per_category": {
-        "build": 83.5,
-        "plan": 81.0,
-        "explore": 85.2,
-        "review": 68.4,
-        "quick": 78.2
-      },
-      "latency": 45.4,
-      "tokens": 145448,
-      "cost": 0.0,
-      "runs": 8
-    },
-    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b": {
-      "per_category": {
-        "build": 87.9,
-        "plan": 88.0,
-        "explore": 87.8,
-        "review": 88.6,
-        "quick": 84.8
-      },
-      "latency": 18.1,
-      "tokens": 188632,
-      "cost": 0.0,
-      "runs": 5
-    },
-    "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b": {
-      "per_category": {
-        "build": 78.9,
-        "plan": 58.6,
-        "explore": 80.4,
-        "review": 59.8,
-        "quick": 72.4
-      },
-      "latency": 125.2,
-      "tokens": 0,
-      "cost": 0.0,
-      "runs": 2
-    },
-    "nvidia/stepfun-ai/step-5-preview": {
-      "per_category": {
-        "build": 83.5,
-        "plan": 81.0,
-        "explore": 85.2,
-        "review": 68.4,
-        "quick": 78.2
-      },
-      "latency": 107.3,
-      "tokens": 24818,
-      "cost": 0.0,
-      "runs": 2
-    },
-    "nvidia/poolside/laguna-xs-2.1": {
-      "per_category": {
-        "build": 72.2,
-        "plan": 49.8,
-        "explore": 73.4,
-        "review": 54.1,
-        "quick": 61.3
-      },
-      "latency": 6.6,
-      "tokens": 23699,
+      "latency": 103.5,
+      "tokens": 790,
       "cost": 0.0,
       "runs": 1
     },
-    "opencode/minimax-m3.1-flash-free": {
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b": {
       "per_category": {
-        "build": 71.6,
-        "plan": 58.3,
-        "explore": 70.8,
-        "review": 68.8,
-        "quick": 69.6
+        "build": 84.5,
+        "plan": 84.5,
+        "explore": 84.4,
+        "review": 85.1,
+        "quick": 81.6
       },
-      "latency": 34.3,
-      "tokens": 0,
+      "latency": 23.8,
+      "tokens": 36825,
+      "cost": 0.0,
+      "runs": 3
+    },
+    "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b": {
+      "per_category": {
+        "build": 74.4,
+        "plan": 56.0,
+        "explore": 75.7,
+        "review": 57.6,
+        "quick": 65.6
+      },
+      "latency": 28.7,
+      "tokens": 113544,
+      "cost": 0.0,
+      "runs": 9
+    },
+    "nvidia/stepfun-ai/step-5-preview": {
+      "per_category": {
+        "build": 69.5,
+        "plan": 78.2,
+        "explore": 74.7,
+        "review": 75.9,
+        "quick": 72.1
+      },
+      "latency": 49.3,
+      "tokens": 98522,
+      "cost": 0.0,
+      "runs": 9
+    },
+    "opencode/nemotron-3.5-super-vl-free": {
+      "per_category": {
+        "build": 84.5,
+        "plan": 84.5,
+        "explore": 84.4,
+        "review": 85.1,
+        "quick": 81.6
+      },
+      "latency": 13.2,
+      "tokens": 76774,
       "cost": 0.0,
       "runs": 5
     },
     "openrouter/baidu/ernie-5.5-flash-preview:free": {
       "per_category": {
-        "build": 78.7,
-        "plan": 78.7,
-        "explore": 77.4,
-        "review": 78.4,
-        "quick": 77.3
-      },
-      "latency": 20.9,
-      "tokens": 22862,
-      "cost": 0.0,
-      "runs": 6
+        "build": 61.1,
+        "plan": 64.7,
+        "explore": 63.1,
+        "review": 61.4,
+        "quick": 63.8
+      }
     },
-    "openrouter/particle-ai/particle-1:free": {
+    "openrouter/nvidia/nemotron-3.5-lightning:free": {
       "per_category": {
-        "build": 78.7,
-        "plan": 78.7,
-        "explore": 77.4,
-        "review": 78.4,
-        "quick": 77.3
+        "build": 78.3,
+        "plan": 62.1,
+        "explore": 75.6,
+        "review": 74.8,
+        "quick": 73.3
       },
-      "latency": 15.7,
-      "tokens": 49848,
+      "latency": 18.7,
+      "tokens": 32601,
       "cost": 0.0,
-      "runs": 6
+      "runs": 4
     },
-    "omniroute/sambanova/Meta-Llama-3.3-70B-Instruct": {
+    "openrouter/nvidia/nemotron-3.5-super-vl:free": {
       "per_category": {
-        "build": 54.5,
-        "plan": 46.0,
-        "explore": 54.4,
-        "review": 52.8,
-        "quick": 48.6
+        "build": 82.4,
+        "plan": 80.5,
+        "explore": 75.7,
+        "review": 81.2,
+        "quick": 76.3
       },
-      "latency": 34.7,
+      "latency": 22.3,
+      "tokens": 54306,
+      "cost": 0.0,
+      "runs": 5
+    },
+    "omniroute/antigravity/gemini-3.5-flash-lite": {
+      "per_category": {
+        "build": 54.2,
+        "plan": 53.4,
+        "explore": 55.3,
+        "review": 54.4,
+        "quick": 52.7
+      }
+    },
+    "omniroute/antigravity/claude-opus-4-6-thinking": {
+      "per_category": {
+        "build": 55.5,
+        "plan": 55.0,
+        "explore": 57.6,
+        "review": 55.6,
+        "quick": 56.1
+      }
+    },
+    "omniroute/openrouter/google/gemma-4-31b-it:free": {
+      "per_category": {
+        "build": 49.5,
+        "plan": 47.0,
+        "explore": 55.3,
+        "review": 51.8,
+        "quick": 50.9
+      }
+    },
+    "omniroute/cloudflare-ai/@cf/meta/llama-3.3-70b-instruct-fp8-fast": {
+      "per_category": {
+        "build": 49.5,
+        "plan": 47.0,
+        "explore": 55.3,
+        "review": 51.8,
+        "quick": 50.9
+      },
+      "latency": 109.8,
+      "tokens": 8354,
+      "cost": 0.0,
+      "runs": 1
+    },
+    "omniroute/cloudflare-ai/@cf/qwen/qwen2.5-coder-32b-instruct": {
+      "per_category": {
+        "build": 49.5,
+        "plan": 47.0,
+        "explore": 55.3,
+        "review": 51.8,
+        "quick": 50.9
+      },
+      "latency": 5.7,
+      "tokens": 727,
+      "cost": 0.0,
+      "runs": 2
+    },
+    "opencode/iceman-free": {
+      "per_category": {
+        "build": 68.3,
+        "plan": 54.9,
+        "explore": 54.3,
+        "review": 68.0,
+        "quick": 72.3
+      },
+      "latency": 116.8,
+      "tokens": 39710,
+      "cost": 0.0,
+      "runs": 5
+    },
+    "opencode/flint-40b-free": {
+      "per_category": {
+        "build": 65.1,
+        "plan": 57.0,
+        "explore": 68.8,
+        "review": 61.8,
+        "quick": 67.2
+      }
+    },
+    "nvidia/poolside/laguna-xs-2.1": {
+      "per_category": {
+        "build": 78.3,
+        "plan": 61.4,
+        "explore": 78.6,
+        "review": 70.7,
+        "quick": 72.8
+      },
+      "latency": 9.8,
+      "tokens": 110402,
+      "cost": 0.0,
+      "runs": 8
+    },
+    "omniroute/sambanova/gpt-oss-120b": {
+      "per_category": {
+        "build": 50.8,
+        "plan": 53.5,
+        "explore": 55.9,
+        "review": 54.0,
+        "quick": 52.4
+      },
+      "latency": 2.3,
       "tokens": 0,
       "cost": 0.0,
-      "runs": 3
+      "runs": 1
     },
-    "omniroute/sambanova/MiniMax-M3.1-Flash": {
+    "openrouter/scaledown/toolcall:free": {
       "per_category": {
-        "build": 54.5,
-        "plan": 46.0,
-        "explore": 54.4,
-        "review": 52.8,
-        "quick": 48.6
+        "build": 26.3,
+        "plan": 27.9,
+        "explore": 26.8,
+        "review": 27.4,
+        "quick": 32.3
       },
-      "latency": 7.1,
+      "latency": 165.0,
       "tokens": 0,
       "cost": 0.0,
-      "runs": 3
+      "runs": 2
     },
-    "opencode/hy4-flash-free": {
+    "omniroute/omni-explore": {
       "per_category": {
-        "build": 67.0,
-        "plan": 61.7,
-        "explore": 67.2,
-        "review": 66.6,
-        "quick": 64.7
+        "build": 65.5,
+        "plan": 55.9,
+        "explore": 63.3,
+        "review": 64.8,
+        "quick": 62.4
       },
-      "latency": 21.1,
-      "tokens": 71971,
+      "latency": 7.7,
+      "tokens": 9465,
       "cost": 0.0,
-      "runs": 3
+      "runs": 1
     },
-    "openrouter/inclusionai/ling-3.2-flash:free": {
+    "explabs/gpt-6-luna": {
       "per_category": {
-        "build": 62.3,
-        "plan": 57.1,
+        "build": 90.0,
+        "plan": 90.0,
+        "explore": 90.0,
+        "review": 90.0,
+        "quick": 90.0
+      },
+      "latency": 14.9,
+      "tokens": 26380,
+      "cost": 0.0,
+      "runs": 12
+    },
+    "explabs/deepseek-v4.1-flash": {
+      "per_category": {
+        "build": 46.3,
+        "plan": 49.6,
+        "explore": 58.9,
+        "review": 56.3,
+        "quick": 59.3
+      },
+      "latency": 6.4,
+      "tokens": 27734,
+      "cost": 0.0,
+      "runs": 9
+    },
+    "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free": {
+      "per_category": {
+        "build": 65.2,
+        "plan": 52.9,
+        "explore": 63.5,
+        "review": 56.9,
+        "quick": 59.9
+      },
+      "latency": 27.6,
+      "tokens": 9744,
+      "cost": 0.0,
+      "runs": 1
+    },
+    "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free": {
+      "per_category": {
+        "build": 55.6,
+        "plan": 59.6,
+        "explore": 63.3,
+        "review": 62.0,
+        "quick": 63.7
+      },
+      "latency": 20.1,
+      "tokens": 9521,
+      "cost": 0.0,
+      "runs": 1
+    },
+    "omniroute/auto/fast": {
+      "per_category": {
+        "build": 51.6,
+        "plan": 54.0,
         "explore": 60.3,
-        "review": 58.8,
-        "quick": 61.1
+        "review": 48.5,
+        "quick": 56.4
       },
-      "latency": 92.7,
-      "tokens": 119234,
+      "latency": 118.1,
+      "tokens": 9023,
+      "cost": 0.0,
+      "runs": 1
+    },
+    "opencode/subq-savant-1.4-free": {
+      "per_category": {
+        "build": 69.5,
+        "plan": 78.2,
+        "explore": 74.7,
+        "review": 75.9,
+        "quick": 72.1
+      },
+      "latency": 53.4,
+      "tokens": 36333,
       "cost": 0.0,
       "runs": 2
     },
-    "opencode/tidepool-alpha-free": {
+    "opencode/tinsel-alpha-free": {
       "per_category": {
-        "build": 62.4,
-        "plan": 57.6,
-        "explore": 62.8,
-        "review": 59.0,
-        "quick": 59.4
+        "build": 66.6,
+        "plan": 53.4,
+        "explore": 66.2,
+        "review": 67.4,
+        "quick": 57.4
+      }
+    },
+    "openrouter/recursive/flint-v1.1:free": {
+      "per_category": {
+        "build": 78.1,
+        "plan": 60.1,
+        "explore": 71.3,
+        "review": 73.3,
+        "quick": 70.9
       },
-      "latency": 21.5,
-      "tokens": 98652,
+      "latency": 84.6,
+      "tokens": 15781,
+      "cost": 0.0,
+      "runs": 3
+    },
+    "omniroute/agnes/agnes-3.0-flash": {
+      "per_category": {
+        "build": 62.7,
+        "plan": 58.4,
+        "explore": 61.2,
+        "review": 60.2,
+        "quick": 60.1
+      }
+    },
+    "omniroute/omni-quick": {
+      "per_category": {
+        "build": 58.8,
+        "plan": 53.5,
+        "explore": 60.6,
+        "review": 57.1,
+        "quick": 60.9
+      },
+      "latency": 121.6,
+      "tokens": 576,
+      "cost": 0.0,
+      "runs": 1
+    },
+    "omniroute/auto/best-coding": {
+      "per_category": {
+        "build": 49.0,
+        "plan": 51.5,
+        "explore": 57.6,
+        "review": 46.8,
+        "quick": 49.9
+      },
+      "latency": 102.5,
+      "tokens": 27447,
       "cost": 0.0,
       "runs": 2
+    },
+    "openrouter/meta/muse-ember-1.1:free": {
+      "per_category": {
+        "build": 86.4,
+        "plan": 86.4,
+        "explore": 86.4,
+        "review": 86.4,
+        "quick": 86.4
+      },
+      "latency": 11.8,
+      "tokens": 6470,
+      "cost": 0.0,
+      "runs": 1
+    },
+    "opencode/muse-ember-1.1-free": {
+      "per_category": {
+        "build": 86.4,
+        "plan": 86.4,
+        "explore": 86.4,
+        "review": 86.4,
+        "quick": 86.4
+      },
+      "latency": 13.7,
+      "tokens": 85719,
+      "cost": 0.0,
+      "runs": 6
+    },
+    "opencode/flint-v1.1-free": {
+      "per_category": {
+        "build": 81.4,
+        "plan": 79.6,
+        "explore": 82.7,
+        "review": 70.0,
+        "quick": 77.5
+      },
+      "latency": 23.4,
+      "tokens": 80002,
+      "cost": 0.0,
+      "runs": 7
+    },
+    "openrouter/z-ai/glm-5.3:free": {
+      "per_category": {
+        "build": 49.1,
+        "plan": 51.1,
+        "explore": 51.4,
+        "review": 52.3,
+        "quick": 45.8
+      },
+      "latency": 125.1,
+      "tokens": 508,
+      "cost": 0.0,
+      "runs": 4
+    },
+    "openrouter/scaledown/toolcall-fast:free": {
+      "per_category": {
+        "build": 45.9,
+        "plan": 50.7,
+        "explore": 54.0,
+        "review": 43.3,
+        "quick": 49.7
+      },
+      "latency": 187.5,
+      "tokens": 0,
+      "cost": 0.0,
+      "runs": 4
     }
   },
   "settings": {
@@ -1258,7 +1223,7 @@
     },
     "opencode/inkling-2-small-free": {
       "context": 1048576,
-      "output": 131072,
+      "output": 262144,
       "cost_input": 0,
       "cost_output": 0,
       "reasoning": true,
@@ -1348,7 +1313,7 @@
     },
     "opencode/minimax-m3.1-flash-free": {
       "context": 1000000,
-      "output": 512000,
+      "output": 524288,
       "cost_input": 0,
       "cost_output": 0,
       "reasoning": true,
@@ -1397,6 +1362,105 @@
       "cost_input": 0,
       "cost_output": 0,
       "reasoning": true,
+      "tool_call": true,
+      "attachment": false
+    },
+    "openrouter/dots-studio/dots-3-note-preview:free": {
+      "context": 512000,
+      "output": 460800,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": true
+    },
+    "opencode/seaglass-alpha-free": {
+      "context": 1048576,
+      "output": 131072,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": false
+    },
+    "openrouter/scaledown/toolcall:free": {
+      "context": 1000000,
+      "output": 900000,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": false,
+      "tool_call": true,
+      "attachment": false
+    },
+    "opencode/subq-savant-1.4-free": {
+      "context": 4194304,
+      "output": 4194304,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": true
+    },
+    "opencode/tinsel-alpha-free": {
+      "context": 1048576,
+      "output": 524288,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": true
+    },
+    "openrouter/recursive/flint-v1.1:free": {
+      "context": 262144,
+      "output": 235929,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": false
+    },
+    "openrouter/meta/muse-ember-1.1:free": {
+      "context": 1048576,
+      "output": 524288,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": true
+    },
+    "opencode/muse-ember-1.1-free": {
+      "context": 1048576,
+      "output": 270000,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": true
+    },
+    "opencode/flint-v1.1-free": {
+      "context": 262144,
+      "output": 262144,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": false
+    },
+    "openrouter/z-ai/glm-5.3:free": {
+      "context": 1048576,
+      "output": 131072,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": true,
+      "tool_call": true,
+      "attachment": false
+    },
+    "openrouter/scaledown/toolcall-fast:free": {
+      "context": 100000,
+      "output": 90000,
+      "cost_input": 0,
+      "cost_output": 0,
+      "reasoning": false,
       "tool_call": true,
       "attachment": false
     }

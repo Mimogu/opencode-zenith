@@ -1,7 +1,7 @@
 ---
 description: "Primary codebase scout and explorer. Use for locating files, searching symbols, tracing data flow, reading dependencies, and explaining code without modifying anything. Runs in an isolated subagent context to conserve primary agent's context window."
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 permissions:
   - action: shell
     resource: "*"

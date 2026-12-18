@@ -234,7 +234,7 @@ if [ -z "$OC_VER" ] || [ "${OC_MAJOR:-0}" -lt 2 ]; then
   fi
 else
   # Zenith is tested on this OpenCode version; older 2.x installs are brought up to it
-  OC_TESTED="2.4.0"
+  OC_TESTED="2.6.1"
   if [ "$OC_VER" != "$OC_TESTED" ] && [ "$(printf '%s\n%s\n' "$OC_VER" "$OC_TESTED" | sort -V | head -n 1)" = "$OC_VER" ]; then
     OC_PATH="$(readlink -f "$(command -v opencode)" 2>/dev/null || command -v opencode)"
     if [[ "$OC_PATH" == /usr/* || "$OC_PATH" == /opt/* ]]; then
@@ -275,9 +275,13 @@ fi
 
 # 2. Backup existing configuration
 echo "[2/5] Deploying Zenith configuration..."
+if [ -L "$CONFIG_DIR/bin" ] || [ -L "$CONFIG_DIR/bin/browser-ctl" ]; then
+  echo "  [!] Resolve the symlink at $CONFIG_DIR/bin or bin/browser-ctl before installing." >&2
+  exit 1
+fi
 # only a real setup counts: running `opencode --version` above already creates an empty config folder, which made
 # every fresh install report "Existing config found" and back it up
-if [ -f "$CONFIG_DIR/opencode.json" ] || [ -f "$CONFIG_DIR/opencode.jsonc" ] || [ -f "$CONFIG_DIR/AGENTS.md" ]; then
+if [ -f "$CONFIG_DIR/opencode.json" ] || [ -f "$CONFIG_DIR/opencode.jsonc" ] || [ -f "$CONFIG_DIR/AGENTS.md" ] || [ -f "$CONFIG_DIR/bin/opencode-loop" ] || [ -d "$CONFIG_DIR/skills" ]; then
   BACKUP_DIR="${CONFIG_DIR}.bak.$(date +%Y%m%d%H%M%S)"
   echo "  [!] Existing config found at $CONFIG_DIR"
   echo "  [+] Creating backup at $BACKUP_DIR"
@@ -292,10 +296,29 @@ fi
 mkdir -p "$CONFIG_DIR"
 cp -r --remove-destination "${SCRIPT_DIR}/config/"* "$CONFIG_DIR/" 2>/dev/null || cp -r -f "${SCRIPT_DIR}/config/"* "$CONFIG_DIR/"
 rm -rf "${CONFIG_DIR}/__pycache__" "${CONFIG_DIR}/tests/__pycache__"
+# Retire the Python scheduler and browser sheet generator, not user-owned namesakes.
+for name in opencode-loop browser-tools; do
+  bundled="$CONFIG_DIR/bin/$name"
+  for helper in "$HOME/.local/bin/$name" "$bundled"; do
+    [ ! -L "${helper%/*}" ] || continue
+    if [ -L "$helper" ]; then
+      [ "$helper" != "$bundled" ] && [ "$(readlink -m "$helper")" = "$bundled" ] || continue
+    else
+      [ -f "$helper" ] || continue
+      case "$name" in
+        opencode-loop) grep -q '^"""opencode-loop: manage recurring and autonomous loop tasks for OpenCode' "$helper" || continue ;;
+        browser-tools) grep -q '^"""browser-tools: exact tool cheat sheets for every browser MCP server' "$helper" || continue ;;
+      esac
+    fi
+    rm -f "$helper"
+    echo "  [i] Removed retired helper: $helper"
+  done
+done
 # Skills Zenith removed (config/retired-skills.txt): delete the old copies; a symlink to the user's own copy stays
-if [ -f "${CONFIG_DIR}/retired-skills.txt" ]; then
-  sed -e 's/#.*//' "${CONFIG_DIR}/retired-skills.txt" | while read -r retired; do
-    [ -n "$retired" ] || continue
+if [ -f "${SCRIPT_DIR}/config/retired-skills.txt" ]; then
+  sed -e 's/#.*//' "${SCRIPT_DIR}/config/retired-skills.txt" | while read -r retired; do
+    [[ "$retired" =~ ^[a-zA-Z0-9_-]+$ ]] || continue
+    [ ! -L "$CONFIG_DIR/skills" ] || continue
     target="${CONFIG_DIR}/skills/${retired}"
     if [ -d "$target" ] && [ ! -L "$target" ]; then rm -rf "$target" && echo "  [i] Removed retired skill: ${retired}"; fi
   done
@@ -346,7 +369,7 @@ DOMAINS = {
         "godot-shaders", "godot-signals-groups", "godot-terrain3d", "godot-tilemap",
         "godot-ui-control", "godot-voxel-tools", "godot4-dev",
     },
-    "media-audio": {"algorithmic-art", "canvas-design", "edge-tts", "ffmpeg", "image-gen", "line-art-animation", "video-gen"},
+    "media-audio": {"algorithmic-art", "canvas-design", "edge-tts", "ffmpeg", "line-art-animation"},
     "minecraft": {"dual-viewport-ui", "mcfunction-builder", "minecraft-datapack", "minecraft-modding", "minecraft-resource-pack", "voxel-craft-cad"},
     "other-engines": {"bevy-ecs", "defold-core", "ebitengine-game", "love2d-core", "pygame-core"},
     "roblox": {
@@ -396,6 +419,21 @@ vault_skills = os.path.join(vault_dir, "skills")
 oc_skills = os.path.join(config_dir, "skills")
 os.makedirs(vault_skills, exist_ok=True)
 os.makedirs(oc_skills, exist_ok=True)
+
+# The config backup does not include the vault. Archive retired copies outside
+# skills/ so the rebuilt index cannot advertise the old generators.
+media = os.path.join(vault_skills, "media-audio")
+if not any(map(os.path.islink, (vault_dir, vault_skills, media))):
+    for name in ("image-gen", "video-gen"):
+        old = os.path.join(media, name)
+        if os.path.isdir(old) and not os.path.islink(old):
+            archive = os.path.join(vault_dir, "retired-" + name)
+            if os.path.lexists(archive):
+                archive += "-" + str(os.getpid())
+            if os.path.lexists(archive):
+                sys.exit(f"Cannot archive {old}: {archive} exists")
+            os.rename(old, archive)
+            print(f"  [i] Archived retired skill at {archive}")
 
 bundled_names = sorted(
     n for n in os.listdir(bundled_dir)
@@ -548,9 +586,21 @@ fi
 
 # 4. Helper scripts & libraries
 mkdir -p "${HOME}/.local/bin" "${HOME}/.local/lib"
-if [ -f "${SCRIPT_DIR}/scripts/browser-ctl" ]; then
-  cp "${SCRIPT_DIR}/scripts/browser-ctl" "${HOME}/.local/bin/"
-  chmod +x "${HOME}/.local/bin/browser-ctl"
+if [ -x "$CONFIG_DIR/bin/undo-list" ] && [ ! -e "$HOME/.local/bin/undo-list" ] && [ ! -L "$HOME/.local/bin/undo-list" ]; then
+  ln -s "$CONFIG_DIR/bin/undo-list" "$HOME/.local/bin/undo-list"
+fi
+browser="$HOME/.local/bin/browser-ctl"
+if [ -f "$CONFIG_DIR/bin/browser-ctl" ]; then
+  chmod +x "$CONFIG_DIR/bin/browser-ctl"
+  if [ -L "$browser" ]; then
+    if [ "$(readlink -m "$browser")" != "$CONFIG_DIR/bin/browser-ctl" ]; then
+      echo "  [!] Preserving existing browser-ctl link: $browser"
+    fi
+  elif [ ! -e "$browser" ] || { [ -f "$browser" ] && grep -q '^"""browser-ctl: find the browsers installed' "$browser"; }; then
+    ln -sfnT "$CONFIG_DIR/bin/browser-ctl" "$browser"
+  else
+    echo "  [!] Preserving existing browser-ctl: $browser"
+  fi
 fi
 if [ -f "${SCRIPT_DIR}/scripts/opencode-stack" ]; then
   cp "${SCRIPT_DIR}/scripts/opencode-stack" "${HOME}/.local/bin/"

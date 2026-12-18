@@ -381,7 +381,7 @@ if (-not $oc -or ($oc.Version.Major -lt 2)) {
 if (-not $oc) { Fail 'OpenCode is not on PATH after installing. Open a new window and run install.bat again.' }
 
 # Zenith is tested on this OpenCode version; an older 2.x install is updated (a warning if that fails)
-$OcTested = [version]'2.4.0'
+$OcTested = [version]'2.6.1'
 if ($oc.Version.Major -ge 2 -and $oc.Version -lt $OcTested) {
     Info "Updating OpenCode $($oc.Version) -> latest (Zenith is tested on $OcTested) ..."
     if (Have 'winget') {
@@ -457,18 +457,26 @@ try {
     $pycache = Join-Path $ConfigDir '__pycache__'
     if (Test-Path $pycache) { Remove-Item $pycache -Recurse -Force -ErrorAction SilentlyContinue }
     # Skills Zenith removed (config/retired-skills.txt): delete the old copies; a link to the user's own copy stays
-    $retiredList = Join-Path $ConfigDir 'retired-skills.txt'
-    if (Test-Path $retiredList) {
+    $retiredList = Join-Path $ConfigSrc 'retired-skills.txt'
+    $skillsDir = Get-Item -LiteralPath (Join-Path $ConfigDir 'skills') -ErrorAction Stop
+    if ((Test-Path $retiredList) -and -not $skillsDir.LinkType) {
         foreach ($line in Get-Content $retiredList) {
             $name = ($line -replace '#.*', '').Trim()
-            if (-not $name) { continue }
+            if ($name -notmatch '^[a-zA-Z0-9_-]+$') { continue }
             $target = Join-Path (Join-Path $ConfigDir 'skills') $name
-            $item = Get-Item $target -ErrorAction SilentlyContinue
+            $item = Get-Item -LiteralPath $target -ErrorAction SilentlyContinue
             if ($item -and $item.PSIsContainer -and -not $item.LinkType) {
-                Remove-Item $target -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop
                 Write-Host "    INFO removed retired skill: $name"
             }
         }
+    }
+    $binFolder = Get-Item -LiteralPath (Join-Path $ConfigDir 'bin') -ErrorAction Stop
+    $oldLoop = Get-Item -LiteralPath (Join-Path $ConfigDir 'bin\opencode-loop') -ErrorAction SilentlyContinue
+    if ($oldLoop -and -not $binFolder.LinkType -and -not $oldLoop.LinkType -and -not $oldLoop.PSIsContainer -and
+        (Select-String -LiteralPath $oldLoop.FullName -Pattern '^"""opencode-loop: manage recurring and autonomous loop tasks for OpenCode' -Quiet)) {
+        Remove-Item -LiteralPath $oldLoop.FullName -Force -ErrorAction Stop
+        Info 'Removed retired opencode-loop helper'
     }
     $testPycache = Join-Path $ConfigDir 'tests\__pycache__'
     if (Test-Path $testPycache) { Remove-Item $testPycache -Recurse -Force -ErrorAction SilentlyContinue }

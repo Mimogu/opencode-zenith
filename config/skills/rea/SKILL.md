@@ -78,8 +78,7 @@ analyze a stripped ELF, it was denied `shell` for `rea`, `file`, and `strings` a
 answer this." Its sandbox permits `cat`/`ls`/`pwd`/`git diff` only.
 
 **Run every `rea` command yourself, in this agent.** If a read-only subagent needs REA findings, run REA first,
-write the bounded result to `/tmp/opencode/scratch/`, and pass the path in the dispatch prompt. Same constraint
-AGENTS.md already states for `image-gen`.
+write the bounded result to `/tmp/opencode/scratch/`, and pass the path in the dispatch prompt.
 
 ## When to activate automatically
 

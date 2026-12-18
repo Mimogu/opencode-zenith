@@ -4,35 +4,62 @@ import { test, expect, afterEach } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Browsers } from "../plugins/context-engine/browsers.mjs";
+import { Browsers, browserSheet, browserServers, browserToolNames } from "../plugins/context-engine/browsers.mjs";
 import { SkillFinder } from "../plugins/context-engine/skill-finder.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bf-test-"));
 const LIST = [
-  { id: "firefox", name: "Firefox", engine: "gecko", mcp: "my-firefox", automatable: true, aliases: ["firefox"] },
-  { id: "chrome", name: "Google Chrome", engine: "chromium", mcp: "my-browser", automatable: true, aliases: ["chrome"] },
-  { id: "opera", name: "Opera GX", engine: "chromium", mcp: "my-browser", automatable: true, aliases: ["gx", "opera", "opera gx"] },
+  { id: "firefox", name: "Firefox", engine: "gecko", mcp: "browse", automatable: true, aliases: ["firefox"] },
+  { id: "chrome", name: "Google Chrome", engine: "chromium", mcp: "browse", automatable: true, aliases: ["chrome"] },
+  { id: "opera", name: "Opera GX", engine: "chromium", mcp: "browse", automatable: true, aliases: ["gx", "opera", "opera gx"] },
 ];
 const fakeCtl = path.join(tmp, "browser-ctl");
 fs.writeFileSync(fakeCtl, `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify(LIST)}\nEOF\n`, { mode: 0o755 });
 
 test("named browser wins; own-browser without a name asks; plain web tasks add nothing", async () => {
   const b = new Browsers({ bin: fakeCtl });
-  expect((await b.decide("open youtube in firefox"))?.why).toBe("named:firefox");
+  const named = await b.decide("open youtube in firefox");
+  expect(named?.why).toBe("named:firefox");
+  expect(named.text).toContain('search({ namespace: "browse" })');
+  expect(named.text).toContain("new tab");
+  expect(named.text).toContain("close only that tab");
+  expect(named.text).not.toMatch(/playwright|camofox|my-browser|my-firefox|browser-ctl start/);
+  expect(named.text).toContain("Never enter credentials");
   expect((await b.decide("log in to github with Opera GX"))?.why).toBe("named:opera");
   const ask = await b.decide("use my browser to check my inbox");
   expect(ask?.why).toBe("ask");
   expect(ask.text).toContain("Firefox (id `firefox`");
-  expect(ask.text).toContain("built-in headless browser");
+  expect(ask.text).toContain("Rune browser tools");
+  expect(ask.text).not.toContain("built-in headless browser");
+  expect(ask.text).not.toMatch(/browser-ctl start|playwright|camofox/);
   expect(await b.decide("search the web for the latest bun release")).toBeNull();
   expect(await b.decide("debug the extension with chrome devtools")).toBeNull();
   expect(await b.decide("why is my code slow")).toBeNull();
+  expect(await b.decide("update routing for actual browser (when available)")).toBeNull();
+  expect(await b.decide("use native browser tools")).toBeNull();
+  expect(await b.decide("use the Rune browser")).toBeNull();
+  expect(await b.decide("use the browser subagent")).toBeNull();
+});
+
+test("native browser requires discovery; connected browser, Rune and Exa have separate routes", () => {
+  expect(browserServers()).toEqual(["browser", "browse", "rune", "exa"]);
+  expect(browserSheet("browser")).toContain('search({ namespace: "browser" })');
+  expect(browserSheet("browser")).toContain("only when available");
+  expect(browserSheet("browser")).toContain("authorized delegation");
+  expect(browserToolNames("browser")).toBeNull();
+  expect(browserSheet("browse")).toContain('search({ namespace: "browse" })');
+  expect(browserSheet("rune")).toContain('search({ namespace: "rune"');
+  expect(browserSheet("exa")).toContain("web_search_exa");
+  expect(browserSheet("exa")).toContain("web_fetch_exa");
+  for (const s of ["playwright", "chrome-devtools", "browser-profile", "camofox", "my-browser", "my-firefox"]) expect(browserSheet(s)).toBe("");
+  expect(browserToolNames("browse")).toContain("navigate");
+  for (const s of ["playwright", "chrome-devtools", "browser-profile", "camofox", "my-browser", "my-firefox"]) expect(browserToolNames(s)).toBeNull();
 });
 
 test("the list is re-read, so a newly installed browser is recognised", async () => {
   const b = new Browsers({ bin: fakeCtl });
   expect(await b.decide("open it in vivaldi")).toBeNull();
-  fs.writeFileSync(fakeCtl, `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify([...LIST, { id: "vivaldi", name: "Vivaldi", engine: "chromium", mcp: "my-browser", automatable: true, aliases: ["vivaldi"] }])}\nEOF\n`, { mode: 0o755 });
+  fs.writeFileSync(fakeCtl, `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify([...LIST, { id: "vivaldi", name: "Vivaldi", engine: "chromium", mcp: "browse", automatable: true, aliases: ["vivaldi"] }])}\nEOF\n`, { mode: 0o755 });
   b.at = 0; // TTL expired
   expect((await b.decide("open it in vivaldi"))?.why).toBe("named:vivaldi");
 });

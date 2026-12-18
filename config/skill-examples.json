@@ -356,17 +356,6 @@
    "Explain this mess"
   ]
  },
- "image-gen": {
-  "hash": "1c6e8b6b94e6576a",
-  "examples": [
-   "Hey, can you whip up a quick placeholder graphic for the landing page header?",
-   "Need a logo for this pet care app.",
-   "We are building a dashboard for a crypto trading platform. I need a cool hero banner illustration for the README that shows data charts and futuristic elements.",
-   "The UI for the login screen looks super boring and grey right now, can we make some kind of abstract geometric background art to spice it up?",
-   "Mock up what a modern fitness tracking dashboard would look like.",
-   "I'm testing the user avatar component and I'm tired of using boring stock placeholders. Generate a distinct user portrait so I can see how the grid layout handles it."
-  ]
- },
  "mcfunction-builder": {
   "hash": "52b06157882dbc23",
   "examples": [
@@ -649,17 +638,6 @@
    "git worktree add ../feature-branch main",
    "Before we dive into executing this implementation plan, let's make sure we're working in a fresh, isolated copy of the repo so we don't conflict with my local edits.",
    "My current directory is too messy with half-done experiments, need a pristine environment to start coding the payment gateway."
-  ]
- },
- "video-gen": {
-  "hash": "d58be6a0c9ed53bf",
-  "examples": [
-   "can you whip up a quick mp4 showing a smooth fade-in and slide transition for our new landing page hero section",
-   "render an animation",
-   "I need a short background loop for the sign-up page to make it feel less static, maybe something with floating abstract shapes",
-   "generate a video clip",
-   "The client says the loading state feels too boring and lifeless. Can we get some kind of spinning loader mockup going?",
-   "Need a 5-second placeholder of a drone shot over a city skyline for the hero video component"
   ]
  },
  "voxel-craft-cad": {

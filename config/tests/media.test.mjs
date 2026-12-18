@@ -1,6 +1,19 @@
 import { test, expect } from "bun:test";
-import { capMedia, mediaInfo, tighten, levelOf, MEDIA_LIMIT } from "../plugins/context-engine/media.mjs";
+import { capMedia, mediaInfo, tighten, levelOf, MEDIA_LIMIT, routeMediaSkills } from "../plugins/context-engine/media.mjs";
 import { classify, mayCompact } from "../plugins/auto-failover/index.js";
+
+test("native generation replaces vault instructions and hints without dropping other skills", () => {
+  const keep = { id: "docx", content: "keep" };
+  const image = { id: "image-gen", content: "obsolete" };
+  const video = { id: "video-gen", content: "obsolete" };
+  expect(routeMediaSkills({ inject: [image, keep], hint: [video, keep, image] })).toEqual({
+    inject: [keep], hint: [keep], tools: ["generate_image", "generate_video"],
+  });
+  expect(routeMediaSkills({ inject: [video], hint: [] })).toEqual({
+    inject: [], hint: [], tools: ["generate_video"],
+  });
+  expect(routeMediaSkills({ inject: [], hint: [keep] }).tools).toEqual([]);
+});
 
 const KB = 1024;
 const b64 = (n) => "A".repeat(n);

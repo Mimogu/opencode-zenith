@@ -1,3 +1,16 @@
+// Vault skills can still match through examples, embeddings, or explicit mentions.
+const nativeTools = new Map([["image-gen", "generate_image"], ["video-gen", "generate_video"]]);
+
+export function routeMediaSkills({ inject, hint }) {
+  const tools = new Set();
+  function keep(skill) {
+    const tool = nativeTools.get(skill.id);
+    if (tool) tools.add(tool);
+    return !tool;
+  }
+  return { inject: inject.filter(keep), hint: hint.filter(keep), tools: [...tools] };
+}
+
 // Request-time cap on inlined images. Only the request view changes; the stored session is untouched.
 //
 // Every image an agent reads (page renders, screenshots) stays in the conversation as base64 and is

@@ -1,7 +1,7 @@
 ---
 description: Expert planning specialist for complex features and refactoring. Use for implementation planning, architectural changes, or complex refactoring.
 mode: subagent
-model: opencode/flint-40b-free
+model: opencode/muse-ember-1.1-free
 permissions:
   - action: shell
     resource: "*"
