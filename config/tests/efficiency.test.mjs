@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { allowed, loadZenithConfig } from "../lib/zenith-config.mjs";
 import { routeChild } from "../plugins/subagent-dedupe/index.js";
-import { snapshot, diffSnapshots, record, takePrevious } from "../plugins/context-engine/cache-diagnostics.mjs";
+import { snapshot, diffSnapshots, record, takePrevious, observeRequest } from "../plugins/context-engine/cache-diagnostics.mjs";
 import { contextBudget } from "../plugins/context-engine/context-budget.mjs";
 import { preprocessToolOutputs } from "../plugins/context-engine/tool-output.mjs";
 import { prune } from "../plugins/context-engine/prune.mjs";
@@ -67,7 +67,7 @@ test("net savings and signed reasoning survive across turns; stable cached prefi
   const msgs = [user, ...step("a", input), user, ...step("b", input)];
   const signed = { type: "reasoning", text, providerOptions: { signature: "signed" } };
   msgs[1].content.unshift(signed);
-  const { messages, stats } = prune(msgs);
+  const { messages, stats } = prune(msgs, { keepRecent: 1, chunk: 1 });
   expect(stats.deduped).toBe(1);
   expect(stats.saved).toBe(text.length - messages[2].content[0].result.value.length);
   expect(messages[1].content[0]).toEqual(signed);
@@ -89,6 +89,17 @@ test("build progress folding retains middle errors and original history", () => 
   expect(msgs[1].content[0].result.value).toBe(value);
   const read = step("b", {}, value);
   expect(preprocessToolOutputs(read).messages).toBe(read);
+});
+
+test("observer reports first rewritten system block or message, ignores appends", () => {
+  const ev = (system, messages) => ({ sessionID: "observe-1", system, messages });
+  const base = ev([{ type: "text", text: "sys" }], step("a", input));
+  expect(observeRequest(base)).toBeNull();
+  expect(observeRequest(ev(base.system, [...base.messages, ...step("b", input)]))).toBeNull(); // append only
+  const rewritten = ev(base.system, [...step("a", input, "changed"), ...step("b", input)]);
+  expect(observeRequest(rewritten)?.component).toContain("message[1]");
+  observeRequest({ ...base, sessionID: "observe-2" });
+  expect(observeRequest({ sessionID: "observe-2", system: [{ type: "text", text: "sys" }, { type: "text", text: "blk" }], messages: [] })?.component).toBe("system[1]");
 });
 
 test("snapshots detect tool arguments, output, and schemas without raw text", () => {

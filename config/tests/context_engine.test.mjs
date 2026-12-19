@@ -170,7 +170,7 @@ test("prune: earlier turns; originals untouched; dedupe, trim, long reads head+t
     result("c5", "shell", big),
   ];
   const before = JSON.stringify(msgs);
-  const { messages, stats } = prune(msgs);
+  const { messages, stats } = prune(msgs, { keepRecent: 2, chunk: 1 });
   expect(JSON.stringify(msgs)).toBe(before);                        // stored history untouched
   expect(messages[1].content.some((p) => p.type === "reasoning")).toBe(false);
   expect(messages[8].content.some((p) => p.type === "reasoning")).toBe(true); // current turn kept
@@ -189,9 +189,11 @@ test("prune: large stale noisy output is cut to head and tail; reasoning-only me
     { id: "r", role: "assistant", content: [{ type: "reasoning", text: "only thinking" }] },
     call("c1", "shell", { command: "dmesg" }),
     result("c1", "shell", big),
+    call("c2", "shell", { command: "true" }),
+    result("c2", "shell", "ok"),
     user("u2", "thanks, next"),
   ];
-  const { messages, stats } = prune(msgs);
+  const { messages, stats } = prune(msgs, { keepRecent: 1, chunk: 1 });
   const v = messages[3].content[0].result.value;
   expect(v.startsWith("HEAD")).toBe(true);
   expect(v.endsWith("TAIL")).toBe(true);
@@ -218,7 +220,7 @@ test("prune: current turn ages only old steps, in chunks; recent steps and signe
   expect(messages[1].content.find((p) => p.type === "tool-call").input.content).toBe("line\n".repeat(800));
   expect(messages[4].content[0].result.value).toStartWith("r".repeat(2500));
   expect(messages[3].content[0].text).toBe(msgs[3].content[0].text);                // signed: byte-identical
-  expect(messages[5].content[0].text).toContain("earlier reasoning shortened");
+  expect(messages[5].content.some((p) => p.type === "reasoning")).toBe(false); // aged-step reasoning dropped
   expect(messages[6].content[0].result.value).toContain("trimmed to save context");
   const firstFresh = 1 + 2 * 16;                                                       // step 16 onward untouched
   expect(messages[firstFresh]).toBe(msgs[firstFresh]);
@@ -237,12 +239,12 @@ test("prune: earlier-turn step with reasoning and a large write (part indexes st
     result("w", "write", "ok"),
     user("u2", "thanks"),
   ];
-  const { messages } = prune(msgs);
+  const { messages } = prune(msgs, { keepRecent: 0, chunk: 1 });
   expect(messages[1].content.length).toBe(1);                                 // reasoning dropped
   expect(messages[1].content[0].input.content).toBe("z\n".repeat(2_000));
 });
 
-test("prune: superseded catalog notices dropped, newest and incremental ones kept", () => {
+test("prune: catalog notices are never rewritten (prefix stability)", () => {
   const sys = (text) => ({ role: "system", content: [{ type: "text", text }] });
   const cat = (n) => `The Code Mode tool catalog has changed. This catalog supersedes the previous Code Mode tool catalog.\n\n# Code Mode\n${"tool ".repeat(n)}`;
   const msgs = [
@@ -257,10 +259,11 @@ test("prune: superseded catalog notices dropped, newest and incremental ones kep
   const { messages, stats } = prune(msgs);
   const texts = messages.filter((m) => m.role === "system").map((m) => m.content[0].text);
   expect(texts.length).toBe(3);
-  expect(texts[0]).toStartWith("The instructions from /AGENTS.md changed"); // diff kept, old catalog cut out
+  expect(texts[0]).toStartWith("The Code Mode tool catalog has changed."); // older notice kept byte-identical
+  expect(texts[0]).toContain("The instructions from /AGENTS.md changed");
   expect(texts[1]).toStartWith("New skills are available");                 // additive: kept
   expect(texts[2]).toBe(cat(600));                                           // newest catalog kept whole
-  expect(stats.notices).toBe(1);
+  expect(stats.notices).toBe(0);
 });
 
 test("system Code Mode catalog replaced by a pointer only when a newer one is in the conversation", async () => {

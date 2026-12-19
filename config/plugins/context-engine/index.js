@@ -47,7 +47,7 @@ import { appsIn } from "./apps.mjs";
 import { Vision } from "./vision.mjs";
 import { Browsers, browserSheet, browserServers } from "./browsers.mjs";
 import { notifyReview } from "./notify.mjs";
-import { snapshot as cacheSnapshot, diffSnapshots as cacheDiff, record as cacheRecord, takePrevious as cacheTakePrev } from "./cache-diagnostics.mjs";
+import { snapshot as cacheSnapshot, diffSnapshots as cacheDiff, record as cacheRecord, takePrevious as cacheTakePrev, observeRequest } from "./cache-diagnostics.mjs";
 import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 
 const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -544,6 +544,10 @@ export default {
             if (r.redacted) { ev.messages = r.messages; log(`${ev.sessionID} secret-guard: hid ${r.redacted} secret value(s)`); }
           } catch (e) { log(`secret-guard: ${e.message}`); }
         }
+        try {
+          const div = observeRequest(ev);
+          if (div) log(`${ev.sessionID} cache-diverge: ${div.component} sys=${div.sysBlocks ?? "-"} prevSys=${div.prevSysBlocks ?? "-"} msgs=${div.messages ?? "-"} prevMsgs=${div.prevMessages ?? "-"}`);
+        } catch { log("cache divergence check unavailable"); }
         if (process.env.OPENCODE_CACHE_DIAG === "1" && ev.sessionID) {
           try {
             const snap = cacheSnapshot(ev);

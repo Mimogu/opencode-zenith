@@ -93,3 +93,34 @@ export function cacheHealth(prevUncached, curUncached, prevCached, curCached) {
 }
 
 export { prev as _sessionsForTest };
+
+// First-divergence observer: hashes each system block and each message of the
+// FINAL request view and reports the first position that differs from the
+// previous request of the same session. Hashes and indexes only, never content.
+// A divergence inside already-sent history is what truncates provider prompt
+// cache reuse; pure appends at the end are normal and not reported for messages.
+const observed = new Map();
+
+function hashOf(value) {
+  try { return fp(JSON.stringify(value ?? null)); } catch { return "unhashable"; }
+}
+
+export function observeRequest(ev) {
+  if (!ev?.sessionID) return null;
+  const sys = (Array.isArray(ev.system) ? ev.system : []).map(hashOf);
+  const msgs = (Array.isArray(ev.messages) ? ev.messages : []).map((m) => [m?.role ?? null, hashOf(m?.content ?? m)]);
+  const before = observed.get(ev.sessionID);
+  observed.delete(ev.sessionID);
+  observed.set(ev.sessionID, { sys, msgs });
+  if (observed.size > MAX_SESSIONS) observed.delete(observed.keys().next().value);
+  if (!before) return null;
+  for (let i = 0; i < Math.max(sys.length, before.sys.length); i++) {
+    if (sys[i] !== before.sys[i]) return { component: `system[${i}]`, sysBlocks: sys.length, prevSysBlocks: before.sys.length };
+  }
+  for (let i = 0; i < before.msgs.length; i++) {
+    if (msgs[i]?.[1] !== before.msgs[i][1] || msgs[i]?.[0] !== before.msgs[i][0]) {
+      return { component: `message[${i}] role=${msgs[i]?.[0] ?? before.msgs[i][0]}`, messages: msgs.length, prevMessages: before.msgs.length };
+    }
+  }
+  return null;
+}

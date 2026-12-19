@@ -2,12 +2,6 @@
 const KEEP = Number(process.env.OPENCODE_PRUNE_KEEP || 10);
 const CHUNK = Number(process.env.OPENCODE_PRUNE_CHUNK || 8);
 const parts = m => Array.isArray(m?.content) ? m.content : [];
-function realUser(m) {
-  if (m?.role !== "user" || m.metadata?.synthetic || m.metadata?.goalID || m.type === "synthetic") return false;
-  const texts = typeof m.content === "string" ? [m.content] : parts(m).filter(p => p.type === "text").map(p => p.text);
-  return texts.some(t => t?.trim() && !/^\s*<system-reminder>/.test(t));
-}
-
 function stable(v) {
   if (v === null || typeof v !== "object") return JSON.stringify(v);
   if (Array.isArray(v)) return `[${v.map(stable).join(",")}]`;
@@ -56,26 +50,9 @@ function duplicates(pairs) {
 }
 
 const catalog = "The Code Mode tool catalog has changed.";
-const skills = "The available skills have changed.";
-function collapseNotices(messages, out, stats) {
-  const newer = new Set();
-  for (let i = messages.length - 1; i >= 0; --i) {
-    const m = messages[i], [part] = parts(m);
-    if (m?.role !== "system" || parts(m).length !== 1 || part?.type !== "text" || typeof part.text !== "string") continue;
-    const sections = part.text.split(/(?=^(?:The Code Mode tool catalog has changed\.|The following namespace inventories changed|The available skills have changed\.|New skills are available|The following skill IDs are no longer available|The following skills have changed|The instructions |The environment you are running in is now))/m);
-    const keep = sections.filter(s => {
-      if (s.startsWith(catalog) || s.startsWith("The following namespace inventories changed")) return !newer.has(catalog);
-      if (s.startsWith(skills) || /^(New skills are available|The following skill IDs are no longer available|The following skills have changed)/.test(s)) return !newer.has(skills);
-      return true;
-    });
-    for (const s of sections) for (const key of [catalog, skills]) if (s.startsWith(key)) newer.add(key);
-    if (keep.length === sections.length) continue;
-    const text = keep.join("").trim();
-    stats.notices += sections.length - keep.length;
-    stats.saved += part.text.length - text.length;
-    out[i] = text ? { ...m, content: [{ ...part, text }] } : null;
-  }
-}
+// Catalog/skills notices are never rewritten here: dropping an older notice when a newer
+// one arrives rewrites an early prefix position and forfeits the provider cache beyond it.
+// Notices are append-only history; keeping them costs cached (not uncached) tokens.
 
 function trim(text, name) {
   const read = name === "read";
@@ -92,12 +69,15 @@ export function prune(messages, { keepRecent = KEEP, chunk = CHUNK, hasCache = f
   if (!Array.isArray(messages) || messages.length < 3 ||
       (hasCache && !emergency && contextUtilization < .85)) return { messages, stats };
   const out = messages.slice();
-  collapseNotices(messages, out, stats);
-  const boundary = messages.findLastIndex(realUser);
+  // Age is measured purely by step distance from the end of the conversation.
+  // It must NOT depend on where the last user turn starts: when a new turn begins,
+  // boundary-based rules flip the previous turn's messages from current-turn form
+  // (reasoning kept/shortened, recent results full) to earlier-turn form (reasoning
+  // dropped, results trimmed), rewriting the prefix and destroying cache reuse.
   const steps = [];
-  for (let i = Math.max(0, boundary); i < messages.length; i++) if (messages[i]?.role === "assistant") steps.push(i);
-  const aged = Math.floor((steps.length - Math.max(1, keepRecent)) / chunk) * chunk;
-  const end = boundary >= 0 && aged > 0 ? steps[aged] : boundary;
+  for (let i = 0; i < messages.length; i++) if (messages[i]?.role === "assistant") steps.push(i);
+  const agedCount = steps.length > keepRecent ? Math.floor((steps.length - keepRecent) / chunk) * chunk : 0;
+  const end = agedCount === 0 ? 0 : agedCount >= steps.length ? messages.length : steps[agedCount];
   if (end > 0) {
     const pairs = pairedResults(messages), repeated = duplicates(pairs);
     for (let i = 0; i < end; i++) {
@@ -107,7 +87,7 @@ export function prune(messages, { keepRecent = KEEP, chunk = CHUNK, hasCache = f
       const content = m.content.flatMap(p => {
         if (m.role === "assistant" && p.type === "reasoning" && typeof p.text === "string" &&
             Object.keys(p).every(k => k === "type" || k === "text")) {
-          const drop = i < boundary && m.content.some(x => x.type !== "reasoning");
+          const drop = m.content.some(x => x.type !== "reasoning");
           const text = drop ? "" : `${p.text.slice(0, 300)} [earlier reasoning shortened]`;
           if (text.length < p.text.length) {
             stats.reasoning++;
