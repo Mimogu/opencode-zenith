@@ -23,12 +23,12 @@ export function loadZenithConfig(filename = file) {
 // Manual primary selections don't pass through this policy. Only explicitly
 // authorized providers and exact model IDs can participate in automation.
 export function allowed(model, action, cfg = loadZenithConfig()) {
-  if (typeof model !== "string" || !model.includes("/")) return false;
+  if (cfg?.version !== 1 || typeof model !== "string" || !model.includes("/")) return false;
   const id = model.split("#")[0];
   const provider = id.split("/")[0];
+  const free = cfg.localModels.includes(id) || /^opencode\/[^/]+-free$/.test(id) || /^openrouter\/.+:free$/.test(id);
+  if (free) return action === "background" ? cfg.providers.includes(provider) : true;
   if (!cfg.providers.includes(provider)) return false;
-  if (cfg.localModels.includes(id) || /^opencode\/[^/]+-free$/.test(id) ||
-      /^openrouter\/.+:free$/.test(id)) return true;
   return profiles[cfg.routingProfile].includes(action) &&
     cfg.paidActions.includes(action) && cfg.paidModels.includes(id);
 }

@@ -283,14 +283,18 @@ def routing_policy() -> dict:
 
 def route_allowed(model: str, action: str, policy: dict) -> bool:
     model = model.partition("#")[0]
-    if "/" not in model or model.partition("/")[0] not in policy.get("providers", []):
+    if policy.get("version") != 1 or "/" not in model:
         return False
-    if model in policy["localModels"] or re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model):
-        return True
+    provider = model.partition("/")[0]
+    free = model in policy.get("localModels", []) or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model))
+    if free:
+        return action != "background" or provider in policy.get("providers", [])
+    if provider not in policy.get("providers", []):
+        return False
     actions = {"balanced": ("subagent",), "maximum-quality": ("subagent", "fallback"),
                "custom": ("subagent", "fallback", "background")}
-    return (action in actions.get(policy["routingProfile"], ()) and action in policy["paidActions"]
-            and model in policy["paidModels"])
+    return (action in actions.get(policy["routingProfile"], ()) and action in policy.get("paidActions", [])
+            and model in policy.get("paidModels", []))
 
 
 def is_free(model: str) -> bool:

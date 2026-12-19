@@ -32,8 +32,8 @@ class Env:
     def install(self, tc: unittest.TestCase):
         original = oclib.routing_policy
         tc.addCleanup(setattr, oclib, "routing_policy", original)
-        oclib.routing_policy = lambda: {"routingProfile": "subscription-saver",
-            "providers": ["opencode", "openrouter", "omniroute"], "localModels": [GW]}
+        oclib.routing_policy = lambda: {"version": 1, "routingProfile": "subscription-saver",
+            "providers": ["opencode", "openrouter", "omniroute"], "localModels": [GW], "paidModels": [], "paidActions": []}
         saved = {n: getattr(oclib, n) for n in (
             "load_ladders", "load_json", "load_ledger", "free_limit_since",
             "sync_agents", "sync_config_models", "log", "ledger_record")}
@@ -153,12 +153,19 @@ class SentinelTest(unittest.TestCase):
 
 class RoutingPolicyTest(unittest.TestCase):
     def test_saver_blocks_unknown_and_paid_even_when_requested(self):
-        policy = {"routingProfile": "subscription-saver", "providers": ["opencode", "other"],
+        policy = {"version": 1, "routingProfile": "subscription-saver", "providers": ["opencode", "other"],
                   "paidModels": ["other/model"], "paidActions": ["background"], "localModels": []}
         self.assertTrue(oclib.route_allowed(F1, "background", policy))
         for model in ("other/model", "other/fake-free", OR, GW):
             self.assertFalse(oclib.route_allowed(model, "background", policy))
         self.assertFalse(oclib.route_allowed(F1, "background", {}))
+
+    def test_free_named_fallback_allowed_without_provider_listing(self):
+        policy = {"version": 1, "routingProfile": "subscription-saver", "providers": ["opencode"],
+                  "paidModels": [], "paidActions": [], "localModels": []}
+        self.assertTrue(oclib.route_allowed("openrouter/nvidia/nemotron-3.5-super-vl:free", "fallback", policy))
+        self.assertFalse(oclib.route_allowed("openrouter/nvidia/nemotron-3.5-super-vl:free", "background", policy))
+        self.assertFalse(oclib.route_allowed("explabs/gpt-6-luna", "fallback", policy))
 
 
 class StrongAlertTest(unittest.TestCase):
@@ -175,7 +182,7 @@ class StrongAlertTest(unittest.TestCase):
         sentinel.strong_routes = lambda cfg: ["omniroute/agy/claude-sonnet-4-6", GW]
         original = oclib.routing_policy
         self.addCleanup(setattr, oclib, "routing_policy", original)
-        oclib.routing_policy = lambda: {"routingProfile": "custom", "providers": ["omniroute"],
+        oclib.routing_policy = lambda: {"version": 1, "routingProfile": "custom", "providers": ["omniroute"],
             "localModels": [], "paidModels": sentinel.strong_routes({}), "paidActions": ["background"]}
         oclib.log = lambda name, msg: self.logs.append(msg)
 
