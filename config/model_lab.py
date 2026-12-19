@@ -728,7 +728,8 @@ def main() -> int:
                     help="re-rank the ladders from stored results and current step speeds; runs no task")
     args = ap.parse_args()
 
-    pool = candidates(args)
+    policy = oclib.routing_policy()
+    pool = [m for m in candidates(args) if oclib.route_allowed(m, "background", policy)]
     if args.provider:
         pool = [m for m in pool if provider(m) in set(args.provider)]
     if args.list:

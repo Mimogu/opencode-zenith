@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# zenith-cache - display cache statistics (read-only, local DB)
+# Usage: zenith-cache [DAYS]
+set -euo pipefail
+if [[ "${1:-}" == --days ]]; then shift; fi
+DAYS="${1:-7}"
+DB="${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}"
+[[ -f "$DB" ]] || { echo "DB not found: $DB" >&2; exit 1; }
+python3 - "$DB" "$DAYS" << 'PYEOF'
+import sqlite3, sys
+from datetime import datetime, timezone
+db_path, days = sys.argv[1], int(sys.argv[2])
+now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+from_ms = now_ms - days * 86400 * 1000
+con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+cur = con.cursor()
+cur.execute(f"""
+  SELECT
+    COUNT(*),
+    COALESCE(SUM(json_extract(data, '$.tokens.input')), 0),
+    COALESCE(SUM(json_extract(data, '$.tokens.cache.read')), 0),
+    COALESCE(SUM(json_extract(data, '$.tokens.cache.write')), 0),
+    COALESCE(SUM(json_extract(data, '$.tokens.output')), 0)
+  FROM session_message
+  WHERE type = 'assistant' AND time_created >= ?
+""", [from_ms])
+n, inp, cr, cw, out = cur.fetchone()
+print(f"=== Cache Statistics (last {days} days) ===")
+print(f"Steps: {n:,}")
+print(f"Input: {inp:,} | Cached Read: {cr:,} | Cache Write: {cw:,} | Output: {out:,}")
+share = round(cr / (inp + cr) * 100, 1) if (inp + cr) > 0 else 0
+print(f"Cache-read share of input side: {share}%")
+print(f"Write-to-read ratio: {round(cw / cr * 100, 1) if cr > 0 else 0}%")
+cur.execute(f"""
+  SELECT json_extract(data, '$.model.providerID') || '/' || json_extract(data, '$.model.id') as m,
+         COUNT(*) as n,
+         COALESCE(SUM(json_extract(data, '$.tokens.cache.read')), 0) as cr,
+         COALESCE(SUM(json_extract(data, '$.tokens.input')), 0) as inp
+  FROM session_message WHERE type='assistant' AND time_created >= ?
+  GROUP BY m ORDER BY cr DESC LIMIT 10
+""", [from_ms])
+print(f"\n=== Top models by cache read ===")
+for r in cur.fetchall():
+    m, nn, cc, ii = r
+    s = round(cc / (ii + cc) * 100, 1) if (ii + cc) > 0 else 0
+    print(f"  {m}: steps={nn:,} cr={cc:,} input={ii:,} share={s}%")
+con.close()
+PYEOF

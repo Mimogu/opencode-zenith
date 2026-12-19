@@ -267,6 +267,32 @@ def list_models() -> list[str]:
     return []
 
 
+def routing_policy() -> dict:
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "zenith-config.json"), encoding="utf-8-sig") as f:
+            cfg = json.load(f)
+        fields = ("providers", "localModels", "paidModels", "paidActions")
+        if isinstance(cfg, dict) and type(cfg.get("version")) is int and cfg["version"] == 1 and all(
+            isinstance(cfg.get(k), list) and all(isinstance(v, str) for v in cfg[k]) for k in fields
+        ) and cfg.get("routingProfile") in ("free-only", "subscription-saver", "balanced", "maximum-quality", "custom"):
+            return cfg
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def route_allowed(model: str, action: str, policy: dict) -> bool:
+    model = model.partition("#")[0]
+    if "/" not in model or model.partition("/")[0] not in policy.get("providers", []):
+        return False
+    if model in policy["localModels"] or re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model):
+        return True
+    actions = {"balanced": ("subagent",), "maximum-quality": ("subagent", "fallback"),
+               "custom": ("subagent", "fallback", "background")}
+    return (action in actions.get(policy["routingProfile"], ()) and action in policy["paidActions"]
+            and model in policy["paidModels"])
+
+
 def is_free(model: str) -> bool:
     return model.endswith("-free") or ":free" in model
 
@@ -283,6 +309,7 @@ FRONTMATTER_MODEL_RE = re.compile(r"(?m)^model:\s*.*$")
 
 def sync_agents(ladders: dict | None = None) -> int:
     ladders = ladders or load_ladders()
+    policy = routing_policy()
     changed = 0
     for filename, cat in AGENT_ROLES.items():
         path = os.path.join(AGENTS_DIR, filename)
@@ -291,7 +318,9 @@ def sync_agents(ladders: dict | None = None) -> int:
         chain = ladders["categories"].get(cat) or []
         if not chain:
             continue
-        lead = chain[0]
+        lead = next((m for m in chain if route_allowed(m, "subagent", policy)), None)
+        if not lead:
+            continue
         with open(path, "r", encoding="utf-8") as f:
             content = f.read()
         new = FRONTMATTER_MODEL_RE.sub(f"model: {lead}", content, count=1)
@@ -306,10 +335,16 @@ def sync_agents(ladders: dict | None = None) -> int:
 
 def sync_config_models(ladders: dict | None = None) -> None:
     ladders = ladders or load_ladders()
+    policy = routing_policy()
 
     def mutate(cfg: dict) -> None:
-        cfg["model"] = ladders["categories"]["build"][0]
-        cfg["small_model"] = ladders["categories"]["quick"][0]
+        for field, category, action in (("model", "build", "fallback"), ("small_model", "quick", "background")):
+            chain = ladders["categories"].get(category, [])
+            if field == "model" and cfg.get(field) and cfg[field] not in chain:
+                continue
+            choice = next((m for m in chain if route_allowed(m, action, policy)), None)
+            if choice:
+                cfg[field] = choice
 
     update_config(mutate)
 

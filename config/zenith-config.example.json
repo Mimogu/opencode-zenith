@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "routingProfile": "subscription-saver",
+  "providers": ["opencode"],
+  "localModels": [],
+  "paidModels": [],
+  "paidActions": [],
+  "cacheAwarePruning": true,
+  "toolOutputCompression": true
+}

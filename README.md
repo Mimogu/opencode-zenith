@@ -355,3 +355,33 @@ sudo rm -f /usr/local/bin/ollama && rm -rf ~/.ollama
 ## 📄 License
 
 Distributed under the MIT License. See [LICENSE](LICENSE) for details.
+
+## Subscription-aware routing
+
+The installers seed `zenith-config.json` from [the example](config/zenith-config.example.json) only when missing.
+For a manual upgrade, copy the example into your OpenCode config directory as `zenith-config.json`.
+This is a **Zenith** policy, not part of `opencode.json`. Missing or invalid policy blocks automated routes.
+Run `~/.config/opencode/bin/zenith-doctor` to check the policy, `zenith-usage --days 7` for rolling totals,
+or `zenith-cache --days 7` for recorded cache counts (Bash, Bun and Python 3). These commands do not call a model.
+
+`providers` lists permitted automatic destinations. `localModels` declares trusted, self-hosted model IDs;
+never put a paid cloud model or a gateway with paid upstreams there. To stay local, list only the local
+provider and its model IDs. Otherwise automatic routes accept OpenCode `-free` and OpenRouter `:free`
+models from listed providers. Naming is not a guarantee of provider pricing. Other routes require both an
+exact `paidModels` entry and a `paidActions` entry, subject to these ceilings:
+
+| `routingProfile` | Allowed paid automation |
+| --- | --- |
+| `free-only` | None |
+| `subscription-saver` (default) | None; use the primary model picker for subscription work |
+| `balanced` | `subagent` |
+| `maximum-quality` | `subagent`, `fallback` |
+| `custom` | `subagent`, `fallback`, `background` |
+
+These controls cover Zenith's failover, child-tool routing, reviewer, skill finder, lesson chat, sentinel
+and model lab. They don't lock the native model picker, meter subscriptions, control unrelated clients or
+guarantee a gateway's upstream choice. Background reviewers without an authorized route are skipped;
+mechanical checks remain. Attached images stay in the request; extra automatic transcription requires
+an explicit `visionModel` (`omniroute/<model>`) authorized for background work.
+Model availability, cache hits and subscription usage require provider-side
+verification. `OPENCODE_CACHE_DIAG=1` enables local component change labels, not a cache-hit measurement.

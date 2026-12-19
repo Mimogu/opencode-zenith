@@ -42,8 +42,11 @@ function gatewayKey() {
   } catch { return ""; }
 }
 
+import { allowed } from "../../lib/zenith-config.mjs";
+
 export class SkillFinder {
-  constructor({ dir, routesPath, statePath, log }) {
+  constructor({ dir, routesPath, statePath, log, policy }) {
+    this.policy = policy;
     this.dir = dir;
     this.routesPath = routesPath;
     this.statePath = statePath;
@@ -73,6 +76,7 @@ export class SkillFinder {
   }
 
   async chat(model, prompt, maxTokens, timeoutMs) {
+    if (!allowed(`omniroute/${model}`, "background", this.policy)) throw new Error("background model disabled by routing policy");
     const key = gatewayKey();
     if (!key) throw new Error("no gateway key");
     const r = await fetch("http://127.0.0.1:20128/v1/chat/completions", {

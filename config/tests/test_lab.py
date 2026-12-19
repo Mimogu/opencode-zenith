@@ -126,6 +126,8 @@ class MainLoopTest(unittest.TestCase):
         model_lab.time = FakeTime(real_time.time())
         self.models = ["opencode/glm-5.3-flash-free", "opencode/deepseek-v4.1-flash-free"]
         self._candidates = model_lab.candidates
+        self.addCleanup(setattr, oclib, "routing_policy", oclib.routing_policy)
+        oclib.routing_policy = lambda: {"providers": ["opencode"], "localModels": []}
         self._run_task = model_lab.run_task
         model_lab.candidates = lambda args: self.models
         self._argv = sys.argv

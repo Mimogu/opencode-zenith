@@ -147,7 +147,9 @@ test("a rate-limited reviewer sits out and the ensemble asks the next one", asyn
     return new Response(JSON.stringify({ choices: [{ message: { content: `{"verdict":"done","reason":"${model}"}` } }] }));
   };
   try {
-    const v = await reviewEnsemble([user("fix it"), reply("Fixed.", [shell("true")])]);
+    const v = await reviewEnsemble([user("fix it"), reply("Fixed.", [shell("true")])], {
+      providers: ["omniroute"], localModels: ["omniroute/busy", "omniroute/ok1", "omniroute/ok2"]
+    });
     expect(v.model.split(",").sort()).toEqual(["ok1:done", "ok2:done"]);
     expect(isCooling("busy")).toBe(true);
     expect(reviewerPool()).toEqual(["busy", "ok1", "ok2"]); // env override is taken as given
@@ -269,11 +271,14 @@ test("the review pair is one gateway reviewer and one direct-provider reviewer, 
   };
   try {
     const turn = [{ type: "user", text: "how much ram do i have" }, { type: "assistant", text: "15 GiB" }];
-    const v = await reviewEnsemble(turn);
+    const policy = { providers: ["omniroute", "nvidia"], localModels: [
+      "omniroute/agy/claude-opus-4-6-thinking", "omniroute/omni-review", "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+    ] };
+    const v = await reviewEnsemble(turn, policy);
     expect(v.verdict).toBe("done");
     expect(asked.sort()).toEqual(["agy/claude-opus-4-6-thinking", "nvidia/nemotron-3.5-super-vl-120b-a12b"].sort());
     asked.length = 0; failNvidia = true;
-    await reviewEnsemble(turn); // the direct reviewer fails: its slot moves on to the next gateway reviewer
+    await reviewEnsemble(turn, policy); // the direct reviewer fails: its slot moves on to the next gateway reviewer
     expect(asked).toContain("omni-review");
   } finally {
     globalThis.fetch = saved.fetch;

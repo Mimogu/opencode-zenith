@@ -30,6 +30,10 @@ class Env:
         self.config: dict = {"model": F1, "small_model": F1}
 
     def install(self, tc: unittest.TestCase):
+        original = oclib.routing_policy
+        tc.addCleanup(setattr, oclib, "routing_policy", original)
+        oclib.routing_policy = lambda: {"routingProfile": "subscription-saver",
+            "providers": ["opencode", "openrouter", "omniroute"], "localModels": [GW]}
         saved = {n: getattr(oclib, n) for n in (
             "load_ladders", "load_json", "load_ledger", "free_limit_since",
             "sync_agents", "sync_config_models", "log", "ledger_record")}
@@ -147,6 +151,16 @@ class SentinelTest(unittest.TestCase):
         self.assertEqual(self.env.agents, {})
 
 
+class RoutingPolicyTest(unittest.TestCase):
+    def test_saver_blocks_unknown_and_paid_even_when_requested(self):
+        policy = {"routingProfile": "subscription-saver", "providers": ["opencode", "other"],
+                  "paidModels": ["other/model"], "paidActions": ["background"], "localModels": []}
+        self.assertTrue(oclib.route_allowed(F1, "background", policy))
+        for model in ("other/model", "other/fake-free", OR, GW):
+            self.assertFalse(oclib.route_allowed(model, "background", policy))
+        self.assertFalse(oclib.route_allowed(F1, "background", {}))
+
+
 class StrongAlertTest(unittest.TestCase):
     """Every strong route failing for STRONG_DOWN_ALERT_S -> one alert with the gateway's own words;
     one working again -> one 'back' note. 2026-11-07: 11 h on weak models without a word."""
@@ -159,6 +173,10 @@ class StrongAlertTest(unittest.TestCase):
         sentinel.gateway_says = lambda m: "answered: This version of Antigravity is no longer supported."
         self.real_routes = saved[2]
         sentinel.strong_routes = lambda cfg: ["omniroute/agy/claude-sonnet-4-6", GW]
+        original = oclib.routing_policy
+        self.addCleanup(setattr, oclib, "routing_policy", original)
+        oclib.routing_policy = lambda: {"routingProfile": "custom", "providers": ["omniroute"],
+            "localModels": [], "paidModels": sentinel.strong_routes({}), "paidActions": ["background"]}
         oclib.log = lambda name, msg: self.logs.append(msg)
 
     def test_alert_after_threshold_once_then_back(self):

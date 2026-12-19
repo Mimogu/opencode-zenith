@@ -1,4 +1,5 @@
 import fs from "fs";
+import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import path from "path";
 import os from "os";
 import { execFile, execFileSync } from "child_process";
@@ -77,7 +78,8 @@ function ladders() {
 function chainFor(category) {
   const data = ladders();
   const chain = (data.categories || {})[category] || [];
-  return Array.isArray(chain) ? chain.filter(Boolean) : [];
+  const cfg = loadZenithConfig();
+  return Array.isArray(chain) ? chain.filter(m => allowed(m, "fallback", cfg)) : [];
 }
 
 function cooldownState() {
@@ -135,12 +137,6 @@ function nextModel(currentModel, agent, isFreeCap = false) {
     }
   }
 
-  // every forward candidate is cooling down: take the best one anyway rather
-  // than switching to a model that is not in the ladder at all.
-  if (isFreeCap) {
-    const nonFree = chain.find((m) => (!m.startsWith("opencode/") || !/-free$/.test(m)) && !m.startsWith("ollama/"));
-    if (nonFree) return nonFree;
-  }
   return null; // every candidate is cooling: the caller waits for the soonest reset or gives up
 }
 
@@ -518,6 +514,7 @@ export default {
         // route, not to whatever weak model follows it in the ladder (2026-11-06: Sonnet 429 ->
         // nemotron-super-vl at 60-94 s/step, then agnes-3.0-flash)
         let next = isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
+        if (!allowed(next, "fallback")) next = null;
         if (next && cooldownState()[next]?.cooldown_until > Date.now() / 1000) next = null;
         if (next) log(`strong model ${currentModel} failed: next strong route ${next}`);
         if (!next && isStrong(currentModel)) {

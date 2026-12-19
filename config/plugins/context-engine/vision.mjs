@@ -17,7 +17,8 @@ const QUESTION =
   "notable: UI elements with @(x,y), dialogs, errors, chart/table values, colours only if they matter.";
 
 export class Vision {
-  constructor({ seeBin, cachePath, scratch, log }) {
+  constructor({ seeBin, cachePath, scratch, log, selectModel }) {
+    this.selectModel = selectModel;
     this.seeBin = seeBin;
     this.cachePath = cachePath;
     this.scratch = scratch;
@@ -39,13 +40,17 @@ export class Vision {
   read(hash, b64, mediaType) {
     if (this.cache[hash] !== undefined) return Promise.resolve(this.cache[hash]);
     if (this.pending.has(hash)) return this.pending.get(hash);
+    const model = this.selectModel?.();
+    if (this.selectModel && !model) return Promise.resolve("");
     const p = new Promise((resolve) => {
       const ext = (mediaType.split("/")[1] || "png").replace("jpeg", "jpg").replace(/[^a-z0-9]/g, "");
       fs.mkdirSync(this.scratch, { recursive: true });
       const file = path.join(this.scratch, `${hash}.${ext}`);
       fs.writeFileSync(file, Buffer.from(b64, "base64"));
       const t0 = performance.now();
-      const child = spawn(this.seeBin, [file, QUESTION, "--timeout", "45"], { stdio: ["ignore", "pipe", "pipe"] });
+      const args = [file, QUESTION, "--timeout", "45"];
+      if (model) args.push("--model", model);
+      const child = spawn(this.seeBin, args, { stdio: ["ignore", "pipe", "pipe"] });
       let out = "";
       let err = "";
       child.stdout.on("data", (d) => (out += d));

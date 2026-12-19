@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# zenith-doctor - health check for OpenCode Zenith installation
+set -euo pipefail
+DB="${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}"
+CFG="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+echo "=== OpenCode Zenith Doctor ==="
+echo ""
+echo "-- Config directory --"
+[[ -d "$CFG" ]] && echo "  $CFG: exists" || echo "  $CFG: MISSING"
+[[ -f "$CFG/opencode.json" ]] && echo "  opencode.json: exists" || echo "  opencode.json: MISSING (using template?)"
+[[ -f "$CFG/ladders.json" ]] && echo "  ladders.json: exists" || echo "  ladders.json: MISSING"
+if [[ -f "$CFG/zenith-config.json" && -f "$CFG/lib/zenith-config.mjs" ]]; then
+  bun -e 'const {loadZenithConfig}=await import(process.argv[1]); const cfg=loadZenithConfig(); if (!cfg.version) throw Error("Invalid routing policy"); console.log("  Routing profile:",cfg.routingProfile)' "$CFG/lib/zenith-config.mjs"
+else
+  echo "  Routing policy missing: automated model routes blocked" >&2
+  exit 1
+fi
+echo ""
+echo "-- Database --"
+[[ -f "$DB" ]] && echo "  $DB: exists ($(du -h "$DB" 2>/dev/null | cut -f1))" || echo "  $DB: MISSING"
+echo ""
+echo "-- Plugins --"
+PLUGINS="$CFG/plugins"
+if [[ -d "$PLUGINS" ]]; then
+  for p in "$PLUGINS"/*/; do
+    name=$(basename "$p")
+    [[ -f "$p/index.js" || -f "$p/index.ts" || -f "$p/index.mjs" ]] && echo "  $name: entrypoint present" || echo "  $name: directory only"
+  done
+else
+  echo "  No plugins directory"
+fi
+echo ""
+echo "-- MCP servers --"
+python3 - "${OPENCODE_CONFIG:-$CFG/opencode.json}" 2>/dev/null << 'PYEOF' || echo "  Could not read MCP config"
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    for name, s in (d.get("mcp", {}).get("servers", {}) or {}).items():
+        print(f"  {name}: enabled={s.get('enabled')} type={s.get('type')}")
+except Exception as e:
+    print(f"  Error: {e}")
+PYEOF
+echo ""
+echo "-- Environment --"
+for v in OPENCODE_PRUNE_KEEP OPENCODE_PRUNE_CHUNK OPENCODE_NO_SKILL_ROUTER OPENCODE_DISABLE_CLAUDE_CODE_SKILLS NVIDIA_API_KEY OPENROUTER_API_KEY OMNIROUTE_API_KEY; do
+  val="${!v:-}"
+  if [[ -n "$val" ]]; then
+    echo "  $v: *** (set)"
+  else
+    echo "  $v: (not set)"
+  fi
+done
+echo ""
+echo "Doctor check complete."

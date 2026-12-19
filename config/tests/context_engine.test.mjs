@@ -165,7 +165,7 @@ test("prune: earlier turns; originals untouched; dedupe, trim, long reads head+t
     result("c3", "read", file),
     user("u2", "now again"),
     call("c4", "shell", { command: "git status" }, "current turn thinking"),
-    result("c4", "shell", "clean"),
+    result("c4", "shell", "M a.py\n".repeat(60)),   // identical result to c1 -> dedupe
     call("c5", "shell", { command: "journalctl -b" }),
     result("c5", "shell", big),
   ];
@@ -174,7 +174,7 @@ test("prune: earlier turns; originals untouched; dedupe, trim, long reads head+t
   expect(JSON.stringify(msgs)).toBe(before);                        // stored history untouched
   expect(messages[1].content.some((p) => p.type === "reasoning")).toBe(false);
   expect(messages[8].content.some((p) => p.type === "reasoning")).toBe(true); // current turn kept
-  expect(messages[2].content[0].result.value).toContain("Output omitted");    // git status repeated later
+  expect(messages[2].content[0].result.value).toContain("Output omitted");    // git status repeated later with same output
   expect(messages[4].content[0].result.value).toContain("Output omitted");    // identical journalctl repeated
   expect(messages[6].content[0].result.value).toContain("trimmed to save context"); // old long read: head + tail
   expect(messages[11].content[0].result.value).toBe(big);                     // recent steps of the current turn untouched
@@ -215,8 +215,8 @@ test("prune: current turn ages only old steps, in chunks; recent steps and signe
   msgs[3].content[0].providerMetadata = { anthropic: { signature: "sig" } };          // signed reasoning of step 1
   const { messages, stats } = prune(msgs, { keepRecent: 10, chunk: 8 });
   // 31 steps: (31 - 10) / 8 -> 16 aged steps
-  expect(messages[1].content.find((p) => p.type === "tool-call").input.content).toContain("lines written earlier");
-  expect(messages[4].content[0].result.value).toContain("edited or read again later");
+  expect(messages[1].content.find((p) => p.type === "tool-call").input.content).toBe("line\n".repeat(800));
+  expect(messages[4].content[0].result.value).toStartWith("r".repeat(2500));
   expect(messages[3].content[0].text).toBe(msgs[3].content[0].text);                // signed: byte-identical
   expect(messages[5].content[0].text).toContain("earlier reasoning shortened");
   expect(messages[6].content[0].result.value).toContain("trimmed to save context");
@@ -239,7 +239,7 @@ test("prune: earlier-turn step with reasoning and a large write (part indexes st
   ];
   const { messages } = prune(msgs);
   expect(messages[1].content.length).toBe(1);                                 // reasoning dropped
-  expect(messages[1].content[0].input.content).toContain("lines written earlier");
+  expect(messages[1].content[0].input.content).toBe("z\n".repeat(2_000));
 });
 
 test("prune: superseded catalog notices dropped, newest and incremental ones kept", () => {

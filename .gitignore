@@ -24,6 +24,7 @@ logs/
 
 # Dependencies & runtime caches
 node_modules/
+/config/zenith-config.json
 __pycache__/
 *.pyc
 *.pyo

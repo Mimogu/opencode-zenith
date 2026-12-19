@@ -62,19 +62,35 @@ export function settle(e) {
   if (e.error || /"type":"error"|\bstate="(failed|error)"|^"?Error\b/.test(out)) s.seen.delete(key);
 }
 
+import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
+
+export function routeChild(e, cfg = loadZenithConfig()) {
+  if (!["subagent", "task"].includes(e.tool) || !e.input) return null;
+  if (e.input.model && allowed(e.input.model, "subagent", cfg)) return null;
+  const choice = [...cfg.localModels, "opencode/muse-ember-1.1-free"].find(m => allowed(m, "subagent", cfg));
+  if (!choice) return "Delegation blocked: no permitted child model in zenith-config.json.";
+  e.input = { ...e.input, model: choice };
+  return null;
+}
+
 export default {
   id: "subagent-dedupe",
-  async setup(ctx) {
-    if (process.env.OPENCODE_NO_SUBAGENT_DEDUPE === "1") return;
+  async setup(ctx, { routingPolicy } = {}) {
     await ctx?.tool?.hook?.("execute.before", (e) => {
       try {
-        const note = decide(e);
+        const note = routeChild(e, routingPolicy) || decide(e);
         if (note) {
-          log(`${e.sessionID} held a repeated ${e.input?.agent || "subagent"} request: ${String(e.input?.description || "").slice(0, 80)}`);
+          log(`${e.sessionID} held delegation`);
           e.tool = "execute";
           e.input = { code: `console.log(${JSON.stringify(note)});` };
         }
-      } catch (err) { log(`error: ${err.message}`); }
+      } catch {
+        log("delegation hook error");
+        if (["subagent", "task"].includes(e.tool)) {
+          e.tool = "execute";
+          e.input = { code: 'console.log("Delegation blocked: policy check failed.")' };
+        }
+      }
       return e;
     });
     await ctx?.tool?.hook?.("execute.after", (e) => { try { settle(e); } catch (err) { log(`error: ${err.message}`); } return e; });

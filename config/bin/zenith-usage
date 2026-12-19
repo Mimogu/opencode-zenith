@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# zenith-usage - display OpenCode token usage statistics (read-only, local DB)
+# Usage: zenith-usage [--days N] [--model PROVIDER/MODEL] [--agent AGENT]
+set -euo pipefail
+
+DAYS=7
+MODEL=""
+AGENT=""
+DB="${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --days) DAYS="$2"; shift 2 ;;
+    --model) MODEL="$2"; shift 2 ;;
+    --agent) AGENT="$2"; shift 2 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+if [[ ! -f "$DB" ]]; then
+  echo "Database not found: $DB" >&2
+  echo "Set OPENCODE_DB or ensure ~/.local/share/opencode/opencode.db exists" >&2
+  exit 1
+fi
+
+python3 - "$DB" "$DAYS" "$MODEL" "$AGENT" << 'PYEOF'
+import sqlite3, json, sys
+from datetime import datetime, timezone, timedelta
+
+db_path, days, model_filter, agent_filter = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+from_ms = now_ms - days * 86400 * 1000
+
+con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+cur = con.cursor()
+
+# Build WHERE clause
+where = "time_created >= ?"
+params = [from_ms]
+if model_filter:
+    where += " AND (json_extract(data, '$.model.id') = ? OR json_extract(data, '$.model.providerID') || '/' || json_extract(data, '$.model.id') = ?)"
+    params.extend([model_filter, model_filter])
+if agent_filter:
+    where += " AND (json_extract(data, '$.agent') = ? OR json_extract(data, '$.metadata.agent') = ?)"
+    params.extend([agent_filter, agent_filter])
+
+cur.execute(f"""
+  SELECT
+    COUNT(*),
+    COALESCE(SUM(json_extract(data, '$.tokens.input')), 0),
+    COALESCE(SUM(json_extract(data, '$.tokens.cache.read')), 0),
+    COALESCE(SUM(json_extract(data, '$.tokens.cache.write')), 0),
+    COALESCE(SUM(json_extract(data, '$.tokens.output')), 0),
+    COALESCE(SUM(json_extract(data, '$.tokens.reasoning')), 0)
+  FROM session_message
+  WHERE type = 'assistant' AND {where}
+""", params)
+
+row = cur.fetchone()
+n, inp, cr, cw, out, rea = row
+gross = inp + cr + cw + out + rea
+uncached = inp + out + rea
+cache_share = round(cr / (inp + cr) * 100, 1) if (inp + cr) > 0 else 0
+
+print(f"=== OpenCode Usage (last {days} days) ===")
+print(f"Database: {db_path}")
+print(f"Assistant steps: {n}")
+print(f"Input tokens:      {inp:,}")
+print(f"Cached input:      {cr:,}  ({cache_share}% of input side)")
+print(f"Cache writes:      {cw:,}")
+print(f"Output tokens:     {out:,}")
+print(f"Reasoning tokens:  {rea:,}")
+print(f"Gross (all cats):  {gross:,}")
+print(f"Uncached (in+out+rea): {uncached:,}")
+
+# Per-model breakdown
+print(f"\n=== Per Model ===")
+cur.execute(f"""
+  SELECT
+    json_extract(data, '$.model.providerID') as prov,
+    json_extract(data, '$.model.id') as model,
+    json_extract(data, '$.model.variant') as variant,
+    COUNT(*) as n,
+    COALESCE(SUM(json_extract(data, '$.tokens.input')), 0) as inp,
+    COALESCE(SUM(json_extract(data, '$.tokens.cache.read')), 0) as cr,
+    COALESCE(SUM(json_extract(data, '$.tokens.output')), 0) as out,
+    COALESCE(SUM(json_extract(data, '$.tokens.reasoning')), 0) as rea,
+    COALESCE(SUM(json_extract(data, '$.tokens.cache.write')), 0) as cw
+  FROM session_message
+  WHERE type = 'assistant' AND {where}
+  GROUP BY prov, model, variant
+  ORDER BY inp DESC
+""", params)
+for r in cur.fetchall():
+    prov, model, variant, nn, ii, cc, oo, rr, ww = r
+    gross_r = ii + cc + oo + rr + ww
+    print(f"  {prov}/{model}#{variant or 'default'}: steps={nn:,} input={ii:,} cr={cc:,} out={oo:,} rea={rr:,} gross={gross_r:,}")
+
+# Per-agent breakdown
+print(f"\n=== Per Agent ===")
+cur.execute(f"""
+  SELECT
+    COALESCE(json_extract(data, '$.agent'), json_extract(data, '$.metadata.agent'), '(none)') as agent,
+    COUNT(*) as n,
+    COALESCE(SUM(json_extract(data, '$.tokens.input')), 0) as inp,
+    COALESCE(SUM(json_extract(data, '$.tokens.cache.read')), 0) as cr,
+    COALESCE(SUM(json_extract(data, '$.tokens.output')), 0) as out,
+    COALESCE(SUM(json_extract(data, '$.tokens.reasoning')), 0) as rea,
+    COALESCE(SUM(json_extract(data, '$.tokens.cache.write')), 0) as cw
+  FROM session_message
+  WHERE type = 'assistant' AND {where}
+  GROUP BY agent
+  ORDER BY inp DESC
+""", params)
+for r in cur.fetchall():
+    agent, nn, ii, cc, oo, rr, ww = r
+    gross_r = ii + cc + oo + rr + ww
+    print(f"  {agent}: steps={nn:,} input={ii:,} cr={cc:,} out={oo:,} rea={rr:,} gross={gross_r:,}")
+
+con.close()
+PYEOF

@@ -453,7 +453,13 @@ if ((Test-Path $ConfigDir) -and (Get-ChildItem $ConfigDir -Force -ErrorAction Si
 }
 try {
     New-Item -ItemType Directory -Force -Path $ConfigDir -ErrorAction Stop | Out-Null
-    Copy-Item -Path (Join-Path $ConfigSrc '*') -Destination $ConfigDir -Recurse -Force -ErrorAction Stop
+    Get-ChildItem -LiteralPath $ConfigSrc -Force -ErrorAction Stop |
+        Where-Object { $_.Name -ne 'zenith-config.json' } |
+        Copy-Item -Destination $ConfigDir -Recurse -Force -ErrorAction Stop
+    $routingFile = Join-Path $ConfigDir 'zenith-config.json'
+    if (-not (Test-Path -LiteralPath $routingFile)) {
+        Copy-Item -LiteralPath (Join-Path $ConfigDir 'zenith-config.example.json') -Destination $routingFile -ErrorAction Stop
+    }
     $pycache = Join-Path $ConfigDir '__pycache__'
     if (Test-Path $pycache) { Remove-Item $pycache -Recurse -Force -ErrorAction SilentlyContinue }
     # Skills Zenith removed (config/retired-skills.txt): delete the old copies; a link to the user's own copy stays

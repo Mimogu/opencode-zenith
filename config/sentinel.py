@@ -164,7 +164,8 @@ def notify(summary: str, body: str, urgency: str = "critical") -> None:
 def check_strong(st: State, cfg: dict, ledger: dict, now: float) -> None:
     """Desktop alert when every strong route has been failing for STRONG_DOWN_ALERT_S, and when one
     works again. A ledger entry stays until a success, so "in the ledger" = not working."""
-    routes = strong_routes(cfg)
+    policy = oclib.routing_policy()
+    routes = [m for m in strong_routes(cfg) if oclib.route_allowed(m, "background", policy)]
     if not routes:
         return
     # Strong routes sit below the ladder pick, so the failback probes never reach them and their entries
@@ -202,7 +203,12 @@ def check_strong(st: State, cfg: dict, ledger: dict, now: float) -> None:
 def tick(st: State, now: float | None = None) -> dict[str, str]:
     now = now or time.time()
     ladders = oclib.load_ladders()
-    cats = ladders.get("categories") or {}
+    policy = oclib.routing_policy()
+    cats = {cat: [m for m in chain if oclib.route_allowed(m, "background", policy)]
+            for cat, chain in (ladders.get("categories") or {}).items()}
+    if not any(cats.values()):
+        return st.last_effective
+    ladders = {**ladders, "categories": cats}
     cfg = oclib.load_json(oclib.CONFIG_PATH, {}) or {}
     if cfg.get("pin_model"):
         return st.last_effective

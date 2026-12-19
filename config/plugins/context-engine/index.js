@@ -34,6 +34,8 @@ import { capMedia, routeMediaSkills } from "./media.mjs";
 import { Playbooks, appendToUser } from "./playbooks.mjs";
 import { LinkCheck } from "./linkcheck.mjs";
 import { addHints } from "./toolhints.mjs";
+import { preprocessToolOutputs } from "./tool-output.mjs";
+import { contextBudget } from "./context-budget.mjs";
 import { addGuardNotes } from "./guards.mjs";
 import { SecretGuard, redactSecrets } from "./secrets.mjs";
 import { Lessons, CORRECTION, turnTranscript } from "./lessons.mjs";
@@ -45,6 +47,8 @@ import { appsIn } from "./apps.mjs";
 import { Vision } from "./vision.mjs";
 import { Browsers, browserSheet, browserServers } from "./browsers.mjs";
 import { notifyReview } from "./notify.mjs";
+import { snapshot as cacheSnapshot, diffSnapshots as cacheDiff, record as cacheRecord, takePrevious as cacheTakePrev } from "./cache-diagnostics.mjs";
+import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 
 const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const LOG = path.join(DIR, "context-engine.log");
@@ -76,11 +80,10 @@ function dumpSizes(ev, file) {
     const tools = Array.isArray(ev.tools) ? ev.tools : ev.tools && typeof ev.tools === "object" ? Object.entries(ev.tools).map(([k, v]) => ({ name: k, ...v })) : [];
     fs.appendFileSync(file, JSON.stringify({
       at: new Date().toISOString(), agent: ev.agent,
-      system: ev.system.map((b) => ({ chars: len(b?.text ?? b), head: String(b?.text ?? "").slice(0, 70), ...(process.env.OPENCODE_CONTEXT_DUMP_FULL ? { text: b?.text } : {}) })),
-      tools: tools.map((t) => ({ name: t.name || t.id, chars: len(t) })),
-      messages: (ev.messages || []).map((m) => ({ role: m.role, chars: len(m.content), ...(process.env.OPENCODE_CONTEXT_DUMP_FULL ? { m } : {}) })),
-      keys: Object.keys(ev),
-    }) + "\n");
+      system: ev.system.map((b) => ({ chars: len(b?.text ?? b) })),
+      tools: tools.map((t) => ({ chars: len(t) })),
+      messages: (ev.messages || []).map((m) => ({ role: m.role, chars: len(m.content) })),
+    }) + "\n", { mode: 0o600 });
   } catch {}
 }
 
@@ -100,7 +103,7 @@ async function learnChat(prompt) {
   let last = "";
   for (const m of LEARN_MODELS) {
     const key = envKey(m.key);
-    if (!key) continue;
+    if (!key || !allowed(`${m.key === "NVIDIA_API_KEY" ? "nvidia" : "omniroute"}/${m.model}`, "background")) continue;
     try {
       const r = await fetch(m.url, { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
         body: JSON.stringify({ model: m.model, max_tokens: 3000, temperature: 0, messages: [{ role: "user", content: prompt }] }), signal: AbortSignal.timeout(120_000) });
@@ -242,6 +245,12 @@ export default {
     }
     const links = new LinkCheck({ log });
     const vision = new Vision({
+      selectModel: () => {
+        const cfg = loadZenithConfig();
+        const model = cfg.visionModel;
+        return typeof model === "string" && model.startsWith("omniroute/") && allowed(model, "background", cfg)
+          ? model.slice("omniroute/".length) : null;
+      },
       seeBin: path.join(DIR, "bin/see"),
       cachePath: path.join(DIR, "state/vision-cache.json"),
       scratch: "/var/tmp/pip-scratch/opencode/vision",
@@ -264,7 +273,7 @@ export default {
       learnedPath: path.join(DIR, "state/skill-learned.json"),
       neutralPath: path.join(DIR, "skill-neutral-prompts.json"),
     });
-    warm();
+    if (doRecall || doSkills || doPlaybooks) warm();
     const tLoad = performance.now();
     try { skills.refresh(); } catch (e) { log(`skill index error: ${e.message}`); }
     try { recall.load(); } catch (e) { log(`memory load error: ${e.message}`); }
@@ -287,7 +296,7 @@ export default {
           if (p?.type !== "tool-call" || p.name !== "skill" || learnedCalls.has(p.id)) continue;
           learnedCalls.add(p.id);
           const id = p.input?.name || p.input?.id || p.input?.skill;
-          if (id && lastUser && skills.learn(String(id), lastUser)) log(`learned: ${id} <- ${lastUser.slice(0, 80)}`);
+          if (id && lastUser && skills.learn(String(id), lastUser)) log("learned skill association");
         }
       }
       if (learnedCalls.size > 2000) learnedCalls.clear();
@@ -301,6 +310,7 @@ export default {
       const cur = modelString(ev.model);
       if (isStrong(cur)) return;
       const strong = strongModel(cur, { avoidCooling: true });
+      if (!allowed(strong, "fallback")) return;
       if (!strong) { notes.push(`strong-start(${why}):skipped, every strong route is cooling`); return; }
       try { await api.session.switchModel({ sessionID: ev.sessionID, model: toModel(strong) }); notes.push(`strong-start(${why}):${cur || "?"}->${strong}`); }
       catch (e) { log(`strong-start failed: ${e.message}`); }
@@ -414,7 +424,7 @@ export default {
         } catch (e) { log(`lessons: ${e.message}`); }
       }
       const total = performance.now() - t0;
-      log(`${ev.agent || "-"} ${ev.sessionID} ${Math.round(total)}ms (embed ${Math.round(tEmbed)} rest ${Math.round(total - tEmbed)}) ${notes.join(" ") || "nothing"} | ${text.slice(0, 90).replace(/\s+/g, " ")}`);
+      log(`${ev.agent || "-"} ${ev.sessionID} ${Math.round(total)}ms (embed ${Math.round(tEmbed)} rest ${Math.round(total - tEmbed)}) ${notes.length} decisions`);
       const named = !br && browserServers().find((s) => new RegExp(`\\btools\\.${s}\\b`, "i").test(text));
       const sheet = named ? browserSheet(named) : pb?.ids?.includes("browser-task") ? browserSheet("browser") : "";
       const brNote = br ? `<system-reminder>\nBrowser choice (from the harness, not the user; do not mention it):\n${br.text}\n</system-reminder>`
@@ -460,7 +470,22 @@ export default {
         if (sessionDecision.size > 200) sessionDecision.delete(sessionDecision.keys().next().value);
         for (const b of d.blocks) ev.system.push({ type: "text", text: b });
         if (doPrune && Array.isArray(ev.messages)) {
-          const { messages, stats } = prune(ev.messages);
+          // Phase 7: context budget management - check before pruning
+          const cfg = loadZenithConfig();
+          const budget = contextBudget(ev.messages, ev.model, ev.system, ev.tools);
+          if (budget.emergency) {
+            log(`${ev.sessionID} context budget EMERGENCY at ${Math.round(budget.utilization * 100)}%`);
+          } else if (budget.zone === "prepare-checkpoint") {
+            log(`${ev.sessionID} context budget: prepare checkpoint (${Math.round(budget.utilization * 100)}%)`);
+          }
+          const pruneCtx = { hasCache: cfg.cacheAwarePruning !== false && budget.hasCache, contextUtilization: budget.utilization, emergency: budget.emergency };
+          // Phase 5: preprocess large tool outputs before pruning
+          const pre = cfg.toolOutputCompression === false ? {} : preprocessToolOutputs(ev.messages);
+          if (pre.saved) {
+            ev.messages = pre.messages;
+            log(`${ev.sessionID} tool-output preprocessing: ${pre.saved} chars saved`);
+          }
+          const { messages, stats } = prune(ev.messages, pruneCtx);
           if (messages !== ev.messages && stats.saved) {
             ev.messages = messages;
             if (first || process.env.OPENCODE_CONTEXT_DUMP) log(`${ev.sessionID} pruned ~${Math.round(stats.saved / 4)} tok (reasoning ${stats.reasoning}, dedup ${stats.deduped}, aged ${stats.aged}, notices ${stats.notices})`);
@@ -519,6 +544,14 @@ export default {
             if (r.redacted) { ev.messages = r.messages; log(`${ev.sessionID} secret-guard: hid ${r.redacted} secret value(s)`); }
           } catch (e) { log(`secret-guard: ${e.message}`); }
         }
+        if (process.env.OPENCODE_CACHE_DIAG === "1" && ev.sessionID) {
+          try {
+            const snap = cacheSnapshot(ev);
+            const change = cacheDiff(cacheTakePrev(ev.sessionID), snap);
+            cacheRecord(ev.sessionID, snap);
+            if (change.changed) log(`cache-change: ${change.firstChanged}`);
+          } catch { log("cache snapshot unavailable"); }
+        }
       }
     });
 
@@ -541,7 +574,7 @@ export default {
         try {
           const startedAt = gateBegin();
           const r = await checker.onIdle(ev, startedAt);
-          if (r === null && process.env.OPENCODE_ANSWER_CHECK_DEBUG) log(`answer-check ${ev?.sessionID}: skipped (${checker.lastSkip}) ev=${JSON.stringify(ev).slice(0, 120)}`);
+          if (r === null && process.env.OPENCODE_ANSWER_CHECK_DEBUG) log(`answer-check ${ev?.sessionID}: skipped (${checker.lastSkip})`);
         } catch (e) { log(`answer-check error: ${e.stack || e.message}`); }
         finally { if (ev?.sessionID) markDone(ev.sessionID, "answer-check"); }
       });

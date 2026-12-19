@@ -26,6 +26,7 @@ import { createRequire } from "module";
 const require = createRequire(import.meta.url);
 import { begin as gateBegin, tryClaim, claimedSince, waitDone } from "../context-engine/nudge-gate.mjs";
 import { isPinned, strongModel, toModel } from "../context-engine/strong-model.mjs";
+import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import { notifyReview } from "../context-engine/notify.mjs";
 export { strongModel };
 
@@ -605,7 +606,12 @@ export function reviewerPool() {
   return [...pool.filter((m) => !isCooling(m)), ...pool.filter(isCooling)];
 }
 
-export async function review(turn, models = null) {
+function permittedReviewer(id, policy) {
+  const match = /^([a-z]+):(.+)$/.exec(id);
+  return allowed(match && DIRECT[match[1]] ? `${match[1]}/${match[2]}` : `omniroute/${id}`, "background", policy);
+}
+
+export async function review(turn, models = null, policy = loadZenithConfig()) {
   const key = gatewayKey();
   if (!key) return null;
   const prompt = `You review an AI agent's work on the user's own machine and its final reply to the user. Judge only from the tool calls and outputs below.\n\n` +
@@ -629,6 +635,7 @@ export async function review(turn, models = null) {
     `"verdict":"done"|"continue"|"revise","reason":"<one or two sentences>","next_step":"<if continue: the concrete next action>","unsupported":["<exact quote from the reply>", ...]}\n` +
     `"continue" = the work is not done. "revise" = the work is done but some claim has evidence "none" (list those in unsupported). "done" = work done and every claim has evidence.`;
   for (const model of models || reviewerModels()) {
+    if (!permittedReviewer(model, policy)) continue;
     try {
       const ep = reviewerEndpoint(model);
       if (!ep.key) throw new Error("no API key");
@@ -675,12 +682,13 @@ export async function firstOrBoth(slots, { onSettle = () => {}, minGraceMs = Num
 
 /** Two strong reviewers in parallel; the stricter verdict wins (continue > revise > done) and their
  *  reasons merge. One reviewer alone gave "continue" and "done" on the same session (2026-11-05). */
-export async function reviewEnsemble(turn) {
+export async function reviewEnsemble(turn, policy = loadZenithConfig()) {
   // two slots in parallel, a slot whose reviewer fails takes the next one. Slot A prefers gateway
   // (Antigravity) reviewers, slot B direct-provider ones ("nvidia:…", own quota): one of each instead of
   // two from the Claude pool, which the strong work needs (2026-11-17: Opus+omni-review on every
   // review; ranking scores of the top reviewers differ by less than run-to-run noise, ±2 of 15 cases).
-  const pool = reviewerPool();
+  const pool = reviewerPool().filter(id => permittedReviewer(id, policy));
+  if (!pool.length) return null;
   const isDirect = (m) => /^[a-z]+:/.test(m);
   const queues = [[...pool.filter((m) => !isDirect(m)), ...pool.filter(isDirect)], [...pool.filter(isDirect), ...pool.filter((m) => !isDirect(m))]];
   const used = new Set();
@@ -690,7 +698,7 @@ export async function reviewEnsemble(turn) {
       if (settled) return null;
       if (used.has(m)) continue;
       used.add(m);
-      const v = await review(turn, [m]).catch(() => null);
+      const v = await review(turn, [m], policy).catch(() => null);
       if (v) return v;
     }
     return null;
@@ -702,7 +710,7 @@ export async function reviewEnsemble(turn) {
     // broken replies under load): one more pass after a pause beats letting the turn go unreviewed
     // (2026-11-06: a half-done cart fix passed as "review unavailable")
     await new Promise((r) => setTimeout(r, Number(process.env.VERIFY_RETRY_MS ?? 20_000)));
-    queue.push(...reviewerPool().filter((m) => !isCooling(m)));
+    queue.push(...reviewerPool().filter((m) => permittedReviewer(m, policy) && !isCooling(m)));
     settled = false;
     vs = await firstOrBoth([slot(queues[0]), slot(queues[1])], { onSettle: () => { settled = true; } });
   }
@@ -858,7 +866,7 @@ export default {
           if (n + 1 >= ESCALATE_AT && !escalated.has(key) && !isPinned(ev.sessionID)) {
             const cur = currentModel(messages);
             const strong = strongModel(cur, { avoidCooling: true });
-            if (strong) {
+            if (strong && allowed(strong, "fallback")) {
               try {
                 await api.session.switchModel({ sessionID: ev.sessionID, model: toModel(strong) });
                 escalated.set(key, cur);

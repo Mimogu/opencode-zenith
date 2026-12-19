@@ -294,7 +294,13 @@ if [ -f "$CONFIG_DIR/opencode.json" ] || [ -f "$CONFIG_DIR/opencode.jsonc" ] || 
 fi
 
 mkdir -p "$CONFIG_DIR"
-cp -r --remove-destination "${SCRIPT_DIR}/config/"* "$CONFIG_DIR/" 2>/dev/null || cp -r -f "${SCRIPT_DIR}/config/"* "$CONFIG_DIR/"
+for item in "${SCRIPT_DIR}/config/"*; do
+  [ "${item##*/}" = zenith-config.json ] && continue
+  cp -r --remove-destination "$item" "$CONFIG_DIR/" 2>/dev/null || cp -r -f "$item" "$CONFIG_DIR/"
+done
+if [ ! -e "$CONFIG_DIR/zenith-config.json" ]; then
+  cp "$CONFIG_DIR/zenith-config.example.json" "$CONFIG_DIR/zenith-config.json"
+fi
 rm -rf "${CONFIG_DIR}/__pycache__" "${CONFIG_DIR}/tests/__pycache__"
 # Retire the Python scheduler and browser sheet generator, not user-owned namesakes.
 for name in opencode-loop browser-tools; do
