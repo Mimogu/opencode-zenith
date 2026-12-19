@@ -468,7 +468,13 @@ export default {
         }
         sessionDecision.set(ev.sessionID, d);
         if (sessionDecision.size > 200) sessionDecision.delete(sessionDecision.keys().next().value);
-        for (const b of d.blocks) ev.system.push({ type: "text", text: b });
+        // Volatile per-turn guidance (skills, memory, playbooks) goes at the END of the
+        // prompt, attached to the current user message — never into the system prefix.
+        // Pushing it into ev.system made the first changed block the cache divergence
+        // point on every turn whose decision differed (drops to ~2,944/~7,552 tokens).
+        if (d.blocks?.length && Array.isArray(ev.messages)) {
+          ev.messages = appendToUser(ev.messages, id, `<system-reminder>\n${d.blocks.join("\n\n")}\n</system-reminder>`);
+        }
         if (doPrune && Array.isArray(ev.messages)) {
           // Phase 7: context budget management - check before pruning
           const cfg = loadZenithConfig();
