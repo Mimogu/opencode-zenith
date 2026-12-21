@@ -60,7 +60,7 @@ Keyword-indexed counts from the private logs (no content reproduced here):
 - Isolated smoke install: 128 plugins active, 27 commands, 22 agents and 8 core skills available; uninstall removed the config and managed helpers while retaining the vault.
 - Live backend reported all add-on plugins active and all four MCP servers connected (browse, context7, exa, memory). The optional `opencode-pets` package remains incompatible with the current backend API.
 - The stack watcher checks every 5 seconds and stops the supporting stack 45 seconds after the last client closes. Sentinel polls every 60 seconds and indexes memory every 600 seconds. Polling intervals were left unchanged.
-- Memory extraction backlog remains (17 sessions at last status) because gateway extraction is blocked by the current policy; local recall and indexing continue.
+- Memory extraction backlog remains (17 sessions at last status) because gateway extraction is blocked by the current policy; local recall and indexing continue. Update later on 2026-12-21: the user authorized `omniroute/omni-quick` for background extraction, resuming it; the extraction token budget was also raised after the current thinking-model route exhausted the old 700-token cap.
 - Astra cache trend from `zenith-cache-test`: 84.76% input reuse in the prior 7 days versus 95.53% since the 2026-12-19 marker; the specific 2,944-token drop rate fell from 2.98% to 0.42%. This is a trend in recorded telemetry, not proof of cause or of subscription charges saved.
 
 ## Checks

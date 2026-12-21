@@ -407,7 +407,9 @@ def extraction_allowed() -> bool:
     return oclib.route_allowed(f"omniroute/{EXTRACT_MODEL}", "background", oclib.routing_policy())
 
 
-def _chat(prompt: str, timeout: float = 90, max_tokens: int = 700) -> str | None:
+def _chat(prompt: str, timeout: float = 180, max_tokens: int = 8192) -> str | None:
+    # omni-quick may route to a thinking model that spends thousands of tokens
+    # reasoning before emitting content; a 700-token cap returned no answer at all.
     key = os.environ.get("OMNIROUTE_API_KEY")
     if not key or not extraction_allowed():
         return None
