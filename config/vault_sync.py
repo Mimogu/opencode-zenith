@@ -12,8 +12,13 @@ CORE = {
     "plans", "skill-creator", "systematic-debugging", "verification-before-completion",
 }
 DOMAINS = {
-    "academic": {"academic-paper", "academic-paper-reviewer", "academic-pipeline", "deep-research", "sr-screener", "web-research"},
-    "blender-3d": {"blender-animation", "blender-modeling", "design-game-encounters", "story-sense"},
+    "academic": {
+        "academic-paper", "academic-paper-reviewer", "academic-pipeline", "deep-research",
+        "research-deep", "research-lookup", "research-report", "scientific-brainstorming",
+        "scientific-critical-thinking", "scientific-slides", "scientific-visualization",
+        "scientific-writing", "sr-screener", "statistical-analysis", "web-research",
+    },
+    "blender-3d": {"blender-animation", "blender-image-to-3d", "blender-modeling", "design-game-encounters", "story-sense"},
     "data-science": {
         "data-analyze", "data-build-dashboard", "data-context-extractor", "data-create-viz",
         "data-explore-data", "data-science-tutor", "data-sql-queries", "data-statistical-analysis",
@@ -23,7 +28,8 @@ DOMAINS = {
     },
     "gamedev-core": {
         "ai-behavior-trees-utility-ai", "audio-design", "camera-systems", "create-game-assets",
-        "dialogue-systems", "game-ai", "game-feel", "game-ui-ux", "input-systems", "level-design",
+        "dialogue-systems", "game-ai", "game-feel", "game-ui-ux", "game-visuals",
+        "godogen-asset-gen", "godogen-engine-guide", "input-systems", "level-design",
         "performance-optimization", "physics-tuning", "procedural-gen", "procedural-sfx",
         "save-systems", "shader-programming",
     },
@@ -32,7 +38,8 @@ DOMAINS = {
         "rpg", "survival-crafting", "tower-defense", "visual-novel",
     },
     "gamedev-workflows": {
-        "game-docs", "game-jam", "itch-publish", "prototype-fast", "steam-publish",
+        "game-docs", "game-jam", "game-loop", "itch-publish", "prototype-fast", "steam-publish",
+        "web-game-playtest",
     },
     "godot": {
         "godot-2d-movement", "godot-3d-essentials", "godot-animation", "godot-audio",
@@ -42,7 +49,10 @@ DOMAINS = {
         "godot-shaders", "godot-signals-groups", "godot-terrain3d", "godot-tilemap",
         "godot-ui-control", "godot-voxel-tools", "godot4-dev",
     },
-    "media-audio": {"algorithmic-art", "canvas-design", "edge-tts", "ffmpeg", "line-art-animation"},
+    "media-audio": {
+        "algorithmic-art", "canvas-design", "edge-tts", "ffmpeg", "line-art-animation",
+        "remotion-best-practices", "remotion-markup", "remotion-render",
+    },
     "minecraft": {"dual-viewport-ui", "mcfunction-builder", "minecraft-datapack", "minecraft-modding", "minecraft-resource-pack", "voxel-craft-cad"},
     "other-engines": {"bevy-ecs", "defold-core", "ebitengine-game", "love2d-core", "pygame-core"},
     "roblox": {

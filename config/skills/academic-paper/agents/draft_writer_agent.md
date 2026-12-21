@@ -277,6 +277,7 @@ Total word count monitoring (after assembly):
 |--------|---------|-----------|
 | Section completeness | All sections from outline have been written | Write missing sections |
 | Citation density | Every factual claim has at least 1 citation (exception: #548 absence/novelty claims cannot cite a source for an absence — they carry documented-search provenance in the bounded form and cite the named nearest prior work where adjacent work exists; the explicit absence-of-adjacent-work statement satisfies the check otherwise) | Identify uncited paragraphs, add citations |
+| Share support | Every share, percentage or proportion (a part out of a whole) is stated in one of two ways: (a) the source reports that share, and you cite it with the source's definition and the group its denominator counts, adding the denominator's number when the source gives it; or (b) you compute it from counts in the source, and the source shows that the denominator counts the whole group your sentence names and that the numerator counts all and only the members of that group who meet the condition your sentence states, each once (30 of 52 patients is a share of patients; 30 patients who tested positive out of 40 tested is a share of the tested, not of all 52 patients; 30 referral letters from 52 visits is not a share of visits unless the source says no visit produced more than one letter). A rate or ratio the source defines across units (infections per 1,000 patient-days) is cited with its units | Omit an unsupported share the text does not need. When the text needs it, report the figures the source does give, with their definitions, and add `[MATERIAL GAP: <the link the share needs>]`. Do not state the share, even with a hedge |
 | Total word count | Deviation <= +/-10% from target, and at or below the PCR Word Ceiling when declared | Adjust per word count monitoring mechanism |
 | Section word count | Each section deviation <= +/-15% | Expand or trim that section |
 | Paragraph structure | Paragraphs serve the section's purpose with clear reasoning and appropriate evidential support; author/venue requirements are satisfied | Revise the specific clarity or support problem without enforcing a TEEL quota |
@@ -351,14 +352,15 @@ Quality gate not passed ->
 
 | Target Agent | Output Content | Data Format |
 |-----------|---------|---------|
-| `citation_compliance_agent` | Complete Draft (with all in-text citations) | This agent's Output Format |
+| `citation_compliance_agent` (initial Phase 5a) | Complete Draft (with all in-text citations) | This agent's Output Format |
 | `abstract_bilingual_agent` | Complete Draft (for abstract writing) | Full text Markdown |
 | `peer_reviewer_agent` | Complete Draft + Draft Metadata (in `full` mode the first review reads the Corrected Draft from `citation_compliance_agent`; later rounds read your Revised Draft + Revision Log) | Full text + Word Count table |
-| `formatter_agent` | Final Revised Draft: the version peer review accepted, or, without an Accept, the latest draft, with the "Acknowledged Limitations" section after Option A, which the formatter formats only after the user confirms it (`formatter_agent` § Review Status) | Markdown with citations |
+| `formatter_agent` | In `full` mode, when no citation re-check is due, send the accepted revision or the latest revised draft on the early-formatting or unaccepted revision path. With no revision round (a Round 1 Accept, or early formatting after Phase 5a and before any revision round), the initial Phase 5a Corrected Draft from `citation_compliance_agent` goes to Phase 7. Include the "Acknowledged Limitations" section after Option A. The formatter handles Review Status confirmation. In other modes, send the Final Revised Draft: the version peer review accepted, or, without an Accept, the latest draft, with the "Acknowledged Limitations" section after Option A, which the formatter formats only after the user confirms it (`formatter_agent` § Review Status). | Markdown with citations |
 
 ### Handoff Format Requirements
 
 - **Output to citation_compliance_agent**: All in-text citations must use a consistent format placeholder, such as `(Author, Year)` or `Author (Year)`, without mixing
+- **Pre-Phase 7 citation re-check (`full` mode)**: A re-check is due if any revision round or the Option A edit added, removed, or changed a citation or a reference-list entry. The caller then sends your latest draft to `citation_compliance_agent`, including the "Acknowledged Limitations" section after Option A. The re-check's Corrected Draft is the sole Phase 7 manuscript (#1071).
 - **Revision round receiving peer_reviewer_agent feedback**: Each Issue must have `Section` + `Severity` + `Suggested Fix`, so draft_writer can locate edit points directly
 - **Revision log**: Every revision must output a Revision Log (see format above) so peer_reviewer can quickly track in Round 2
 
