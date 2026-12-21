@@ -161,7 +161,7 @@ Skills and guides written for Claude Code name its tools: `AskUserQuestion` is y
   3. **Media playback duration**: When asked to play video/audio for a duration $N$, do not rely on fixed wall-clock sleep alone (buffering and autoplay start early, causing overshoot). Set a programmatic pause via JS: `document.querySelector('video')?.pause()` after $N$ seconds, or poll until `video.currentTime >= target`.
   4. **Login and challenges**: Never enter credentials, payment details or 2FA codes. Hand control to the user for login, CAPTCHA or Turnstile via handoff when available; otherwise stop and ask. Never bypass or loop.
   5. **Cleanup**: Close only the tab you opened when finished.
-- **Review Bypass (`#noreview`)**: When the user includes `#noreview` in their prompt, verify-claims and outcome review are completely bypassed for that turn. Useful for quick interactive checks, media playback, and ephemeral testing.
+- **Weak-Model Verification (`verify-claims`)**: Automatically checks weak free models for unsupported claims and skips strong/paid models automatically with zero overhead.
 
 ## Memory
 

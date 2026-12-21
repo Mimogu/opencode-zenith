@@ -1,7 +1,7 @@
 # 🚀 OpenCode Zenith
 
 > **The Turnkey, Self-Healing Multi-Agent Distribution for [OpenCode](https://opencode.ai)**  
-> *Pre-configured with zero-cost model failover ladders, daily capability benchmarking, 191 curated skills (8 auto-loaded core skills; the rest on demand from the vault), on-demand background stack auto-shutdown, native image/video generation and automations, and a hardened browser/search stack that drives your real desktop browser.*
+> *Pre-configured with zero-cost model failover ladders, daily capability benchmarking, 213 curated skills (8 auto-loaded core skills; the rest on demand from the vault), on-demand background stack auto-shutdown, native image/video generation and automations, and a hardened browser/search stack that drives your real desktop browser.*
 
 **Created & Maintained by [Mimogu](https://github.com/Mimogu)**
 
@@ -16,7 +16,7 @@
 - [Setting Up Free API Keys](#-setting-up-free-api-keys-zero-cost-operation)
 - [Everyday Commands & Cheat Sheet](#-everyday-commands--cheat-sheet)
 - [Browser Remote Control & Extension Setup](#-browser-remote-control--extension-setup)
-- [Complete Skills Catalog (191 Skills)](#-complete-skills-catalog-191-skills)
+- [Complete Skills Catalog (213 Skills)](#-complete-skills-catalog-213-skills)
 - [Frequently Asked Questions & Troubleshooting](#-frequently-asked-questions--troubleshooting)
 - [How to Uninstall](#-how-to-uninstall)
 - [License](#-license)
@@ -28,11 +28,11 @@
 Standard AI coding assistants either burn expensive cloud tokens or fail unreliably on free models. **OpenCode Zenith** solves both through practical system design:
 
 * **Policy-filtered fallback**: Free candidates are tried first. A model in a saved leaderboard, agent profile or gateway catalog is not automatically authorized. See [routing](#subscription-aware-routing).
-* **Progressive skill loading**: 191 skills in 18 vault domains. Only eight core skills are exposed at startup; the other 183 load on demand.
+* **Progressive skill loading**: 213 skills in 19 vault domains. Only eight core skills are exposed at startup; the other 205 load on demand.
 * ⚡ **On-Demand Stack Auto-Shutdown (Linux)**: `opencode-stack-watch.service` starts `omniroute` and `sentinel` (plus `camofox-browser.service` only if you already installed that unit yourself) only while an OpenCode window is open, and automatically stops them, shuts down `opencode service`, and unloads Ollama's `embeddinggemma` model from RAM/VRAM (`keep_alive: 0`) **45 seconds** after the last OpenCode window closes.
 * 📊 **Self-Healing Daily Benchmarks**: Runs an automated live capability test every morning at 04:00 AM, scoring available free models on real tasks and promoting the best performers to the top of your ladders.
 * **Secret guard**: Known environment values are redacted from supported request views. Do not paste credentials or assume that arbitrary logs are safe to publish.
-* **Evidence checks**: `verify-claims` can flag unsupported claims. `#noreview` skips its checks for that turn, not approval gates.
+* **Evidence checks**: `verify-claims` automatically guards weak/free models against unsupported claims and automatically skips strong and paid models.
 * 🌐 **Dynamic Desktop Browser Control**: Drives your real desktop browser (Chrome, Brave, Edge, Opera, Arc) with saved logins and tab groups via the official OpenCode Browse extension.
 
 ---
@@ -40,7 +40,7 @@ Standard AI coding assistants either burn expensive cloud tokens or fail unrelia
 ## 🏗️ Architecture: Token Efficiency & Idle Resource Use
 
 ### 1. Progressive-Disclosure Folder Structure
-Instead of dumping 191 skill descriptions (and one giant prompt) into every turn, Zenith uses progressive disclosure:
+Instead of dumping 213 skill descriptions (and one giant prompt) into every turn, Zenith uses progressive disclosure:
 
 - **Tier 1:** the 930-byte `AGENTS.md` and eight core skills in `~/.config/opencode/skills/`. Windows uses copies when creating directory symlinks is unavailable.
 - **Tier 2:** `docs/FULL_DIRECTIVE.md` and `~/.agent-vault/INDEX.md` when relevant.
@@ -49,7 +49,7 @@ Instead of dumping 191 skill descriptions (and one giant prompt) into every turn
 **Shipped plugins & native tools (no extra config key needed — files live in `config/plugins/`):**
 
 - `context-engine` — per-turn memory recall, skill routing/hints, secret guard, request pruning, playbooks, link check, media-size caps, and browser/tool hints (toggles such as `OPENCODE_CONTEXT_ENGINE=0`, `OPENCODE_NO_SKILL_ROUTER=1` are documented at the top of its `index.js`).
-- `auto-failover` (model ladders/cooldowns), `verify-claims` (#noreview reply checker), `approval-gate` (holds any browser publish/send until you approve it in chat), `undo-guard` (backs up files before destructive overwrites/deletes), `subagent-dedupe`, `tab-guard` (protects tabs you already had open), `godot-headless` (forces `--headless` on Godot agent commands), `graphify.js` (knowledge-graph reminder), and `rtk.ts` (command rewriting via your local `rtk` hook, if installed).
+- `auto-failover` (model ladders/cooldowns), `verify-claims` (automatic weak-model reply checker), `approval-gate` (holds any browser publish/send until you approve it in chat), `undo-guard` (backs up files before destructive overwrites/deletes), `subagent-dedupe`, `tab-guard` (protects tabs you already had open), `godot-headless` (forces `--headless` on Godot agent commands), `graphify.js` (knowledge-graph reminder), and `rtk.ts` (command rewriting via your local `rtk` hook, if installed).
 - **Media is native, not a skill:** `/img` uses `generate_image` and `/video` uses `generate_video`. The old `image-gen`/`video-gen` skills (and the `lemo-opuscar`/`cartoon-3d-short` test-film skills) are retired — see `config/retired-skills.txt`. Use the `ffmpeg` skill to edit files that already exist.
 - **Automation is native:** `/loop` and `/stop` use OpenCode's `tools.automation.*` only — no custom loop binary, shell sleeps, timers, or PID files.
 - **Configured MCP servers** (`config/opencode.json.template`): `context7` (library/API docs), `exa` (advanced search / batch page reads), `browse` (local `browse mcp` — drives your connected real browser through the OpenCode Browse extension), and `memory` (local `memory_mcp.py`). `rune` browser tools are discovered in Code Mode via `search({ namespace: "rune" })` when you are in the Rune UI; `browser` is a delegation subagent (`config/agents/browser.md`), not an MCP server.
@@ -206,12 +206,8 @@ opencode
 
 Scheduling note: `/loop` and `/stop` use only the native `tools.automation.*` tools — never a custom binary, shell loop, or PID file.
 
-### The `#noreview` Tag (Fast Single-Turn Mode)
-`verify-claims` checks evidence on eligible turns regardless of model strength. LLM review requires an authorized background route. `#noreview` skips that plugin’s review for the turn; it does not disable approval gates, retries or other checks.
-```text
-remote control brave to play this video for 30 seconds #noreview
-open localhost:3000 in chrome and inspect the navbar #noreview
-```
+### Automatic Weak-Model Reply Verification
+`verify-claims` automatically checks evidence and runs LLM verification **only on weak free models**. Strong and paid models (such as `openai/gpt-6.3-astra`, Claude Opus/Sonnet/Fable, Gemini Pro/Carbon, and top-ranked leaderboard models) are detected automatically and skipped with zero overhead or prompt-cache disruption.
 
 ---
 
@@ -233,9 +229,9 @@ Rules that matter: confirm the requested browser is the connected one (check `br
 
 **Extension setup (one time, Chromium-based browser you want driven):** install the [OpenCode Browse extension](https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg) (Chrome, Brave, Opera, Vivaldi, Arc, Edge — click *"Allow extensions from other stores"* → *"Add to Edge"* there; Firefox does not support Chromium extensions), open the target site and sign in yourself, then click the extension icon to connect. Optional right-click → **Options**: **Collapse agent groups: `Never`** (agent tabs stay visible) and **Where agents open their tabs: `Your window`** (shared tab group) or **`Own window`**. The installers set up the `browse` CLI/MCP for you (`curl -fsSL https://opencode.ai/browse/install | bash -s -- -a opencode --no-wait` on Linux; the PowerShell equivalent on Windows).
 
-## 📚 Complete Skills Catalog (191 Skills)
+## 📚 Complete Skills Catalog (213 Skills)
 
-Zenith bundles **191 skills** — every `config/skills/<name>/SKILL.md` in this repo (count them: `ls config/skills/*/SKILL.md | wc -l`). The full per-skill guide (what it does, when to use it, example prompt, source folder) lives in the [Complete Skills Catalog](docs/skills-catalog.md); this section is the map.
+Zenith bundles **213 skills** — every `config/skills/<name>/SKILL.md` in this repo (count them: `ls config/skills/*/SKILL.md | wc -l`). The full per-skill guide (what it does, when to use it, example prompt, source folder) lives in the [Complete Skills Catalog](docs/skills-catalog.md); this section is the map.
 
 **Auto-loaded core (8)** — symlinked live on Linux (copied live on Windows), safe to invoke anywhere: [`brainstorming`](docs/skills-catalog.md#skill-brainstorming), [`code-review`](docs/skills-catalog.md#skill-code-review), [`find-skills`](docs/skills-catalog.md#skill-find-skills), [`git-workflow`](docs/skills-catalog.md#skill-git-workflow), [`plans`](docs/skills-catalog.md#skill-plans), [`skill-creator`](docs/skills-catalog.md#skill-skill-creator), [`systematic-debugging`](docs/skills-catalog.md#skill-systematic-debugging), [`verification-before-completion`](docs/skills-catalog.md#skill-verification-before-completion).
 
@@ -244,19 +240,20 @@ Zenith bundles **191 skills** — every `config/skills/<name>/SKILL.md` in this 
 - **Linux (`install.sh`):** a vault sync copies every bundled skill to `~/.agent-vault/skills/<domain>/` (indexed by `~/.agent-vault/INDEX.md`), then removes the bundled copies from `~/.config/opencode/skills/` except the 8 `core/` symlinks. Domains come from the installer's `domain_for()` table; bundled skills it doesn't list fall back to `engineering`. Your own non-bundled skills in `~/.config/opencode/skills/` are untouched.
 - **Windows (`windows/install.ps1`):** runs the same [vault sync](config/vault_sync.py). If Windows denies symlink creation, only the eight core folders are copied live.
 
-**Bundled vault domains (18, 191 total):**
+**Bundled vault domains (19, 213 total):**
 
 | Vault domain | Skills | Examples |
 | :--- | :--- | :--- |
-| `academic` | 6 | `academic-paper`, `academic-paper-reviewer`, `academic-pipeline`, … |
+| `academic` | 15 | `academic-paper`, `academic-paper-reviewer`, `academic-pipeline`, … |
+| `blender-3d` | 1 | `blender-image-to-3d` |
 | `core` | 8 | `brainstorming`, `code-review`, `find-skills`, … |
 | `data-science` | 19 | `data-analyze`, `data-build-dashboard`, `data-context-extractor`, … |
-| `engineering` | 38 | `agentskills`, `anti-sycophancy`, `benchmark-checklist`, … |
-| `gamedev-core` | 16 | `ai-behavior-trees-utility-ai`, `audio-design`, `camera-systems`, … |
+| `engineering` | 42 | `agentskills`, `anti-sycophancy`, `api-and-interface-design`, … |
+| `gamedev-core` | 19 | `ai-behavior-trees-utility-ai`, `audio-design`, `camera-systems`, … |
 | `gamedev-genres` | 9 | `card-game`, `fps-shooter`, `platformer`, … |
-| `gamedev-workflows` | 5 | `game-docs`, `game-jam`, `itch-publish`, … |
+| `gamedev-workflows` | 7 | `game-docs`, `game-jam`, `game-loop`, … |
 | `godot` | 22 | `godot-2d-movement`, `godot-3d-essentials`, `godot-animation`, … |
-| `media-audio` | 4 | `algorithmic-art`, `canvas-design`, `ffmpeg`, … |
+| `media-audio` | 7 | `algorithmic-art`, `canvas-design`, `ffmpeg`, … |
 | `minecraft` | 3 | `dual-viewport-ui`, `mcfunction-builder`, `voxel-craft-cad` |
 | `other-engines` | 5 | `bevy-ecs`, `defold-core`, `ebitengine-game`, … |
 | `roblox` | 9 | `roblox-characters`, `roblox-datastores`, `roblox-luau`, … |
@@ -267,7 +264,7 @@ Zenith bundles **191 skills** — every `config/skills/<name>/SKILL.md` in this 
 | `web-dev` | 10 | `browser-automation`, `create-design-md`, `design-quality`, … |
 | `web-engines` | 3 | `phaser-arcade-physics`, `phaser-core`, `pixijs-rendering` |
 
-In the catalog's reader-facing categories the same 191 break down as: Document/Office 6 · Web/UI 7 · Architecture 10 · Testing 13 · Code review/security 7 · Git/devops/deploy 7 · Database/backend/cloud 4 · Data science 12 · Research/academic 8 · Multi-agent orchestration 7 · Creative/media/gaming/3D 101 · System/desktop/browser/tooling 9 (see the [catalog index](docs/skills-catalog.md#alphabetical-index-of-all-191-skills)).
+See the [alphabetical index of all 213 skills](docs/skills-catalog.md#alphabetical-index-of-all-213-skills) in the Complete Skills Catalog for every bundled skill, its vault domain, and usage examples.
 
 **Not skills anymore:** `image-gen` and `video-gen` were retired (native `generate_image` / `generate_video` replace them — use `/img` and `/video`); `lemo-opuscar` and `cartoon-3d-short` were removed as unusable test films. The installers delete retired non-symlink copies on update (`config/retired-skills.txt`). Editing existing media is still a skill: `ffmpeg`.
 
@@ -366,8 +363,8 @@ or `zenith-cache --days 7` for recorded cache counts (Bash, Bun and Python 3). T
 
 `providers` lists permitted automatic destinations. `localModels` declares trusted, self-hosted model IDs;
 never put a paid cloud model or a gateway with paid upstreams there. To stay local, list only the local
-provider and its model IDs. Otherwise automatic routes accept OpenCode `-free` and OpenRouter `:free`
-models from listed providers. Subscription Saver with OpenCode enabled also allows free OpenRouter failover and child routes, not background jobs. Naming is not a guarantee of provider pricing. Other routes require both an
+provider and its model IDs. Otherwise automatic routes accept OpenCode `-free`, OpenRouter `:free`, and `omniroute/*`
+models from listed providers (unless explicitly listed in `nonFreeModels`). Subscription Saver with OpenCode enabled also allows free OpenRouter failover and child routes, not background jobs. Naming is not a guarantee of provider pricing. Other routes (including any model listed in `nonFreeModels`) require both an
 exact `paidModels` entry and a `paidActions` entry, subject to these ceilings:
 
 | `routingProfile` | Allowed paid automation |
@@ -380,8 +377,7 @@ exact `paidModels` entry and a `paidActions` entry, subject to these ceilings:
 
 These controls cover Zenith's failover, child-tool routing, reviewer, skill finder, lesson chat, sentinel
 and model lab. They don't lock the native model picker, meter subscriptions, control unrelated clients or
-guarantee a gateway's upstream choice. Background reviewers without an authorized route are skipped;
-mechanical checks remain. Attached images stay in the request; extra automatic transcription requires
+guarantee a gateway's upstream choice. Strong and paid models (detected via `strong-model.mjs` using frontier families, `ladders.json` paid rankings, benchmark scores, and optional `strongModels`/`weakModels` overrides) skip `verify-claims` automatically. For weak free models, background reviewers without an authorized route are skipped while mechanical checks remain. Attached images stay in the request; extra automatic transcription requires
 an explicit `visionModel` (`omniroute/<model>`) authorized for background work.
 Model availability, cache hits and subscription usage require provider-side
 verification. `OPENCODE_CACHE_DIAG=1` enables local component change labels, not a cache-hit measurement.
