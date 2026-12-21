@@ -214,7 +214,8 @@ export function classify(status, errType, errMsg) {
 }
 
 export const MISSING_KEY = /authorization.{0,20}(missing|required)|no api key|api key.{0,20}(missing|not (set|provided|found))|no cookie auth credentials|no active credentials/i;
-export const MODEL_UNAVAILABLE = /model unavailable|no endpoints found|not available in the active live catalog|model.{0,30}(not found|does not exist)/i;
+export const MODEL_UNAVAILABLE = /model(?:\s+is)?\s+unavailable|no endpoints found|not available in the active live catalog|model.{0,30}(not found|does not exist)/i;
+export const CHATGPT_LIMIT = /chatgpt usage limit|subscription_sharing_usage_limit_exceeded|usage limit reached/i;
 const missingKeyTold = new Set();
 function missingKeyNotice(provider, errMsg) {
   if (missingKeyTold.has(provider)) return;
@@ -264,8 +265,12 @@ function resetSeconds(msg) {
 // Out of it -> 429 free_limit_reached; an account without a verified card -> 402 card_required ("Verify with a
 // payment method", 2026-12-02); a Free account has no credits to spill onto. Every explabs route is out alike.
 export const EXPLABS_ACCOUNT = /free_limit_reached|card_required|free_tier_requires_payment|verify with a payment method|insufficient[_ ](credits|balance)/i;
-export function accountLimit(errMsg, models = allKnownModels(), now = new Date(), current = "") {
+export function accountLimit(errMsg, models = allKnownModels(), now = new Date(), current = "", errType = "") {
   const msg = String(errMsg || "");
+  if (String(current).startsWith("openai/") && (errType === "provider.chatgpt-limit" || CHATGPT_LIMIT.test(msg))) {
+    return { what: "ChatGPT subscription usage limit", seconds: 1800,
+      models: models.filter((m) => m.startsWith("openai/")) };
+  }
   if (String(current).startsWith("explabs/") && EXPLABS_ACCOUNT.test(msg)) {
     const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) / 1000;
     // the daily cap resets at 00:00 UTC; a card problem needs the user, so rest 6 h and say so in the log
@@ -415,6 +420,8 @@ export default {
         const errType = event.error?.type || "";
         const status = event.error?.status || 0;
         const errMsg = event.error?.message || "";
+        const errBody = typeof event.error?.response?.body === "string" ? event.error.response.body : "";
+        const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
 
         // Guard against in-flight retry loops (e.g. auto-compaction) that ignore switchModel and
         // keep retrying the exact same failed model until OpenCode's max retry limit aborts.
@@ -446,12 +453,14 @@ export default {
         // not put in cooldown; the user is told once per provider, and this session moves on.
         const isMissingKey = status === 401 && MISSING_KEY.test(errMsg);
         if (isMissingKey) missingKeyNotice(String(event.model?.providerID || event.providerID || "provider"), errMsg);
-        const isModelUnavailable = status === 404 || MODEL_UNAVAILABLE.test(errMsg);
-        const isQuota = status === 429 || /rate limit|quota|too many/i.test(errMsg) ||
-          (currentModel.startsWith("explabs/") && EXPLABS_ACCOUNT.test(errMsg)); // its 402s are account-wide, not a bad request
-        const isBlocked = status === 403 || /abusive traffic|not available.*network|forbidden/i.test(errMsg);
-        const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped/i.test(errMsg);
-        const isInternal = status >= 500 || /internal|failed with http/i.test(errMsg) || isComboIssue;
+        const isModelUnavailable = status === 404 || MODEL_UNAVAILABLE.test(errText);
+        const isQuota = status === 429 || errType === "provider.rate-limit" || errType === "provider.quota" ||
+          errType === "provider.chatgpt-limit" ||
+          /rate limit|quota|too many|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|out of credits/i.test(errText) ||
+          (currentModel.startsWith("explabs/") && EXPLABS_ACCOUNT.test(errText)); // its 402s are account-wide, not a bad request
+        const isBlocked = status === 403 || /abusive traffic|not available.*network|forbidden/i.test(errText);
+        const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped/i.test(errText);
+        const isInternal = status >= 500 || errType === "provider.invalid-output" || /internal|failed with http/i.test(errText) || isComboIssue;
         // "SSE read timed out": the provider stopped streaming mid-answer and chunkTimeout (opencode.json
         // providers.*.settings) aborted it (2026-11-18: one NVIDIA step stalled 332 s before that was set).
         // A stall is transient: retry the same model once; only a repeat moves the session down the ladder
@@ -520,7 +529,7 @@ export default {
         if (!shouldFailover) return;
 
         // the free-tier cap is account-wide, not a property of this model
-        const acct = accountLimit(errMsg, allKnownModels(), new Date(), currentModel);
+        const acct = accountLimit(errText, allKnownModels(), new Date(), currentModel, errType);
         if (acct) {
           coolAll(acct.models, "account limit", acct.seconds);
           log(`${acct.what} is out for every model (${acct.models.length} routes) for ${Math.round(acct.seconds / 60)} min; skipping them all`);
@@ -605,6 +614,62 @@ export default {
       } catch (err) {
         log(`retry hook error: ${err.message}`);
         if (event.decision && event.attempt >= 2) event.decision.retry = false;
+      }
+    });
+
+    // Safety net for non-retryable limit errors (e.g. OpenAI ChatGPT Plus `provider.chatgpt-limit`
+    // wrapped in AI.Error.InvalidRequest, which bypasses the `retry` hook and goes straight to idle).
+    const handledIdleErrors = new Set();
+    api.session.hook("experimental.idle", async (ev) => {
+      if (process.env.OPENCODE_NO_FAILOVER === "1") return;
+      try {
+        const messages = await api.session.context({ sessionID: ev.sessionID });
+        const last = (messages || []).filter((m) => m?.type === "assistant").at(-1);
+        if (!last || last.finish !== "error" || !last.error) return;
+        const errType = last.error.type || "";
+        const errMsg = last.error.message || "";
+        const errBody = typeof last.error.response?.body === "string" ? last.error.response.body : "";
+        const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
+        const isLimit = errType === "provider.chatgpt-limit" || errType === "provider.quota" ||
+          CHATGPT_LIMIT.test(errText);
+        if (!isLimit) return;
+        const errKey = `${ev.sessionID}:${last.id || last.time?.created || ""}`;
+        if (handledIdleErrors.has(errKey)) return;
+        handledIdleErrors.add(errKey);
+        if (handledIdleErrors.size > 300) handledIdleErrors.delete(handledIdleErrors.values().next().value);
+
+        const currentModel = parseModel(last.model);
+        if (!currentModel) return;
+        const acct = accountLimit(errText, allKnownModels(), new Date(), currentModel, errType);
+        if (acct) {
+          coolAll(acct.models, "account limit", acct.seconds);
+          log(`${acct.what} reached (idle); cooling ${acct.models.length} route(s) for ${Math.round(acct.seconds / 60)} min`);
+        } else {
+          recordFailure(currentModel, `provider limit (idle): ${errType || "limit"}`);
+        }
+
+        const agent = last.agent || "build";
+        let next = isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
+        if (!allowed(next, "fallback", { ...loadZenithConfig(), routingProfile: "free-only" })) next = null;
+        if (next && cooldownState()[next]?.cooldown_until > Date.now() / 1000) next = null;
+        if (!next) next = nextModel(currentModel, agent, false);
+        if (!next || next === currentModel) {
+          log(`idle failover: no available fallback after ${currentModel}`);
+          return;
+        }
+
+        log(`idle failing over ${currentModel} -> ${next} (${errType || "limit"})`);
+        recentSwitch.set(ev.sessionID, { from: currentModel, to: next, at: Date.now() });
+        await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(next) });
+        if (api.session.synthetic) {
+          await api.session.synthetic({
+            sessionID: ev.sessionID,
+            text: `<system-reminder>Auto-failover: ${currentModel} hit its usage limit and switched to ${next}. Continue the user's request from where it stopped.</system-reminder>`,
+            metadata: { source: "auto-failover" },
+          });
+        }
+      } catch (err) {
+        log(`idle failover hook error: ${err.message}`);
       }
     });
   },

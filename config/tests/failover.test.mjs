@@ -168,3 +168,88 @@ test("content-safety rejections fail over within the attempt, skipping Claude ro
   expect(nextSafetyModel(chain[1], "build", chain, saver)).toBe(chain[0]);
   expect(nextSafetyModel(chain[1], "build", chain.slice(1), saver)).toBeNull();
 });
+
+test("ChatGPT subscription usage limit and Model is unavailable are detected and trigger account cooldown", async () => {
+  const { accountLimit, CHATGPT_LIMIT, MODEL_UNAVAILABLE } = await import("../plugins/auto-failover/index.js");
+  expect(CHATGPT_LIMIT.test("ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.")).toBe(true);
+  expect(CHATGPT_LIMIT.test('{"code":"subscription_sharing_usage_limit_exceeded"}')).toBe(true);
+  expect(MODEL_UNAVAILABLE.test("Upstream request failed: Model is unavailable.")).toBe(true);
+
+  const models = ["openai/gpt-6.3-astra", "openai/gpt-5.4", "opencode/muse-ember-1.1-free"];
+  const hit = accountLimit("ChatGPT usage limit reached.", models, new Date(), "openai/gpt-6.3-astra", "provider.chatgpt-limit");
+  expect(hit).not.toBeNull();
+  expect(hit.seconds).toBe(1800);
+  expect(hit.models).toEqual(["openai/gpt-6.3-astra", "openai/gpt-5.4"]);
+});
+
+test("auto-failover hooks switch away from openai/gpt-6.3-astra on provider.chatgpt-limit (retry and idle)", async () => {
+  const fs = await import("fs");
+  const cfgPath = new URL("../zenith-config.json", import.meta.url);
+  const hadCfg = fs.existsSync(cfgPath);
+  if (!hadCfg) {
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      version: 1, routingProfile: "subscription-saver",
+      providers: ["opencode", "omniroute", "openrouter"],
+      localModels: [], nonFreeModels: [], paidModels: [], paidActions: [],
+    }));
+  }
+  try {
+    const mod = (await import("../plugins/auto-failover/index.js")).default;
+    const hooks = new Map();
+    const switched = [];
+    const synthetics = [];
+    const api = {
+      session: {
+        hook: (name, fn) => hooks.set(name, fn),
+        switchModel: async (arg) => switched.push(arg),
+        synthetic: async (arg) => synthetics.push(arg),
+        context: async () => [
+          { type: "user", id: "u1", text: "continue" },
+          {
+            type: "assistant",
+            id: "a1",
+            agent: "build",
+            finish: "error",
+            model: { providerID: "openai", id: "gpt-6.3-astra" },
+            error: {
+              type: "provider.chatgpt-limit",
+              status: 200,
+              message: "ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.",
+              response: { body: '{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}' },
+            },
+          },
+        ],
+      },
+    };
+    mod.setup(api);
+    expect(hooks.has("retry")).toBe(true);
+    expect(hooks.has("experimental.idle")).toBe(true);
+
+    // 1. Retry hook fires on attempt 1 with status 200 + provider.chatgpt-limit
+    const decision = { retry: false, delay: 999 };
+    await hooks.get("retry")({
+      sessionID: "ses_chatgpt_retry",
+      agent: "build",
+      attempt: 1,
+      model: { providerID: "openai", id: "gpt-6.3-astra" },
+      error: { type: "provider.chatgpt-limit", status: 200, message: "ChatGPT usage limit reached." },
+      decision,
+    });
+    expect(switched.length).toBe(1);
+    expect(switched[0].model.providerID).not.toBe("openai");
+    expect(decision.retry).toBe(true);
+
+    // 2. Idle hook safety net fires when OpenCode skips retry on non-retryable chatgpt-limit, and does not loop
+    await hooks.get("experimental.idle")({ sessionID: "ses_chatgpt_idle" });
+    expect(switched.length).toBe(2);
+    expect(switched[1].model.providerID).not.toBe("openai");
+    expect(synthetics.length).toBe(1);
+
+    // Calling idle again for the exact same assistant message ID does not loop
+    await hooks.get("experimental.idle")({ sessionID: "ses_chatgpt_idle" });
+    expect(switched.length).toBe(2);
+    expect(synthetics.length).toBe(1);
+  } finally {
+    if (!hadCfg) fs.rmSync(cfgPath, { force: true });
+  }
+});
