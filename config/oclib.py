@@ -22,16 +22,17 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 import urllib.parse
-from datetime import datetime, timezone
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
 
-try:  # POSIX
-    import fcntl
-except ImportError:  # Windows
-    fcntl = None
+if sys.platform == "win32":
     import msvcrt
+else:
+    import fcntl
 
 IS_WINDOWS = os.name == "nt"
 
@@ -71,6 +72,9 @@ NO_WINDOW: dict[str, Any] = {"creationflags": getattr(subprocess, "CREATE_NO_WIN
 CATEGORIES = ("build", "plan", "explore", "review", "quick")
 
 # agent markdown file -> category
+# Primary agents carry no model pin: they inherit the session model the user picked
+# (paid or free), so commands like /goal never force-switch to the ladder head.
+PRIMARY_AGENTS = {"build.md", "quick.md"}
 AGENT_ROLES = {
     "build.md": "build",
     "build-error-resolver.md": "build",
@@ -102,7 +106,7 @@ def _locked(path: str):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     lock_path = path + ".lock"
     with open(lock_path, "a+") as fh:
-        if fcntl is not None:
+        if sys.platform != "win32":
             fcntl.flock(fh, fcntl.LOCK_EX)
             try:
                 yield
@@ -245,6 +249,8 @@ def load_ladders() -> dict:
 
 def save_ladders(data: dict) -> None:
     data["updated"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    if data.get("paid", {}).get("categories", {}).get("build"):
+        data["paid"]["at"] = data["updated"]
     with _locked(LADDERS_PATH):
         atomic_write_json(LADDERS_PATH, data)
 
@@ -283,12 +289,15 @@ def routing_policy() -> dict:
 
 def route_allowed(model: str, action: str, policy: dict) -> bool:
     model = model.partition("#")[0]
-    if policy.get("version") != 1 or "/" not in model:
+    if type(policy.get("version")) is not int or policy["version"] != 1 or "/" not in model:
         return False
     provider = model.partition("/")[0]
     free = model in policy.get("localModels", []) or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model))
     if free:
-        return action != "background" or provider in policy.get("providers", [])
+        providers = policy.get("providers", [])
+        return provider in providers or (action in ("fallback", "subagent") and (
+            model in policy.get("localModels", []) or (policy.get("routingProfile") == "subscription-saver"
+            and "opencode" in providers and provider == "openrouter")))
     if provider not in policy.get("providers", []):
         return False
     actions = {"balanced": ("subagent",), "maximum-quality": ("subagent", "fallback"),
@@ -298,7 +307,7 @@ def route_allowed(model: str, action: str, policy: dict) -> bool:
 
 
 def is_free(model: str) -> bool:
-    return model.endswith("-free") or ":free" in model
+    return bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model))
 
 
 def free_models(models: list[str] | None = None) -> list[str]:
@@ -316,6 +325,8 @@ def sync_agents(ladders: dict | None = None) -> int:
     policy = routing_policy()
     changed = 0
     for filename, cat in AGENT_ROLES.items():
+        if filename in PRIMARY_AGENTS:
+            continue
         path = os.path.join(AGENTS_DIR, filename)
         if not os.path.isfile(path):
             continue
@@ -342,7 +353,8 @@ def sync_config_models(ladders: dict | None = None) -> None:
     policy = routing_policy()
 
     def mutate(cfg: dict) -> None:
-        for field, category, action in (("model", "build", "fallback"), ("small_model", "quick", "background")):
+        # Permission to retry one session must not authorize future sessions.
+        for field, category, action in (("model", "build", "default"), ("small_model", "quick", "background")):
             chain = ladders["categories"].get(category, [])
             if field == "model" and cfg.get(field) and cfg[field] not in chain:
                 continue
@@ -624,7 +636,7 @@ def free_limit_since(since: float) -> bool:
             return True
         try:
             ts = datetime.strptime(m.group(1)[:19], "%Y-%m-%dT%H:%M:%S") \
-                .replace(tzinfo=timezone.utc).timestamp()
+                .replace(tzinfo=UTC).timestamp()
         except Exception:
             return True
         return ts >= since - 1
@@ -732,15 +744,14 @@ def autocommit_models(reason: str = "routing") -> list[str]:
             if path == "ladders.json":
                 picks.append(path)
             elif path == "opencode.json" or (path.startswith("agents/") and path.endswith(".md")):
-                lines = [l for l in _git("diff", "-U0", "--", path).stdout.splitlines()
-                         if l[:1] in "+-" and not l.startswith(("+++", "---"))]
-                if lines and all(_MODEL_LINE_RE.match(l) for l in lines):
+                lines = [line for line in _git("diff", "-U0", "--", path).stdout.splitlines()
+                         if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+                if lines and all(_MODEL_LINE_RE.match(line) for line in lines):
                     picks.append(path)
         if not picks:
             return []
         _git("add", "--", *picks)
-        r = _git("-c", "user.name=opencode-harness", "-c", "user.email=harness@localhost",
-                 "commit", "-q", "--no-verify", "-m", f"auto: {reason} model update", "--", *picks)
+        r = _git("commit", "-q", "-m", f"auto: {reason} model update", "--", *picks)
         if r.returncode != 0:
             _git("reset", "-q", "--", *picks)
             return []

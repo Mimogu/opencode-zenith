@@ -30,12 +30,13 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oclib  # noqa: E402
+import oclib
 
 POLL_SECONDS = 60
 MEMORY_INDEX_SECONDS = 600
 LOCATION_IDLE_SECONDS = 1800  # a folder with no session activity this long gets its MCP servers closed
 PROBE_INTERVAL = 900   # per model
+AFFINITY_S = 600       # keep a working default briefly instead of flapping back instantly
 MAX_PROBES = 3         # per loop, so a recovering provider cannot burn quota in a burst
 PROBE_TIMEOUT = 90
 CAP_LOOKBACK = 1800    # a free-limit marker this recent means the cap is still on
@@ -65,7 +66,9 @@ def is_opencode_free(model: str) -> bool:
 
 
 def probe(model: str) -> str:
-    """'ok', 'fail' or 'capped'."""
+    """Re-check authorization at dispatch, including manual probe invocations."""
+    if not oclib.route_allowed(model, "background", oclib.routing_policy()):
+        return "blocked"
     os.makedirs(PROBE_DIR, exist_ok=True)
     r = oclib.run_model(model, "Reply with the single word OK.", PROBE_DIR,
                         timeout=PROBE_TIMEOUT, agent="build")
@@ -83,6 +86,7 @@ class State:
         self.last_probe: dict[str, float] = {}
         self.last_cap_probe = 0.0  # the cap is account-wide: one probe per PROBE_INTERVAL in total
         self.last_effective: dict[str, str] = {}
+        self.effective_since: dict[str, float] = {}
         self.slow_until: dict[str, float] = {}
         self.strong_down_since = 0.0
         self.strong_alerted = False
@@ -101,13 +105,18 @@ def backoff_over(model: str, ledger: dict, now: float) -> bool:
     return now >= float((ledger.get(model) or {}).get("cooldown_until", 0) or 0)
 
 
-def pick(chain: list[str], st: State, ledger: dict, now: float | None = None) -> str:
+def pick(chain: list[str], st: State, ledger: dict, now: float | None = None, current: str = "", since: float = 0) -> str:
     now = now or time.time()
+    # Bounded session affinity: keep a working, fast default briefly (its prompt cache
+    # stays warm) instead of flapping back the moment a higher route recovers.
+    if current in chain and usable(current, st, ledger) and st.slow_until.get(current, 0) <= now \
+            and 0 <= now - since < AFFINITY_S:
+        return current
     for fast_only in (True, False):  # a slow model only when nothing else is usable
         for m in chain:
             if usable(m, st, ledger) and not (fast_only and st.slow_until.get(m, 0) > now):
                 return m
-    return chain[0] if chain else ""
+    return ""  # keep existing defaults while all routes are unavailable
 
 
 def mark_slow(st: State, now: float, recent: dict[str, float]) -> None:
@@ -176,7 +185,7 @@ def check_strong(st: State, cfg: dict, ledger: dict, now: float) -> None:
         if expired:
             st.strong_probe_at = now
             said = gateway_says(expired[0])
-            if said.startswith("answered:") and re.search(r"\bOK\b", said, re.I):
+            if said.startswith("answered:") and re.search(r"\bOK\b", said, re.IGNORECASE):
                 oclib.ledger_record(expired[0], True)
                 ledger = {k: v for k, v in ledger.items() if k != expired[0]}
                 oclib.log("sentinel", f"strong probe: {expired[0]} {said[:60]}; cleared from the ledger")
@@ -223,17 +232,17 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
     except Exception as exc:
         oclib.log("sentinel", f"strong check error: {exc!r}")
     mark_slow(st, now, oclib.step_latency(now - SLOW_WINDOW, SLOW_MIN_STEPS))
-    effective = {cat: pick(cats.get(cat) or [], st, ledger, now) for cat in oclib.CATEGORIES}
+    effective = {cat: pick(cats.get(cat) or [], st, ledger, now, st.last_effective.get(cat, ""), st.effective_since.get(cat, 0)) for cat in oclib.CATEGORIES}
 
     # failback: probe the best-ranked models currently being skipped
     wanted: list[str] = []
     for cat in oclib.CATEGORIES:
         chain = cats.get(cat) or []
         eff = effective.get(cat)
-        if eff in chain:
-            for m in chain[:chain.index(eff)]:
-                if m not in wanted:
-                    wanted.append(m)
+        skipped = chain[:chain.index(eff)] if eff in chain else chain
+        for m in skipped:
+            if m not in wanted and not usable(m, st, ledger):
+                wanted.append(m)
     probes = 0
     capped_probe_done = False
     for m in wanted:
@@ -242,7 +251,7 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
         if now - st.last_probe.get(m, 0) < PROBE_INTERVAL:
             continue
         capped_free = st.capped and is_opencode_free(m)
-        if not capped_free and not backoff_over(m, ledger, now):
+        if usable(m, st, ledger) or not backoff_over(m, ledger, now):
             continue  # still inside its backoff
         if capped_free:
             if capped_probe_done or now - st.last_cap_probe < PROBE_INTERVAL:
@@ -252,10 +261,12 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
         st.last_probe[m] = now
         probes += 1
         res = probe(m)
-        if res == "capped":
+        if res == "capped" and is_opencode_free(m):
             st.capped = True
+            st.last_cap_probe = now
             oclib.log("sentinel", f"probe {m}: free tier still capped")
         elif res == "ok":
+            ledger.pop(m, None)
             if is_opencode_free(m) and st.capped:
                 st.capped = False
                 st.cap_cleared_at = now
@@ -265,15 +276,16 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
             oclib.log("sentinel", f"probe {m}: still failing")
     if probes:
         ledger = oclib.load_ledger()
-        effective = {cat: pick(cats.get(cat) or [], st, ledger, now) for cat in oclib.CATEGORIES}
+        effective = {cat: pick(cats.get(cat) or [], st, ledger, now, st.last_effective.get(cat, ""), st.effective_since.get(cat, 0)) for cat in oclib.CATEGORIES}
 
-    apply(effective, ladders, cfg, st)
+    apply(effective, ladders, cfg, st, now)
     return effective
 
 
-def apply(effective: dict[str, str], ladders: dict, cfg: dict, st: State) -> None:
-    if effective == st.last_effective and cfg.get("model") == effective.get("build") \
-            and cfg.get("small_model") == effective.get("quick"):
+def apply(effective: dict[str, str], ladders: dict, cfg: dict, st: State, now: float = 0) -> None:
+    need_sync = any(effective.get(cat) and cfg.get(field) != effective[cat]
+                    for field, cat in (("model", "build"), ("small_model", "quick")))
+    if effective == st.last_effective and not need_sync:
         return
     rotated = {
         **ladders,
@@ -282,10 +294,12 @@ def apply(effective: dict[str, str], ladders: dict, cfg: dict, st: State) -> Non
                        if effective.get(cat)},
     }
     oclib.sync_agents(rotated)
-    if cfg.get("model") != effective.get("build") or cfg.get("small_model") != effective.get("quick"):
+    if need_sync:
         oclib.sync_config_models(rotated)
     for cat, m in effective.items():
         prev = st.last_effective.get(cat)
+        if prev != m:
+            st.effective_since[cat] = now or time.time()
         if prev and prev != m:
             head = (ladders["categories"].get(cat) or [m])[0]
             direction = "back to head" if m == head else "failover"

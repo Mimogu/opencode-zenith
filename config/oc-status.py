@@ -10,7 +10,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oclib  # noqa: E402
+import oclib
 
 
 def sh(cmd: list[str]) -> str:
@@ -53,13 +53,16 @@ def main() -> int:
         pass
     print(f"gateway    OmniRoute: {'healthy (127.0.0.1:20128)' if omni_ok else 'UNREACHABLE'}")
 
-    print("\ncategory   lead                                  chain")
+    policy = oclib.routing_policy()
+    print(f"\nrouting    {policy.get('routingProfile', 'invalid: blocked')}")
+    print("category   allowed lead                          eligible / listed -> cross-provider fallback")
     print("-" * 78)
     for cat in oclib.CATEGORIES:
-        chain = ladders["categories"].get(cat) or []
+        listed = ladders["categories"].get(cat) or []
+        chain = list(dict.fromkeys(m for m in listed if oclib.route_allowed(m, "fallback", policy)))
         lead = chain[0] if chain else "-"
-        fallback = next((m for m in chain if not m.startswith("opencode/")), "-")
-        print(f"{cat:<10} {lead:<37} {len(chain)} models -> {fallback}")
+        fallback = next((m for m in chain if m.partition("/")[0] != lead.partition("/")[0]), "-")
+        print(f"{cat:<10} {lead:<37} {len(chain)} / {len(listed)} -> {fallback}")
 
     pinned = " [PINNED]" if cfg.get("pin_model") else ""
     hours = [m for m in ("build", "plan", "explore", "review", "quick")
@@ -72,7 +75,7 @@ def main() -> int:
     if live:
         print("\ncooldown")
         for m, v in sorted(live):
-            print(f"  {m:<50} {int(v['cooldown_until'] - now):>5}s  {v.get('last_error','')[:40]}")
+            print(f"  {m:<50} {int(v['cooldown_until'] - now):>5}s")
     else:
         print("\ncooldown   none")
 
@@ -103,7 +106,7 @@ def memory_status() -> None:
     print("\nmemory")
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        q = lambda sql: con.execute(sql).fetchone()[0]  # noqa: E731
+        q = lambda sql: con.execute(sql).fetchone()[0]
         active = "superseded_by IS NULL AND deleted = 0"
         auto = q(f"SELECT count(*) FROM facts WHERE {active} AND origin = 'auto-extracted'")
         print(f"  facts      {q(f'SELECT count(*) FROM facts WHERE {active}')} active ({auto} auto-extracted), "
@@ -124,6 +127,8 @@ def memory_status() -> None:
     try:
         sys.path.insert(0, os.path.join(oclib.CONFIG_DIR, "lib"))
         import agy_recall as R
+        if not R.extraction_allowed():
+            print("  policy     gateway fact extraction blocked; local recall/indexing unaffected")
         cal = R.calibration()
         m = cal.get("measured", {})
         print(f"  model      {R.EMBED_MODEL}  thresholds fact/session {cal['fact_min']}/{cal['episode_min']}"
@@ -143,7 +148,7 @@ def memory_status() -> None:
         if ms:
             ms.sort()
             print(f"  decisions  last {len(ms)}: p50 {statistics.median(ms):.0f} ms, p95 {ms[int(len(ms) * .95) - 1] if len(ms) > 1 else ms[0]} ms")
-        learned = sum(1 for l in lines if "learned:" in l)
+        learned = sum(1 for line in lines if "learned:" in line)
         pruned = [int(x) for x in re.findall(r"pruned ~(\d+) tok", "\n".join(lines))]
         if pruned or learned:
             print(f"  savings    pruned ~{sum(pruned)} tok over {len(pruned)} turns; {learned} skill prompts learned")

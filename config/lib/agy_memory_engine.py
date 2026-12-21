@@ -4,12 +4,12 @@ AGY Upgraded Memory Engine (L2 / L3 / Archive Hierarchy)
 Additive, zero-disruption memory layer for OpenCode.
 """
 
+import contextlib
+import math
 import os
 import re
-import math
 import sqlite3
-import time
-from typing import List, Dict, Any, Optional
+from typing import Any
 
 # Strict write-time secret scanning patterns
 SECRET_REGEXES = [
@@ -28,7 +28,7 @@ VALID_ORIGINS = ["user-statement", "verified-fact", "old-memory-import", "auto-e
 # own recommendation is not a fact. Both were once stored as "user-statement" and recalled later.
 VOLATILE_RE = re.compile(
     r"\b(in stock|out of stock|back in stock|sold out|recommended (purchase|buy)|i recommend|best (deal|price)|"
-    r"\d[\d,.]*\s?(egp|usd|eur|gbp|le|l\.e\.|جنيه)\b|(egp|usd|\$|€|£)\s?\d)", re.I)
+    r"\d[\d,.]*\s?(egp|usd|eur|gbp|le|l\.e\.|جنيه)\b|(egp|usd|\$|€|£)\s?\d)", re.IGNORECASE)
 
 
 def check_write(args: dict) -> str | None:
@@ -64,8 +64,6 @@ def is_secret(text: str) -> bool:
             return True
     return False
 
-import contextlib
-
 @contextlib.contextmanager
 def connection_scope(db_path: str):
     conn = sqlite3.connect(db_path)
@@ -94,7 +92,7 @@ DEFAULT_STAGE1_ALLOWLIST = [
 ]
 
 class AGYMemoryEngine:
-    def __init__(self, data_dir: str, fallback_db_path: Optional[str] = None):
+    def __init__(self, data_dir: str, fallback_db_path: str | None = None):
         self.data_dir = data_dir
         os.makedirs(self.data_dir, exist_ok=True)
         self.db_path = os.path.join(self.data_dir, "l2_memory.db")
@@ -222,6 +220,8 @@ class AGYMemoryEngine:
                 VALUES (?, ?, ?, ?, ?, ?)
             """, (domain, title, content, content_hash, origin, verified))
             fact_id = c.lastrowid
+            if fact_id is None:
+                raise sqlite3.DatabaseError("Missing inserted fact ID")
             c.execute("INSERT INTO audit_log (fact_id, action, details) VALUES (?, 'insert', ?)",
                       (fact_id, f"Added fact under domain '{domain}' as {origin}"
                                 + (f"; evidence: {evidence[:500]}" if evidence else "")))
@@ -246,6 +246,8 @@ class AGYMemoryEngine:
                 VALUES (?, ?, ?, ?, ?, ?)
             """, (new_domain, new_title, new_content, content_hash, origin, verified))
             new_id = c.lastrowid
+            if new_id is None:
+                raise sqlite3.DatabaseError("Missing replacement fact ID")
 
             c.execute("UPDATE facts SET superseded_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (new_id, old_id))
             # a core (L1-approved) fact stays core when it is updated: 2026-11-18 the laptop fact (#70 core,
@@ -273,7 +275,7 @@ class AGYMemoryEngine:
                 return True
             return False
 
-    def search(self, query: str, domain: Optional[str] = None, limit: int = 5) -> List[Dict[str, Any]]:
+    def search(self, query: str, domain: str | None = None, limit: int = 5) -> list[dict[str, Any]]:
         """
         Hybrid recall over active L2 facts: BM25 + embedding cosine fused by
         reciprocal rank (agy_recall.hybrid_facts). Keyword-only when Ollama is
@@ -299,7 +301,7 @@ class AGYMemoryEngine:
         except Exception:
             return self._fallback_search(query, limit)
 
-    def _fallback_search(self, query: str, limit: int) -> List[Dict[str, Any]]:
+    def _fallback_search(self, query: str, limit: int) -> list[dict[str, Any]]:
         """Queries old basic-memory or agent-memory database as read-only fallback, filtering secrets."""
         if not self.fallback_db_path or not os.path.exists(self.fallback_db_path):
             return []
@@ -326,7 +328,7 @@ class AGYMemoryEngine:
         except Exception:
             return []
 
-    def format_untrusted_frame(self, results: List[Dict[str, Any]]) -> str:
+    def format_untrusted_frame(self, results: list[dict[str, Any]]) -> str:
         """Frames retrieved facts safely to prevent prompt injection hijacking."""
         if not results:
             return "No matching memories found."
@@ -339,7 +341,7 @@ class AGYMemoryEngine:
         formatted.append("</retrieved-memory-context>")
         return "\n".join(formatted)
 
-    def import_old_memory(self, basic_memory_db: str, agent_memory_db: Optional[str] = None, allowlist_titles: Optional[List[str]] = None, filter_repetitive_stubs: bool = True) -> Dict[str, Any]:
+    def import_old_memory(self, basic_memory_db: str, agent_memory_db: str | None = None, allowlist_titles: list[str] | None = None, filter_repetitive_stubs: bool = True) -> dict[str, Any]:
         """
         Imports existing facts from old memory sources into L2/Archive strictly read-only and immutable.
         Guarantees IDEMPOTENCE and STRICT ALLOWLISTING:
@@ -426,9 +428,7 @@ class AGYMemoryEngine:
                         domain = "general"
                         if "gamedev" in file_path.lower() or "godot" in content.lower():
                             domain = "gamedev"
-                        elif "code" in file_path.lower() or "setup" in file_path.lower():
-                            domain = "coding"
-                        elif "test" in file_path.lower():
+                        elif "code" in file_path.lower() or "setup" in file_path.lower() or "test" in file_path.lower():
                             domain = "coding"
                         elif "doc" in file_path.lower():
                             domain = "documents"

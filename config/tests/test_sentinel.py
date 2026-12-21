@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from unittest.mock import patch
 
 CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CFG)
@@ -150,8 +151,29 @@ class SentinelTest(unittest.TestCase):
         sentinel.tick(self.st, now=1000)
         self.assertEqual(self.env.agents, {})
 
+    def test_affinity_never_keeps_a_cooling_model(self):
+        st = sentinel.State()
+        self.assertEqual(sentinel.pick([F1, F2], st, {}, 1000, F2, 900), F2)
+        self.assertEqual(sentinel.pick([F1, F2], st, {}, 1000, F2, 0), F1)
+        self.assertEqual(sentinel.pick([F1, F2], st, {F2: {}}, 1000, F2, 900), F1)
+
 
 class RoutingPolicyTest(unittest.TestCase):
+    def test_direct_probe_rechecks_background_consent(self):
+        with patch.object(oclib, "routing_policy", return_value={}), \
+                patch.object(oclib, "run_model") as run, patch.object(oclib, "ledger_record") as record:
+            self.assertEqual(sentinel.probe("other/model"), "blocked")
+            run.assert_not_called()
+            record.assert_not_called()
+
+    def test_local_profile_never_uses_free_cloud(self):
+        policy = {"version": 1, "routingProfile": "subscription-saver",
+                  "providers": ["local"], "localModels": ["local/test"]}
+        for action in ("fallback", "subagent", "background", "default"):
+            self.assertFalse(oclib.route_allowed(F1, action, policy))
+            self.assertFalse(oclib.route_allowed(OR, action, policy))
+            self.assertTrue(oclib.route_allowed("local/test", action, policy))
+
     def test_saver_blocks_unknown_and_paid_even_when_requested(self):
         policy = {"version": 1, "routingProfile": "subscription-saver", "providers": ["opencode", "other"],
                   "paidModels": ["other/model"], "paidActions": ["background"], "localModels": []}

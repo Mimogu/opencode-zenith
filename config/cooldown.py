@@ -19,7 +19,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oclib  # noqa: E402
+import oclib
 
 
 def print_status() -> None:

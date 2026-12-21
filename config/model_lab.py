@@ -54,8 +54,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oclib  # noqa: E402
-import lab_tasks  # noqa: E402
+import lab_tasks
+import oclib
 
 # --------------------------------------------------------------------- suite
 
@@ -409,6 +409,16 @@ def candidates(args) -> list[str]:
         pool += declared(prov)
     if args.include_paid or settings.get("test_paid"):
         pool += [m for m in all_models if m.startswith("opencode/") and not oclib.is_free(m)]
+    else:
+        # Paid-ranking models are scored from public results only; never bench them.
+        paid = {m for ch in (ladders.get("paid", {}).get("categories", {})).values() for m in ch}
+        pool = [m for m in pool if m not in paid]
+    # Automatically detected free routes of enabled providers join the bench pool.
+    try:
+        snap = oclib.load_json(os.path.join(oclib.STATE_DIR, "adaptive.json"), {}) or {}
+        pool += [m for m in snap.get("free", []) if provider(m) in providers]
+    except Exception:
+        pass
 
     live = set(all_models)
     return dedupe([m for m in pool if m in live and m not in NON_CHAT and not NON_CHAT_RE.search(m)])
@@ -590,9 +600,26 @@ SPEED_CAP_S = 40.0
 SPEED_WEIGHT = {"build": 0.3, "plan": 0.3, "explore": 0.3, "review": 0.3, "quick": 0.6}  # points per second
 
 
+def paid_section(ranked, unknown, at):
+    order = [r["model"] for r in (ranked or [])]
+    seen = set(order)
+    order += [m for m in (unknown or []) if m not in seen and not NON_CHAT_RE.search(m)]
+    return {"categories": {cat: list(order) for cat in oclib.CATEGORIES},
+            "unknown": list(unknown or []), "at": at if order else None}
+
+
+def apply_paid_only(ranked, unknown):
+    """Write just the paid ranking (no bench scores exist this round)."""
+    ladders = oclib.load_ladders()
+    ladders["paid"] = paid_section(ranked, unknown, ladders.get("updated"))
+    oclib.save_ladders(ladders)
+    return ladders
+
+
 def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
                   catalog: set[str] | None = None, meta: dict | None = None,
-                  steps: dict[str, float] | None = None) -> dict:
+                  steps: dict[str, float] | None = None, paid_ranked=None,
+                  unknown=None, observed=None, free_detected=None) -> dict:
     """One ranking per category across every provider. A model's rank is its
     measured score minus a latency penalty plus its provider's bias, so a free
     OpenCode model wins near-ties but a clearly better gateway model can lead.
@@ -622,7 +649,8 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
                 base -= lat * (0.35 if cat == "quick" else 0.05)
             if base <= 0:
                 continue
-            ranked.append((round(base + bias.get(provider(model), 0.0), 2), model))
+            delta = (observed or {}).get(model, {}).get("delta", 0)
+            ranked.append((round(base + delta + bias.get(provider(model), 0.0), 2), model))
         ranked.sort(key=lambda x: (-x[0], prior.get(x[1], 999), x[1]))
 
         chain = [m for _, m in ranked]
@@ -632,11 +660,15 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
         seen = set(chain)
         chain += sorted(m for m in known if m not in seen and m not in scores and m in live
                         and m.startswith("opencode/") and oclib.is_free(m))
+        seen = set(chain)
+        # automatically detected free routes (zero-cost meta / declared lab routes) sort in too
+        chain += [m for m in (free_detected or []) if m not in seen and m in live]
         ladders["categories"][cat] = chain
 
     ladders["scores"] = {
         m: {"per_category": s, **facts.get(m, {})} for m, s in scores.items()
     }
+    ladders["paid"] = paid_section(paid_ranked, unknown, None)
     if meta:
         merged = dict(ladders.get("meta") or {})
         merged.update({m: meta[m] for m in scores if m in meta})
@@ -784,12 +816,30 @@ def main() -> int:
                        "quota_hit": quota_any, "spent": total_spent, "plans": all_plans,
                        "scores": scores, "facts": facts}, f, indent=2)
 
+    # Paid ranking refresh (public scores only, no model calls). Runs with the
+    # free round and must never block it: any failure keeps the old snapshot.
+    snapshot = {}
+    if not args.no_apply:
+        try:
+            import adaptive
+            adaptive.refresh()
+            snapshot = oclib.load_json(adaptive.FILE, {}) or {}
+            oclib.log("model_lab", f"paid ranking: {len(snapshot.get('ranked', []))} scored, "
+                                   f"{len(snapshot.get('unknown', []))} unscored")
+        except Exception as exc:
+            oclib.log("model_lab", f"paid ranking refresh skipped: {exc!r}")
+            snapshot = oclib.load_json(os.path.join(oclib.STATE_DIR, "adaptive.json"), {}) or {}
+
     if not all_plans and not args.rerank:
-        oclib.log("model_lab", "nothing is due this round — ladders untouched")
+        oclib.log("model_lab", "nothing is due this round — applying paid ranking only")
+        if not args.no_apply:
+            apply_paid_only(snapshot.get("ranked", []), snapshot.get("unknown", []))
         return 0
 
     if not scores:
-        oclib.log("model_lab", "no measurements yet — ladders untouched")
+        oclib.log("model_lab", "no measurements yet — applying paid ranking only")
+        if not args.no_apply:
+            apply_paid_only(snapshot.get("ranked", []), snapshot.get("unknown", []))
         return 0
 
     if args.no_apply:
@@ -801,7 +851,11 @@ def main() -> int:
         oclib.log("model_lab", "models.dev unreachable — keeping previous context metadata")
         meta = oclib.load_ladders().get("meta") or {}
 
-    ladders = apply_ladders(scores, facts, alive, set(pool), meta)
+    ladders = apply_ladders(scores, facts, alive, set(pool), meta, steps=None,
+                            paid_ranked=snapshot.get("ranked", []),
+                            unknown=snapshot.get("unknown", []),
+                            observed=snapshot.get("observed", {}),
+                            free_detected=snapshot.get("free", []))
     oclib.sync_agents(ladders)
     oclib.sync_config_models(ladders)
     oclib.autocommit_models("lab")
