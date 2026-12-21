@@ -25,8 +25,8 @@ import { spawnSync, execFile } from "child_process";
 import { createRequire } from "module";
 const require = createRequire(import.meta.url);
 import { begin as gateBegin, tryClaim, claimedSince, waitDone } from "../context-engine/nudge-gate.mjs";
-import { isPinned, strongModel, toModel } from "../context-engine/strong-model.mjs";
-import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { isPinned, isStrong, strongModel, toModel } from "../context-engine/strong-model.mjs";
+import { allowed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import { notifyReview } from "../context-engine/notify.mjs";
 export { strongModel };
 
@@ -170,7 +170,12 @@ export function withCompaction(messages) {
 const expand = (p) => (p.startsWith("~") ? path.join(os.homedir(), p.slice(1)) : p);
 
 export const CANCEL_REQUEST = /^\s*(?:ok\s+)?(?:stop|cancel|abort|never\s*mind|leave it|quit|exit|don'?t bother|forget it)\b/i;
-export const NO_REVIEW = /(?:^|\s)#noreview\b/i;
+
+/** Review only weak free models: strong or paid models skip verify-claims automatically. */
+export function shouldSkipReview(model, cfg = loadZenithConfig()) {
+  if (!model || typeof model !== "string") return false;
+  return isStrong(model, cfg) || isPaidModel(model, cfg);
+}
 
 /** messages: session.context() list. Returns null (fine) or { claims, problems[] }. */
 export function check(messages, { stat = (p) => fs.statSync(p), slackMs = 3000 } = {}) {
@@ -188,7 +193,8 @@ export function check(messages, { stat = (p) => fs.statSync(p), slackMs = 3000 }
 
   // "what did you change?" is answered from earlier turns: judge against the whole session then
   const userText = String(turn[0]?.text || "");
-  if (CANCEL_REQUEST.test(userText) || NO_REVIEW.test(userText)) return null;
+  if (CANCEL_REQUEST.test(userText)) return null;
+  if (shouldSkipReview(currentModel(turn))) return null;
   // A question asked nothing to be changed, and "Fixed: the minimum makespan is 10" names no action:
   // only a status word. 2026-11-24 that reply to a scheduling puzzle was sent back and the agent wrote
   // a pointless answer file to "comply". Claims with a change verb, a path or "I …" are still checked.
@@ -552,7 +558,8 @@ export function transcript(turn) {
 
 export function needsReview(turn) {
   const req = turn.find((m) => m?.type === "user")?.text || "";
-  if (CANCEL_REQUEST.test(req) || NO_REVIEW.test(req)) return false;
+  if (CANCEL_REQUEST.test(req)) return false;
+  if (shouldSkipReview(currentModel(turn))) return false;
   const last = turn.filter((m) => m?.type === "assistant").at(-1);
   if (!last || SKIP_AGENTS.has(last.agent)) return false;
   const text = (last.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
@@ -852,10 +859,17 @@ export default {
         const key = `${ev.sessionID}:${messages[userIdx]?.id}`;
         const n = rounds.get(key) || 0;
         const userReq = String(messages[userIdx]?.text || "");
-        if (CANCEL_REQUEST.test(userReq) || NO_REVIEW.test(userReq)) {
+        if (CANCEL_REQUEST.test(userReq)) {
           if (escalated.has(key)) await switchBack(ev.sessionID, "turn done");
           await settled(ev.sessionID, startedAt, "none");
-          log(`${ev.sessionID} ok: review skipped by user request (${NO_REVIEW.test(userReq) ? "#noreview" : "cancel"})`);
+          log(`${ev.sessionID} ok: review skipped by user request (cancel)`);
+          return;
+        }
+        const cur = currentModel(messages);
+        if (shouldSkipReview(cur)) {
+          if (escalated.has(key)) await switchBack(ev.sessionID, "turn done");
+          await settled(ev.sessionID, startedAt, "none");
+          log(`${ev.sessionID} ok: review skipped for strong/paid model (${cur})`);
           return;
         }
         const r = check(messages);

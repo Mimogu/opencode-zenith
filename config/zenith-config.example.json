@@ -3,6 +3,7 @@
   "routingProfile": "subscription-saver",
   "providers": ["opencode"],
   "localModels": [],
+  "nonFreeModels": [],
   "paidModels": [],
   "paidActions": [],
   "cacheAwarePruning": true,

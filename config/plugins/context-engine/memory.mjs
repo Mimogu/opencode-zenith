@@ -32,6 +32,23 @@ const clip = (s, n) => {
   return t.length <= n ? t : t.slice(0, n - 1) + "…";
 };
 
+const GENERIC_DIRS = new Set(["", "home", "mimogu", "tmp", "var", "users", "desktop", "documents", "downloads", "projects"]);
+const dirBase = (d) => {
+  const s = String(d || "").replace(/[\\/]+$/, "");
+  const b = s.split(/[\\/]/).pop()?.toLowerCase() || "";
+  return b.length >= 4 && !GENERIC_DIRS.has(b) ? b : "";
+};
+const recencyWeight = (tsMs) => {
+  if (!tsMs || !Number.isFinite(tsMs)) return 1;
+  const ageDays = Math.max(0, (Date.now() - tsMs) / 86_400_000);
+  return 0.88 + 0.12 * Math.exp(-ageDays / 60);
+};
+const parseTs = (v) => {
+  if (typeof v === "number") return v > 1e11 ? v : v * 1000;
+  const t = Date.parse(String(v || ""));
+  return Number.isFinite(t) ? t : 0;
+};
+
 export class Recall {
   constructor(dbPath) {
     this.path = dbPath;
@@ -83,11 +100,13 @@ export class Recall {
   }
 
   /** { facts, episodes, core, semantic } for a user message. */
-  async recall(query, { sessionID = "" } = {}) {
+  async recall(query, { sessionID = "", directory = "" } = {}) {
     if (!this.load()) return { facts: [], episodes: [], core: [], semantic: false };
     // greetings and one-word follow-ups embed generically and match noise
     if (tokenize(query).length < 2) return { facts: [], episodes: [], core: this.core, semantic: false };
-    const key = `${query.slice(0, 2000)}\u0000${sessionID}`;
+    const normDir = String(directory || "").replace(/[\\/]+$/, "");
+    const projName = dirBase(normDir);
+    const key = `${query.slice(0, 2000)}\u0000${sessionID}\u0000${normDir}`;
     if (this.cache.has(key)) return this.cache.get(key);
 
     const qvec = await embedQuery(query);
@@ -101,13 +120,23 @@ export class Recall {
     const add = (id, rank) => fused.set(id, (fused.get(id) || 0) + 1 / (60 + rank));
     const cos = new Map();
     let epScored = [];
+    const sameProjectEp = (e) => {
+      if (!normDir || !e?.directory) return false;
+      const ed = String(e.directory).replace(/[\\/]+$/, "");
+      return ed === normDir || (projName && dirBase(ed) === projName);
+    };
     if (qvec) {
       kwFacts.slice(0, 20).forEach((k, rank) => add(k.id, rank));
       const scored = this.facts.filter((f) => f.vec).map((f) => [dot(qvec, f.vec), f.id]).sort((a, b) => b[0] - a[0]);
       scored.forEach(([c, id]) => cos.set(id, c));
       scored.slice(0, 20).forEach(([, id], rank) => add(id, rank));
       epScored = this.episodes.filter((e) => e.vec && e.session_id !== sessionID)
-        .map((e) => ({ e, s: dot(qvec, e.vec) })).sort((a, b) => b.s - a.s);
+        .map((e) => {
+          const raw = dot(qvec, e.vec);
+          const dirBoost = sameProjectEp(e) ? 0.04 : 0;
+          return { e, s: raw, rank: (raw + dirBoost) * recencyWeight(parseTs(e.time_updated)) };
+        })
+        .sort((a, b) => b.rank - a.rank);
       // one relevance gate across facts and sessions: an item must clear the calibrated floor AND sit
       // close to the best match for this query, so weak side-matches never ride along with a strong one;
       // strong keyword coverage buys a little slack on the floor
@@ -120,10 +149,22 @@ export class Recall {
       const top = kw[0]?.score ?? 0;
       const ok = (k) => k.cover >= KW_ONLY_COVER && k.terms.length >= Math.min(2, tokenize(query).length) && k.score >= top * KW_ONLY_REL;
       kwFacts.filter(ok).forEach((k, rank) => add(k.id, rank));
-      epScored = kwEps.filter((k) => ok(k) && k.id !== sessionID).map((k) => ({ e: epById.get(k.id), s: null }));
+      epScored = kwEps.filter((k) => ok(k) && k.id !== sessionID)
+        .map((k) => {
+          const e = epById.get(k.id);
+          const dirMult = sameProjectEp(e) ? 1.25 : 1;
+          return { e, s: null, rank: k.score * dirMult * recencyWeight(parseTs(e?.time_updated)) };
+        })
+        .sort((a, b) => b.rank - a.rank);
     }
     const coreIds = new Set(this.core.map((c) => c.id));
-    const facts = [...fused.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => byId.get(id))
+    const factRank = ([id, score]) => {
+      const f = byId.get(id);
+      if (!f) return 0;
+      const projBoost = projName && `${f.title} ${f.content}`.toLowerCase().includes(projName) ? 1.15 : 1;
+      return score * projBoost * recencyWeight(parseTs(f.created_at));
+    };
+    const facts = [...fused.entries()].sort((a, b) => factRank(b) - factRank(a)).map(([id]) => byId.get(id))
       .filter((f) => f && !coreIds.has(f.id)).slice(0, MAX_FACTS)
       .map((f) => ({ ...f, cos: cos.get(f.id) }));
     const episodes = epScored.slice(0, MAX_EPISODES).map((x) => ({ ...x.e, cos: x.s ?? undefined }));

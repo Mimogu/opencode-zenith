@@ -6,9 +6,52 @@ import os from "os";
 import { createRequire } from "module";
 import path from "path";
 import { fileURLToPath } from "url";
+import { loadZenithConfig } from "../../lib/zenith-config.mjs";
 
 const require = createRequire(import.meta.url);
 const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+// Frontier / strong model families (excluding free, flash, lite, mini, nano tiers).
+const STRONG_NAME = /\bclaude-(sonnet|opus|fable)|^omniroute\/omni-code$/;
+const FRONTIER_NAME = /(?:^|\/)(?:claude-(?:opus|sonnet|fable)|gpt-[56](?:\.\d+)?(?:-(?:astra|sol|terra|codex|pro))?$|o[134](?:-pro)?$|gemini-[34](?:\.\d+)?-(?:pro|carbon|neon|helium|ultra)|deepseek-r\d|kimi-k\d|qwen3(?:\.\d+)?-max)/i;
+const WEAK_TIER_NAME = /(?:(?:-|:)free$|\b(?:flash|lite|mini|nano|haiku|small|tiny|micro|quick)\b)/i;
+
+let jsonCache = new Map();
+function readJsonCached(relPath) {
+  const full = path.join(DIR, relPath);
+  try {
+    const mtime = fs.statSync(full).mtimeMs;
+    const hit = jsonCache.get(full);
+    if (hit && hit.mtime === mtime) return hit.data;
+    const data = JSON.parse(fs.readFileSync(full, "utf-8"));
+    jsonCache.set(full, { mtime, data });
+    return data;
+  } catch { return null; }
+}
+
+function paidRankedModels() {
+  const data = readJsonCached("ladders.json");
+  const cats = data?.paid?.categories || {};
+  const set = new Set();
+  for (const list of Object.values(cats)) {
+    if (Array.isArray(list)) for (const m of list) if (typeof m === "string") set.add(m.split("#")[0]);
+  }
+  return set;
+}
+
+function highScoredLabModels() {
+  const data = readJsonCached("state/lab_results.json");
+  const scores = data?.scores || {};
+  const set = new Set();
+  for (const [m, v] of Object.entries(scores)) {
+    const build = typeof v === "object" ? v?.build : v;
+    const review = typeof v === "object" ? v?.review : v;
+    if ((typeof build === "number" && build >= 0.85) || (typeof review === "number" && review >= 0.85)) {
+      set.add(m.split("#")[0]);
+    }
+  }
+  return set;
+}
 
 function declaredModels(provider = "omniroute") {
   try {
@@ -70,7 +113,6 @@ export function stepSpeeds() {
 
 // strong enough to work on the user's machine: models the reviewer ranking measured >= 0.8, plus
 // Claude Sonnet/Opus-class routes and the omni-code combo; among them the fastest recent one wins
-const STRONG_NAME = /\bclaude-(sonnet|opus)|^omniroute\/omni-code$/;
 
 /** "provider/model" of the best usable model that is not `current`, or null. */
 export function strongModel(current = "", { avoidCooling = false, cool = cooling() } = {}) {
@@ -110,15 +152,25 @@ export function cooling() {
   } catch { return new Set(); }
 }
 
-/** True when `model` is one of the measured strong models (so no switch is needed). */
-export function isStrong(model) {
-  if (!model) return false;
-  if (STRONG_NAME.test(model)) return true;
-  if (standbyModels().includes(model)) return true;
-  try {
-    return (JSON.parse(fs.readFileSync(path.join(DIR, "state/reviewer-ranking.json"), "utf-8")).ranking || [])
-      .some((r) => r.score >= 0.8 && `omniroute/${r.model}` === model);
-  } catch { return false; }
+/** Multi-signal strong-model detector:
+ *  1. Explicit overrides in zenith-config.json (`weakModels` / `strongModels`)
+ *  2. Strong/frontier model families (excluding free/flash/lite/mini/nano tiers)
+ *  3. Top-ranked paid leaderboard models in `ladders.json` (`paid.categories`)
+ *  4. High-scoring models in `state/reviewer-ranking.json` (>= 0.8) or `state/lab_results.json` (>= 0.85)
+ *  5. Declared NVIDIA strong standby models */
+export function isStrong(model, cfg = loadZenithConfig()) {
+  if (!model || typeof model !== "string") return false;
+  const id = model.split("#")[0];
+  if (Array.isArray(cfg?.weakModels) && cfg.weakModels.includes(id)) return false;
+  if (Array.isArray(cfg?.strongModels) && cfg.strongModels.includes(id)) return true;
+  if (STRONG_NAME.test(id)) return true;
+  if (!WEAK_TIER_NAME.test(id) && FRONTIER_NAME.test(id)) return true;
+  if (paidRankedModels().has(id)) return true;
+  if (standbyModels().includes(id)) return true;
+  const rev = readJsonCached("state/reviewer-ranking.json");
+  if ((rev?.ranking || []).some((r) => r.score >= 0.8 && (`omniroute/${r.model}` === id || r.model === id))) return true;
+  if (!WEAK_TIER_NAME.test(id) && highScoredLabModels().has(id)) return true;
+  return false;
 }
 
 // A run that chose its model on purpose keeps it: taskbench with TASKBENCH_MODEL writes `.pinned-model`

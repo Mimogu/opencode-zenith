@@ -373,7 +373,7 @@ export default {
       const [selected, mem, pb, br] = await Promise.all([
         doSkills ? skills.select(text, { ...opts, loaded: loadedSkills(ev.messages) }).catch((e) => (log(`skills: ${e.message}`), null)) : null,
         doRecall && !text.includes("#nomem")
-          ? recall.recall(text, { sessionID: ev.sessionID }).catch((e) => (log(`recall: ${e.message}`), null))
+          ? recall.recall(text, { sessionID: ev.sessionID, directory: ev.directory || ev.cwd || "" }).catch((e) => (log(`recall: ${e.message}`), null))
           : null,
         doPlaybooks ? playbooks.select(text, ev.agent, { force: ownMachineChange(text) || ownMachineSession(ev.messages, text) ? ["own-machine"] : [] }).catch((e) => (log(`playbooks: ${e.message}`), null)) : null,
         browsers.decide(maskPaths(text)).catch((e) => (log(`browsers: ${e.message}`), null)),

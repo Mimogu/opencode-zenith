@@ -13,11 +13,31 @@ const profiles = {
 export function loadZenithConfig(filename = file) {
   try {
     const cfg = JSON.parse(fs.readFileSync(filename, "utf8").replace(/^\uFEFF/, ""));
+    const optList = (k) => cfg[k] === undefined || (Array.isArray(cfg[k]) && cfg[k].every(v => typeof v === "string"));
     if (cfg?.version === 1 && Object.hasOwn(profiles, cfg.routingProfile) &&
         ["providers", "localModels", "paidModels", "paidActions"].every(k =>
-          Array.isArray(cfg[k]) && cfg[k].every(v => typeof v === "string"))) return cfg;
+          Array.isArray(cfg[k]) && cfg[k].every(v => typeof v === "string")) &&
+        optList("nonFreeModels") && optList("strongModels") && optList("weakModels")) {
+      return { nonFreeModels: [], strongModels: [], weakModels: [], ...cfg };
+    }
   } catch {}
-  return { routingProfile: "free-only", providers: [], localModels: [], paidModels: [], paidActions: [] };
+  return { routingProfile: "free-only", providers: [], localModels: [], paidModels: [], paidActions: [], nonFreeModels: [], strongModels: [], weakModels: [] };
+}
+
+export function isFreeModel(model, cfg = loadZenithConfig()) {
+  if (typeof model !== "string" || !model.includes("/")) return false;
+  const id = model.split("#")[0];
+  const provider = id.split("/")[0];
+  const nonFree = Array.isArray(cfg?.nonFreeModels) ? cfg.nonFreeModels : [];
+  if (nonFree.includes(id)) return false;
+  const local = Array.isArray(cfg?.localModels) ? cfg.localModels : [];
+  return local.includes(id) || provider === "omniroute" ||
+    /^opencode\/[^/]+-free$/.test(id) || /^openrouter\/.+:free$/.test(id);
+}
+
+export function isPaidModel(model, cfg = loadZenithConfig()) {
+  if (typeof model !== "string" || !model.includes("/")) return false;
+  return !isFreeModel(model, cfg);
 }
 
 // Manual primary selections don't pass through this policy. Only explicitly
@@ -26,8 +46,7 @@ export function allowed(model, action, cfg = loadZenithConfig()) {
   if (cfg?.version !== 1 || typeof model !== "string" || !model.includes("/")) return false;
   const id = model.split("#")[0];
   const provider = id.split("/")[0];
-  const free = cfg.localModels.includes(id) || /^opencode\/[^/]+-free$/.test(id) || /^openrouter\/.+:free$/.test(id);
-  if (free) return cfg.providers.includes(provider) ||
+  if (isFreeModel(id, cfg)) return cfg.providers.includes(provider) ||
     (["fallback", "subagent"].includes(action) && (cfg.localModels.includes(id) ||
       (cfg.routingProfile === "subscription-saver" && cfg.providers.includes("opencode") && provider === "openrouter")));
   if (!cfg.providers.includes(provider)) return false;

@@ -139,3 +139,20 @@ test("snapshots detect tool arguments, output, and schemas without raw text", ()
     expect(diffSnapshots(a, snapshot({ messages })).changed).toBe(true);
   expect(diffSnapshots(a, a).changed).toBe(false);
 });
+
+test("omniroute models are free by default unless listed in nonFreeModels", () => {
+  const policy = {
+    version: 1, routingProfile: "subscription-saver",
+    providers: ["opencode", "omniroute"], localModels: [],
+    nonFreeModels: ["omniroute/openai/gpt-6.3-astra", "omniroute/antigravity/claude-opus-4-6-thinking"],
+    paidModels: [], paidActions: [],
+  };
+  for (const action of ["fallback", "subagent", "background"]) {
+    expect(allowed("omniroute/omni-quick", action, policy)).toBe(true);
+    expect(allowed("omniroute/any-future-model", action, policy)).toBe(true);
+    expect(allowed("omniroute/openai/gpt-6.3-astra", action, policy)).toBe(false);
+    expect(allowed("omniroute/antigravity/claude-opus-4-6-thinking", action, policy)).toBe(false);
+  }
+  const withoutProvider = { ...policy, providers: ["opencode"] };
+  expect(allowed("omniroute/omni-quick", "fallback", withoutProvider)).toBe(false);
+});

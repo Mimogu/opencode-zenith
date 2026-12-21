@@ -348,27 +348,37 @@ test("mentioning past changes verified in this session with read-only commands i
   expect(check(t2)).toBeNull();
 });
 
-test("#noreview user prompt strictly skips check and needsReview", async () => {
-  const { check, needsReview, NO_REVIEW } = await import("../plugins/verify-claims/index.js");
+test("strong and paid models skip verify-claims automatically while weak free models are reviewed", async () => {
+  const { check, needsReview, shouldSkipReview } = await import("../plugins/verify-claims/index.js");
+  const { isStrong } = await import("../plugins/context-engine/strong-model.mjs");
   const sh = (command, out = "") => ({ type: "tool", name: "shell", state: { status: "completed", input: { command }, content: [{ type: "text", text: out }], metadata: { exit: 0 } } });
-  const user = (text = "play youtube for 30s #noreview", t = T0) => ({ type: "user", id: "u", time: { created: t }, text });
-  const reply = (text, tools = []) => ({ type: "assistant", content: [...tools, { type: "text", text }] });
+  const user = (text = "fix the auth bug", t = T0) => ({ type: "user", id: "u", time: { created: t }, text });
+  const reply = (text, tools = [], model = null) => ({ type: "assistant", ...(model ? { model } : {}), content: [...tools, { type: "text", text }] });
+  const policy = { version: 1, routingProfile: "subscription-saver", providers: ["opencode", "omniroute"], localModels: [], nonFreeModels: [], paidModels: [], paidActions: [], strongModels: [], weakModels: [] };
 
-  expect(NO_REVIEW.test("play video #noreview")).toBe(true);
-  expect(NO_REVIEW.test("#noreview check this")).toBe(true);
-  expect(NO_REVIEW.test("play video #NOREVIEW")).toBe(true);
-  expect(NO_REVIEW.test("quick check, no review needed")).toBe(false);
-  expect(NO_REVIEW.test("please do not review this turn")).toBe(false);
-  expect(NO_REVIEW.test("open site, skip review")).toBe(false);
-  expect(NO_REVIEW.test("fix the auth bug")).toBe(false);
+  expect(isStrong("openai/gpt-6.3-astra", policy)).toBe(true);
+  expect(isStrong("anthropic/claude-opus-5.5", policy)).toBe(true);
+  expect(isStrong("google/gemini-4-carbon", policy)).toBe(true);
+  expect(isStrong("omniroute/omni-code", policy)).toBe(true);
+  expect(isStrong("opencode/muse-ember-1.1-free", policy)).toBe(false);
+  expect(isStrong("opencode/mimo-v2.6-flash-free", policy)).toBe(false);
 
-  const turnTag = [user("play youtube for 30s #noreview"), reply("Done: played video.", [sh("browser-ctl start brave")])];
-  expect(check(turnTag)).toBeNull();
-  expect(needsReview(turnTag)).toBe(false);
+  expect(shouldSkipReview("openai/gpt-6.3-astra", policy)).toBe(true);
+  expect(shouldSkipReview("anthropic/claude-opus-5.5", policy)).toBe(true);
+  expect(shouldSkipReview("omniroute/omni-code", policy)).toBe(true);
+  expect(shouldSkipReview("other/some-paid-model", policy)).toBe(true);
+  expect(shouldSkipReview("opencode/muse-ember-1.1-free", policy)).toBe(false);
+  expect(shouldSkipReview("omniroute/omni-quick", policy)).toBe(false);
+  expect(shouldSkipReview("opencode/muse-ember-1.1-free", { ...policy, strongModels: ["opencode/muse-ember-1.1-free"] })).toBe(true);
+  expect(shouldSkipReview("omniroute/omni-code", { ...policy, weakModels: ["omniroute/omni-code"] })).toBe(false);
 
-  // General phrase 'no review' without #noreview tag does NOT skip check or review
-  const turnPhrase = [user("open site, no review needed"), reply("Done: opened site.", [sh("cat site.txt")])];
-  expect(needsReview(turnPhrase)).toBe(false); // cat is read-only, short text
+  const astraTurn = [user("fix the auth bug"), reply("Fixed it.", [sh("cat auth.js")], { providerID: "openai", id: "gpt-6.3-astra" })];
+  expect(check(astraTurn)).toBeNull();
+  expect(needsReview(astraTurn)).toBe(false);
+
+  const weakTurn = [user("fix the auth bug"), reply("Fixed it.", [sh("cat auth.js")], { providerID: "opencode", id: "muse-ember-1.1-free" })];
+  expect(check(weakTurn)).not.toBeNull();
+  expect(needsReview(weakTurn)).toBe(true);
 });
 
 describe("motion facts for delivered videos", () => {

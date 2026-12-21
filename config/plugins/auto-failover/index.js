@@ -512,7 +512,9 @@ export default {
         if (isModelUnavailable && attempt >= 1) {
           coolAll([currentModel], "model unavailable", 21600);
         }
-        const shouldFailover = isFreeCap || (isMissingKey && attempt >= 1) || (isModelUnavailable && attempt >= 1) || (attempt >= 2 && !isClientError) ||
+        const transientStrongStream = status === 200 && isStrong(currentModel) && !isQuota && !isBlocked && !isInternal && !isStall && !isContextOverflow && !isTooLargeForModel && !isConnRefused && !isContentRejected;
+        const shouldFailover = isFreeCap || (isMissingKey && attempt >= 1) || (isModelUnavailable && attempt >= 1) ||
+          (transientStrongStream ? attempt >= 3 : (attempt >= 2 && !isClientError)) ||
           (attempt >= 1 && (isQuota || isBlocked || isInternal || isStall || isContextOverflow || isTooLargeForModel ||
                             isConnRefused || isThoughtSignature || isContentRejected));
         if (!shouldFailover) return;

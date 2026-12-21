@@ -278,9 +278,12 @@ def routing_policy() -> dict:
         with open(os.path.join(os.path.dirname(__file__), "zenith-config.json"), encoding="utf-8-sig") as f:
             cfg = json.load(f)
         fields = ("providers", "localModels", "paidModels", "paidActions")
+        non_free = cfg.get("nonFreeModels")
+        non_free_ok = non_free is None or (isinstance(non_free, list) and all(isinstance(v, str) for v in non_free))
         if isinstance(cfg, dict) and type(cfg.get("version")) is int and cfg["version"] == 1 and all(
             isinstance(cfg.get(k), list) and all(isinstance(v, str) for v in cfg[k]) for k in fields
-        ) and cfg.get("routingProfile") in ("free-only", "subscription-saver", "balanced", "maximum-quality", "custom"):
+        ) and non_free_ok and cfg.get("routingProfile") in ("free-only", "subscription-saver", "balanced", "maximum-quality", "custom"):
+            cfg.setdefault("nonFreeModels", [])
             return cfg
     except (OSError, ValueError):
         pass
@@ -292,7 +295,11 @@ def route_allowed(model: str, action: str, policy: dict) -> bool:
     if type(policy.get("version")) is not int or policy["version"] != 1 or "/" not in model:
         return False
     provider = model.partition("/")[0]
-    free = model in policy.get("localModels", []) or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model))
+    non_free = policy.get("nonFreeModels", [])
+    free = model not in non_free and (
+        model in policy.get("localModels", []) or provider == "omniroute"
+        or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model))
+    )
     if free:
         providers = policy.get("providers", [])
         return provider in providers or (action in ("fallback", "subagent") and (
@@ -306,8 +313,12 @@ def route_allowed(model: str, action: str, policy: dict) -> bool:
             and model in policy.get("paidModels", []))
 
 
-def is_free(model: str) -> bool:
-    return bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model))
+def is_free(model: str, policy: dict | None = None) -> bool:
+    model = model.partition("#")[0]
+    non_free = (policy if policy is not None else routing_policy()).get("nonFreeModels", [])
+    if model in non_free:
+        return False
+    return model.startswith("omniroute/") or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model))
 
 
 def free_models(models: list[str] | None = None) -> list[str]:

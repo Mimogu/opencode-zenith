@@ -189,6 +189,20 @@ class RoutingPolicyTest(unittest.TestCase):
         self.assertFalse(oclib.route_allowed("openrouter/nvidia/nemotron-3.5-super-vl:free", "background", policy))
         self.assertFalse(oclib.route_allowed("explabs/gpt-6-luna", "fallback", policy))
 
+    def test_omniroute_free_by_default_unless_non_free(self):
+        policy = {"version": 1, "routingProfile": "subscription-saver", "providers": ["opencode", "omniroute"],
+                  "paidModels": [], "paidActions": [], "localModels": [],
+                  "nonFreeModels": ["omniroute/openai/gpt-6.3-astra", "omniroute/antigravity/claude-opus-4-6-thinking"]}
+        for action in ("fallback", "subagent", "background"):
+            self.assertTrue(oclib.route_allowed("omniroute/omni-quick", action, policy))
+            self.assertTrue(oclib.route_allowed("omniroute/any-future-model", action, policy))
+            self.assertFalse(oclib.route_allowed("omniroute/openai/gpt-6.3-astra", action, policy))
+            self.assertFalse(oclib.route_allowed("omniroute/antigravity/claude-opus-4-6-thinking", action, policy))
+        self.assertTrue(oclib.is_free("omniroute/omni-quick", policy))
+        self.assertFalse(oclib.is_free("omniroute/openai/gpt-6.3-astra", policy))
+        without = {**policy, "providers": ["opencode"]}
+        self.assertFalse(oclib.route_allowed("omniroute/omni-quick", "fallback", without))
+
 
 class StrongAlertTest(unittest.TestCase):
     """Every strong route failing for STRONG_DOWN_ALERT_S -> one alert with the gateway's own words;
