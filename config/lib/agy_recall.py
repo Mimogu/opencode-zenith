@@ -22,13 +22,16 @@ import os
 import re
 import sqlite3
 import struct
-import time
 import sys
+import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from agy_keywords import KeywordIndex, tokenize  # noqa: E402
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
+
+from agy_keywords import KeywordIndex, tokenize
+
 
 # realpath: mem, memory_mcp and the sentinel import this file through the ~/.local/lib symlink,
 # and the calibration file lives next to the real file in the harness repo
@@ -396,9 +399,17 @@ def _session_excerpt(src: sqlite3.Connection, session_id: str, limit: int = 6000
     return redact(text)
 
 
+def extraction_allowed() -> bool:
+    try:
+        import oclib
+    except ImportError:
+        return False
+    return oclib.route_allowed(f"omniroute/{EXTRACT_MODEL}", "background", oclib.routing_policy())
+
+
 def _chat(prompt: str, timeout: float = 90, max_tokens: int = 700) -> str | None:
     key = os.environ.get("OMNIROUTE_API_KEY")
-    if not key:
+    if not key or not extraction_allowed():
         return None
     body = json.dumps({"model": EXTRACT_MODEL, "temperature": 0, "max_tokens": max_tokens,
                        "messages": [{"role": "user", "content": prompt}]}).encode()
@@ -444,7 +455,7 @@ def extract_facts(db_path: str, src_path: str = OPENCODE_DB, per_pass: int = EXT
     """Turn finished sessions into durable facts with a small gateway model.
     Each session is processed once; duplicates of existing facts are skipped."""
     stats = {"sessions": 0, "added": 0, "duplicates": 0, "rejected": 0}
-    if not os.environ.get("OMNIROUTE_API_KEY") or not os.path.exists(src_path):
+    if not extraction_allowed() or not os.environ.get("OMNIROUTE_API_KEY") or not os.path.exists(src_path):
         return stats
     con = sqlite3.connect(db_path, timeout=10)
     con.execute("CREATE TABLE IF NOT EXISTS extraction_log (session_id TEXT PRIMARY KEY, at INTEGER, added INTEGER, status TEXT)")
@@ -509,7 +520,7 @@ def refresh(db_path: str, extract: bool = True) -> dict:
     con = sqlite3.connect(db_path, timeout=10)
     try:
         con.execute("PRAGMA journal_mode=WAL")
-        out = {"facts": index_facts(con)}
+        out: dict = {"facts": index_facts(con)}
         out.update(index_episodes(con))
     finally:
         con.close()
@@ -522,12 +533,12 @@ def refresh(db_path: str, extract: bool = True) -> dict:
 
 
 
-_KW_CACHE: dict[str, tuple[tuple, KeywordIndex]] = {}
+_KW_CACHE: dict[str, tuple[tuple, tuple[KeywordIndex, dict]]] = {}
 
 
 def _kw_index(con: sqlite3.Connection, kind: str, sql: str, params: tuple, stamp_sql: str) -> tuple[KeywordIndex, dict]:
     """Keyword index over facts or episodes, rebuilt only when the rows change (long-lived MCP/sentinel)."""
-    stamp = (sql, params, tuple(con.execute(stamp_sql).fetchone()))
+    stamp = (tuple(con.execute("PRAGMA database_list")), sql, params, tuple(con.execute(stamp_sql).fetchone()))
     hit = _KW_CACHE.get(kind)
     if hit and hit[0] == stamp:
         return hit[1]

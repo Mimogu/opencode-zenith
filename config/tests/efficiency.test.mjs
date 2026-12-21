@@ -5,7 +5,7 @@ import { snapshot, diffSnapshots, record, takePrevious, observeRequest } from ".
 import { contextBudget } from "../plugins/context-engine/context-budget.mjs";
 import { preprocessToolOutputs } from "../plugins/context-engine/tool-output.mjs";
 import { prune } from "../plugins/context-engine/prune.mjs";
-import { reviewEnsemble } from "../plugins/verify-claims/index.js";
+import { reviewEnsemble, permittedReviewer } from "../plugins/verify-claims/index.js";
 import { Vision } from "../plugins/context-engine/vision.mjs";
 
 test("disabled image helper never creates scratch files or calls the gateway", async () => {
@@ -15,6 +15,33 @@ test("disabled image helper never creates scratch files or calls the gateway", a
 
 const saver = loadZenithConfig(`${import.meta.dir}/../zenith-config.example.json`);
 const paid = "other/premium";
+test("an unspecified child does not silently select an authorized paid model", () => {
+  const policy = {...saver, routingProfile: "balanced", providers: ["explabs"],
+    paidActions: ["subagent"], paidModels: ["explabs/gpt-6-luna"]};
+  const call = {tool: "subagent", input: {agent: "verifier"}};
+  expect(routeChild(call, policy)).toContain("blocked");
+  call.input.model = policy.paidModels[0];
+  expect(routeChild(call, policy)).toBeNull();
+});
+test("local-only routing cannot escape to a public free model", () => {
+  const local = {...saver, providers: ["local"], localModels: ["local/model"]};
+  for (const action of ["fallback", "subagent", "background"]) {
+    expect(allowed("opencode/a-free", action, local)).toBe(false);
+    expect(allowed("openrouter/x:free", action, local)).toBe(false);
+  }
+  expect(allowed("openrouter/x:free", "fallback", saver)).toBe(true);
+  expect(allowed("openrouter/x:free", "background", saver)).toBe(false);
+});
+test("an environment override cannot authorize a background reviewer", () => {
+  const old = process.env.VERIFY_REVIEWER;
+  try {
+    process.env.VERIFY_REVIEWER = "omni-code";
+    expect(permittedReviewer("omni-code", saver)).toBe(false);
+  } finally {
+    if (old === undefined) delete process.env.VERIFY_REVIEWER;
+    else process.env.VERIFY_REVIEWER = old;
+  }
+});
 test("subscription saver: never auto-upgrade or inherit premium", async () => {
   expect(saver.routingProfile).toBe("subscription-saver");
   const e = { tool: "subagent", input: { model: paid, agent: "verifier" } };

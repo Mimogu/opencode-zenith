@@ -446,7 +446,10 @@ function reviewerModels() {
   try {
     const f = path.join(DIR, "state/reviewer-ranking.json");
     const r = JSON.parse(fs.readFileSync(f, "utf-8"));
-    if (Date.now() - Date.parse(r.at) > 7 * 86_400_000 && !reviewerModels.spawned) {
+    const policy = loadZenithConfig();
+    if (Date.now() - Date.parse(r.at) > 7 * 86_400_000 && !reviewerModels.spawned &&
+        fs.existsSync(path.join(DIR, "state/reviewer-cases")) &&
+        r.ranking?.some(m => permittedReviewer(m.model, policy))) {
       reviewerModels.spawned = true;
       import("child_process").then(({ spawn }) => spawn("bun", [path.join(DIR, "tools/reviewer_eval.mjs")], { detached: true, stdio: "ignore", cwd: DIR }).unref()).catch(() => {});
     }
@@ -606,9 +609,10 @@ export function reviewerPool() {
   return [...pool.filter((m) => !isCooling(m)), ...pool.filter(isCooling)];
 }
 
-function permittedReviewer(id, policy) {
+export function permittedReviewer(id, policy) {
   const match = /^([a-z]+):(.+)$/.exec(id);
-  return allowed(match && DIRECT[match[1]] ? `${match[1]}/${match[2]}` : `omniroute/${id}`, "background", policy);
+  const model = match && DIRECT[match[1]] ? `${match[1]}/${match[2]}` : `omniroute/${id}`;
+  return allowed(model, "background", policy);
 }
 
 export async function review(turn, models = null, policy = loadZenithConfig()) {
@@ -755,6 +759,13 @@ function currentModel(messages) {
   return a ? `${a.model.providerID}/${a.model.id}` : "";
 }
 
+/** Free-ladder escalation when no strong route is allowed (subscription-saver):
+ *  next policy-allowed, non-cooling ladder model. Paid stays blocked by policy. */
+export function ladderEscalation(cur, data, isCooling = () => false) {
+  const chain = data?.categories?.build || [];
+  return chain.find((m) => m !== cur && allowed(m, "fallback") && !isCooling(m)) || null;
+}
+
 /** After MAX_ROUNDS. A change request gets the changed / not done / to check report; a question
  *  (research, shopping, "how much...") gets its answer with the doubtful points marked: 2026-11-06 a
  *  1 TB SSD question ended in "What changed this session ... screw type unverified". */
@@ -865,7 +876,17 @@ export default {
           }
           if (n + 1 >= ESCALATE_AT && !escalated.has(key) && !isPinned(ev.sessionID)) {
             const cur = currentModel(messages);
-            const strong = strongModel(cur, { avoidCooling: true });
+            let strong = strongModel(cur, { avoidCooling: true });
+            if (!allowed(strong, "fallback")) {
+              let data = null;
+              try { data = JSON.parse(fs.readFileSync(path.join(DIR, "ladders.json"), "utf-8")); } catch {}
+              let cooling = new Set();
+              try {
+                const st = JSON.parse(fs.readFileSync(path.join(DIR, ".cooldown_state.json"), "utf-8"));
+                cooling = new Set(Object.keys(st).filter((m) => Number(st[m]?.cooldown_until) > Date.now() / 1000));
+              } catch {}
+              strong = ladderEscalation(cur, data, (m) => cooling.has(m));
+            }
             if (strong && allowed(strong, "fallback")) {
               try {
                 await api.session.switchModel({ sessionID: ev.sessionID, model: toModel(strong) });

@@ -2,6 +2,38 @@
 import { test, expect } from "bun:test";
 import { accountLimit, EXPLABS_ACCOUNT } from "../plugins/auto-failover/index.js";
 
+test("paid neighbor: same provider next, cooling skipped, never cross-provider", async () => {
+  const { paidNeighbor } = await import("../plugins/auto-failover/index.js");
+  const data = { paid: { categories: { build: ["openai/gpt-6.3-astra", "openai/gpt-6.2-astra", "openrouter/openai/gpt-6.3-astra", "anthropic/claude-x"] } } };
+  const policy = {version: 1, routingProfile: "maximum-quality", providers: ["openai"],
+    localModels: [], paidModels: ["openai/gpt-6.2-astra"], paidActions: ["fallback"]};
+  expect(paidNeighbor("openai/gpt-6.3-astra", data, undefined, policy)).toBe("openai/gpt-6.2-astra");
+  expect(paidNeighbor("openai/gpt-6.3-astra", data, undefined, {...policy, routingProfile:"subscription-saver"})).toBeNull();
+  expect(paidNeighbor("openai/gpt-6.3-astra", data, (m) => m === "openai/gpt-6.2-astra", policy)).toBeNull();
+  expect(paidNeighbor("openai/gpt-6.3-astra", {})).toBeNull();
+  expect(paidNeighbor("opencode/muse-ember-1.1-free", data)).toBeNull();
+});
+
+test("rank within tiers; only explicit paid fallbacks, never duplicates", async () => {
+  const { fallbackChain } = await import("../plugins/auto-failover/index.js");
+  const cfg = {version: 1, routingProfile: "maximum-quality", providers: ["openai", "opencode", "openrouter"],
+    localModels: [], paidModels: ["openai/test"], paidActions: ["fallback"]};
+  const chain = ["openai/test", "openrouter/a:free", "openai/other", "opencode/b-free", "opencode/b-free"];
+  expect(fallbackChain(chain, cfg)).toEqual(["openrouter/a:free", "opencode/b-free", "openai/test"]);
+  expect(fallbackChain(chain, {...cfg, routingProfile: "subscription-saver"})).toEqual(["openrouter/a:free", "opencode/b-free"]);
+  expect(fallbackChain(chain, {})).toEqual([]);
+});
+
+test("only an OpenCode account cap skips the whole OpenCode free pool", async () => {
+  const { freeAccountCapped } = await import("../plugins/auto-failover/index.js");
+  const free = "opencode/a-free";
+  expect(freeAccountCapped(free, "provider.free-limit", "")).toBe(true);
+  expect(freeAccountCapped(free, "", "Free usage limit reached")).toBe(true);
+  expect(freeAccountCapped(free, "", "")).toBe(false);
+  expect(freeAccountCapped(free, "", "free tier model busy")).toBe(false);
+  expect(freeAccountCapped("openrouter/a:free", "", "Free usage limit reached")).toBe(false);
+});
+
 const MODELS = ["openrouter/recursive/flint-v1.0:free", "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free", "opencode/glm-5.3-flash-free",
   "omniroute/agy/claude-sonnet-4-6", "omniroute/antigravity/claude-opus-4-6-thinking", "omniroute/antigravity/gemini-3.5-flash-lite",
   "omniroute/omni-code", "omniroute/omni-review", "omniroute/agnes/agnes-3.0-flash", "omniroute/omni-quick"];
@@ -118,4 +150,21 @@ test("standbyModels falls back to declared NVIDIA models when reviewer-ranking h
   ]);
   const pick = strongModel("omniroute/omni-code", { avoidCooling: true, cool });
   expect(pick).toMatch(/^nvidia\//);
+});
+
+test("content-safety rejections fail over within the attempt, skipping Claude routes", async () => {
+  const { CONTENT_REJECTED, nextSafetyModel } = await import("../plugins/auto-failover/index.js");
+  expect(CONTENT_REJECTED.test("input rejected by content safety screening")).toBe(true);
+  expect(CONTENT_REJECTED.test("rate limit exceeded")).toBe(false);
+  const chain = [
+    "opencode/muse-ember-1.1-free",
+    "omniroute/agy/claude-sonnet-4-6",
+    "explabs/gpt-6-luna",
+    "omniroute/omni-code",
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+  ];
+  const saver = {version: 1, routingProfile: "subscription-saver", providers: ["opencode"],
+    localModels: [], paidModels: [], paidActions: []};
+  expect(nextSafetyModel(chain[1], "build", chain, saver)).toBe(chain[0]);
+  expect(nextSafetyModel(chain[1], "build", chain.slice(1), saver)).toBeNull();
 });

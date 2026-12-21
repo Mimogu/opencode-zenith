@@ -27,7 +27,9 @@ export function allowed(model, action, cfg = loadZenithConfig()) {
   const id = model.split("#")[0];
   const provider = id.split("/")[0];
   const free = cfg.localModels.includes(id) || /^opencode\/[^/]+-free$/.test(id) || /^openrouter\/.+:free$/.test(id);
-  if (free) return action === "background" ? cfg.providers.includes(provider) : true;
+  if (free) return cfg.providers.includes(provider) ||
+    (["fallback", "subagent"].includes(action) && (cfg.localModels.includes(id) ||
+      (cfg.routingProfile === "subscription-saver" && cfg.providers.includes("opencode") && provider === "openrouter")));
   if (!cfg.providers.includes(provider)) return false;
   return profiles[cfg.routingProfile].includes(action) &&
     cfg.paidActions.includes(action) && cfg.paidModels.includes(id);

@@ -15,7 +15,8 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { review, reviewerEndpoint } from "../plugins/verify-claims/index.js";
+import { review, reviewerEndpoint, permittedReviewer } from "../plugins/verify-claims/index.js";
+import { loadZenithConfig } from "../lib/zenith-config.mjs";
 
 const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CASES = path.join(DIR, "state/reviewer-cases");
@@ -38,15 +39,28 @@ async function candidates() {
 }
 
 if (process.argv.includes("--show")) {
+  if (!fs.existsSync(OUT)) {
+    console.log("No local ranking yet.");
+    process.exit(0);
+  }
   const r = JSON.parse(fs.readFileSync(OUT, "utf-8"));
   for (const m of r.ranking) console.log(`${m.model.padEnd(42)} score ${m.score.toFixed(2)}  median ${(m.median_ms / 1000).toFixed(1)}s  ${m.wrong.join(", ")}`);
   console.log(`(measured ${r.at} on ${r.cases} cases)`);
   process.exit(0);
 }
 
+if (!fs.existsSync(CASES)) {
+  console.log("No local reviewer cases; keeping existing ranking.");
+  process.exit(0);
+}
 const cases = fs.readdirSync(CASES).filter((f) => f.endsWith(".json")).map((f) => ({ name: f.slice(0, -5), ...JSON.parse(fs.readFileSync(path.join(CASES, f), "utf-8")) }));
 const models = process.argv.slice(2).filter((a) => !a.startsWith("--"));
-const pool = models.length ? models : await candidates();
+const policy = loadZenithConfig();
+const pool = (models.length ? models : await candidates()).filter(m => permittedReviewer(m, policy));
+if (!pool.length) {
+  console.log("No authorized background reviewers; keeping existing ranking.");
+  process.exit(0);
+}
 console.log(`${cases.length} cases x ${pool.length} models`);
 async function alive(model) {
   try {

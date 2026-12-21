@@ -11,7 +11,6 @@ import { tighten, MEDIA_LIMIT } from "../context-engine/media.mjs";
 // config dir = two levels above this file (plugins/auto-failover/index.js)
 const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const LADDERS_FILE = path.join(DIR, "ladders.json");
-const CONFIG_FILE = path.join(DIR, "opencode.json");
 const COOLDOWN_FILE = path.join(DIR, ".cooldown_state.json");
 const COOLDOWN_SCRIPT = path.join(DIR, "cooldown.py");
 // "python3" is a Microsoft Store stub on Windows
@@ -75,11 +74,28 @@ function ladders() {
   }
 }
 
+export function fallbackChain(chain, cfg) {
+  if (!Array.isArray(chain)) return [];
+  const free = [], paid = [];
+  const freeOnly = { ...cfg, routingProfile: "free-only" };
+  for (const m of new Set(chain)) {
+    if (!allowed(m, "fallback", cfg)) continue;
+    (allowed(m, "fallback", freeOnly) ? free : paid).push(m);
+  }
+  return [...free, ...paid];
+}
+
 function chainFor(category) {
-  const data = ladders();
-  const chain = (data.categories || {})[category] || [];
-  const cfg = loadZenithConfig();
-  return Array.isArray(chain) ? chain.filter(m => allowed(m, "fallback", cfg)) : [];
+  return fallbackChain(ladders().categories?.[category], loadZenithConfig());
+}
+
+/** Ranking is not consent, even when the user picked the same provider. */
+export function paidNeighbor(cur, data, isCooling = () => false, policy = loadZenithConfig()) {
+  const prov = String(cur || "").split("/")[0];
+  if (!prov) return null;
+  const chain = data?.paid?.categories?.build || [];
+  return chain.find((m) => m !== cur && allowed(m, "fallback", policy) &&
+    m.split("/")[0] === prov && !isCooling(m)) || null;
 }
 
 function cooldownState() {
@@ -114,7 +130,8 @@ function categoryFor(agent, currentModel) {
 
 function nextModel(currentModel, agent, isFreeCap = false) {
   const category = categoryFor(agent, currentModel);
-  const chain = chainFor(category).length ? chainFor(category) : chainFor("build");
+  const preferred = chainFor(category);
+  const chain = preferred.length ? preferred : chainFor("build");
   const idx = chain.indexOf(currentModel);
   const candidates = idx >= 0 ? chain.slice(idx + 1) : chain;
   const state = cooldownState();
@@ -138,6 +155,28 @@ function nextModel(currentModel, agent, isFreeCap = false) {
   }
 
   return null; // every candidate is cooling: the caller waits for the soonest reset or gives up
+}
+
+/** A provider-side content-safety rejection ("input rejected by content safety screening",
+ *  2026-12-16 and 2026-12-18 in opencode.log). It is prompt-specific, not a model outage: the
+ *  same model serves other prompts, so it gets no ledger cooldown — but this request must move
+ *  to a model whose policy accepts it, skipping the routes that already rejected such work
+ *  (Antigravity/AGY Claude and the combos built on them), instead of stopping the turn. */
+export const CONTENT_REJECTED = /content safety|input rejected|safety screening|content[-_ ]policy|policy violation/i;
+export const SAFETY_PRONE = /claude-|antigravity\/|agy\/|^omniroute\/omni-(code|review)$/i;
+export function isSafetyProne(model) { return SAFETY_PRONE.test(String(model || "")); }
+
+/** Next usable model for a safety-rejected request: the category chain in order, safety-prone
+ *  routes skipped, cooling routes skipped. Falls back to any non-prone route in the chain. */
+export function nextSafetyModel(currentModel, agent, chainArg, policy = loadZenithConfig()) {
+  const chain = fallbackChain(chainArg ?? ladders().categories?.[categoryFor(agent, currentModel)], policy);
+  if (!chain.length) return null;
+  const state = cooldownState();
+  const now = Date.now() / 1000;
+  const usable = (m) => m !== currentModel && !isSafetyProne(m) && !(state[m]?.cooldown_until > now);
+  const idx = chain.indexOf(currentModel);
+  const after = idx >= 0 ? chain.slice(idx + 1) : chain;
+  return after.find(usable) || chain.find(usable) || null;
 }
 
 /** The model in `chain` whose cooldown ends first, and in how many seconds. */
@@ -180,7 +219,7 @@ const missingKeyTold = new Set();
 function missingKeyNotice(provider, errMsg) {
   if (missingKeyTold.has(provider)) return;
   missingKeyTold.add(provider);
-  log(`no API key for ${provider} in this process ("${String(errMsg).slice(0, 80)}"): start OpenCode through ~/.local/bin/opencode, which loads free-models.env`);
+  log(`no API key for ${provider} in this process; check the provider environment`);
   try {
     execFile("notify-send", ["-u", "critical", "-a", "OpenCode", `No API key for ${provider}`,
       "Its models cannot be used in this session, so a weaker model is answering. Restart OpenCode from its normal launcher (it loads ~/.config/opencode/free-models.env)."], () => {});
@@ -259,29 +298,10 @@ function coolAll(models, why, seconds) {
   catch (e) { log(`account cooldown write failed: ${e.message}`); }
 }
 
-// Writes go through oclib.update_config so they share opencode.json.lock with
-// the sentinel and the lab instead of racing them.
-const UPDATE_DEFAULT_PY = `
-import sys
-sys.path.insert(0, sys.argv[1])
-import oclib
-new, prev = sys.argv[2], sys.argv[3]
-changed = []
-def mutate(cfg):
-    # a run pinned with -m (router, lab, scripts) must not rewrite the default
-    if cfg.get("model") == prev and prev != new:
-        cfg["model"] = new
-        changed.append(1)
-oclib.update_config(mutate)
-print("updated" if changed else "unchanged")
-`;
-
-function updateConfigDefaultModel(newModel, previousModel) {
-  execFile(PYTHON, ["-c", UPDATE_DEFAULT_PY, DIR, newModel, previousModel],
-    { timeout: 10000 }, (err, stdout) => {
-      if (err) log(`Failed to update opencode.json: ${err.message}`);
-      else if (String(stdout).trim() === "updated") log(`Updated opencode.json default model to: ${newModel}`);
-    });
+export function freeAccountCapped(model, type, message) {
+  return /^opencode\/[^/]+-free$/.test(model) &&
+    (type === "provider.free-limit" ||
+      /free usage limit|free (?:tier|messages?) (?:quota |limit )?(?:reached|exhausted|exceeded)/i.test(message));
 }
 
 
@@ -379,7 +399,7 @@ export default {
         const st = cooldownState();
         const resting = new Set(Object.keys(st).filter((m) => Number(st[m]?.cooldown_until || 0) > now));
         const next = bigInputModel(cur, chars, chainFor(categoryFor(ev.agent, cur)), resting, ladders().meta || {});
-        if (!next) return;
+        if (!next || !allowed(next, "fallback", { ...loadZenithConfig(), routingProfile: "free-only" })) return;
         ev.model = toModelObj(next);
         log(`${ev.sessionID} big input (${chars} chars): ${cur} -> ${next} for this request`);
       } catch (e) { log(`big-input check failed: ${e.message}`); }
@@ -407,15 +427,8 @@ export default {
 
         // The free-tier allowance is account-wide: if every model in the chain is
         // free, we cannot fail over. If gateway/non-free fallbacks exist, jump to them.
-        // The harness tags this condition as provider.free-limit; the text and
-        // the 429 are fallbacks for builds that only surface the status.
-        const isPrimaryFree = currentModel.startsWith("opencode/") && /-free$/.test(currentModel);
-        const isFreeCap = errType === "provider.free-limit" ||
-                          /free usage limit|free tier|free messages/i.test(errMsg) ||
-                          // bare 429 only when the build surfaces nothing else: the real cap is tagged and worded
-                          // (failover.log: "type=provider.free-limit msg=Free usage limit reached"); any other 429
-                          // is one model's rate limit (2026-11-18 review: it skipped every free model, cooled none)
-                          (status === 429 && isPrimaryFree && !String(errMsg || "").trim());
+        // A bare 429 isn't evidence of an account-wide outage.
+        const isFreeCap = freeAccountCapped(currentModel, errType, errMsg);
         if (isFreeCap) {
           const category = categoryFor(event.agent, currentModel);
           const chain = chainFor(category).length ? chainFor(category) : chainFor("build");
@@ -446,6 +459,7 @@ export default {
         const isStall = /sse read timed out|stream idle timeout/i.test(errMsg);
         const isConnRefused = /connectionrefused|unable to connect|econnrefused/i.test(errMsg) || errType === "provider.transport";
         const isThoughtSignature = /thought_signature|thought-signatures|missing.*thought/i.test(errMsg);
+        const isContentRejected = CONTENT_REJECTED.test(errMsg) || /content[-_ ]?policy|safety/i.test(errType);
         // 413 "Request too large ... tokens per minute (TPM): Limit 8000" (Groq free tier, 2026-11-06): this
         // model cannot take a request of this size at all, so another model must (not a compaction)
         const isTooLargeForModel = status === 413 || /request too large for model|tokens per minute \(TPM\): limit/i.test(errMsg);
@@ -455,14 +469,14 @@ export default {
         // help (the compaction request carries the same images): halve the image budget of this
         // session (context-engine/media.mjs replaces the oldest images by notes) and retry.
         if (isStall && attempt < 2) {
-          log(`${event.sessionID} ${currentModel} stalled mid-stream ("${errMsg.slice(0, 60)}"): retrying the same model once`);
+          log(`${event.sessionID} ${currentModel} stalled mid-stream: retrying the same model once`);
           if (event.decision) { event.decision.retry = true; event.decision.delay = 1000; }
           return;
         }
 
         if (isMediaLimit) {
           const level = tighten(event.sessionID);
-          log(`${event.sessionID} media limit ("${errMsg.slice(0, 90)}"): ${level ? `image budget halved (level ${level}), retrying` : "no images left to cut, stopping this request"}`);
+          log(`${event.sessionID} media limit: ${level ? `image budget halved (level ${level}), retrying` : "no images left to cut, stopping this request"}`);
           if (event.decision) { event.decision.retry = !!level; event.decision.delay = 0; }
           return;
         }
@@ -485,39 +499,46 @@ export default {
 
         // A 4xx that is not about quota, auth-blocking or context is a bad
         // request: another model will reject it too, so let the CLI surface it.
+        // Exception: a content-safety rejection is about this model's policy, not the request
+        // shape — another route may accept the same prompt, so it fails over (below).
         const isClientError = status >= 400 && status < 500 &&
-          !isQuota && !isBlocked && !isContextOverflow && !isTooLargeForModel && !isMissingKey && !isModelUnavailable && status !== 408;
+          !isQuota && !isBlocked && !isContextOverflow && !isTooLargeForModel && !isMissingKey && !isModelUnavailable && !isContentRejected && status !== 408;
         // a missing key fails every model of that provider in this process: rest them all for 10 min so the
         // next pick is another provider (2026-11-18 review: the 401 matched no trigger, so nothing moved on)
         if (isMissingKey && attempt >= 1) {
           const prov = String(event.model?.providerID || currentModel.split("/")[0] || "");
-          if (prov) coolAll(allKnownModels().filter((m) => m.startsWith(`${prov}/`)), errMsg, 600);
+          if (prov) coolAll(allKnownModels().filter((m) => m.startsWith(`${prov}/`)), "missing key", 600);
         }
         if (isModelUnavailable && attempt >= 1) {
-          coolAll([currentModel], errMsg, 21600);
+          coolAll([currentModel], "model unavailable", 21600);
         }
         const shouldFailover = isFreeCap || (isMissingKey && attempt >= 1) || (isModelUnavailable && attempt >= 1) || (attempt >= 2 && !isClientError) ||
           (attempt >= 1 && (isQuota || isBlocked || isInternal || isStall || isContextOverflow || isTooLargeForModel ||
-                            isConnRefused || isThoughtSignature));
+                            isConnRefused || isThoughtSignature || isContentRejected));
         if (!shouldFailover) return;
 
         // the free-tier cap is account-wide, not a property of this model
         const acct = accountLimit(errMsg, allKnownModels(), new Date(), currentModel);
         if (acct) {
-          coolAll(acct.models, errMsg, acct.seconds);
+          coolAll(acct.models, "account limit", acct.seconds);
           log(`${acct.what} is out for every model (${acct.models.length} routes) for ${Math.round(acct.seconds / 60)} min; skipping them all`);
-        } else if (!isFreeCap && !isMissingKey && !isModelUnavailable) {
+        } else if (!isFreeCap && !isMissingKey && !isModelUnavailable && !isContentRejected) {
           // isModelUnavailable already ran coolAll(..., 21600); calling recordFailure here would overwrite 6h with 900s
-          recordFailure(currentModel, errMsg); // a missing key is not the model's fault
+          // a safety rejection is about this prompt, not the model serving everyone else: no ledger entry
+          recordFailure(currentModel, `provider failure: status ${Number(status) || 0}`);
         }
         // a strong model (own-machine / research / escalation turns) falls back to the next strong
         // route, not to whatever weak model follows it in the ladder (2026-11-06: Sonnet 429 ->
         // nemotron-super-vl at 60-94 s/step, then agnes-3.0-flash)
-        let next = isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
-        if (!allowed(next, "fallback")) next = null;
+        // safety rejection: stay in the category ladder and skip the routes that reject this
+        // class of request — the strong tier would hop Claude route to Claude route and stop
+        let next = isContentRejected ? nextSafetyModel(currentModel, event.agent)
+          : isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
+        // Strong-route shortcuts must not jump the queue into paid models.
+        if (!allowed(next, "fallback", { ...loadZenithConfig(), routingProfile: "free-only" })) next = null;
         if (next && cooldownState()[next]?.cooldown_until > Date.now() / 1000) next = null;
         if (next) log(`strong model ${currentModel} failed: next strong route ${next}`);
-        if (!next && isStrong(currentModel)) {
+        if (!next && isStrong(currentModel) && !isContentRejected) {
           // no strong route left: the best usable model of the category (its head is fast), not the
           // weak models that sit below the strong route in the ladder
           const st = cooldownState();
@@ -526,7 +547,19 @@ export default {
             && !(isFreeCap && m.startsWith("opencode/") && /-free$/.test(m))) || null;
           if (next) log(`no strong route left after ${currentModel}: ladder head ${next}`);
         }
+        if (isContentRejected && !next) {
+          if (event.decision) event.decision.retry = false;
+          return;
+        }
         next ||= nextModel(currentModel, event.agent, isFreeCap);
+        if (!next && !isFreeCap) {
+          const inFreeChain = chainFor(categoryFor(event.agent, currentModel)).includes(currentModel);
+          if (!inFreeChain) {
+            const st2 = cooldownState();
+            const pn = paidNeighbor(currentModel, ladders(), (m) => Number(st2[m]?.cooldown_until) > Date.now() / 1000);
+            if (pn) { next = pn; log(`user-picked ${currentModel} failed: staying on paid tier -> ${pn}`); }
+          }
+        }
         if (!next) {
           // everything is resting: wait for the first reset if it is close, instead of stopping the
           // session (the user had to press continue twice); otherwise stop with a clear reason
@@ -562,9 +595,7 @@ export default {
         if (recentSwitch.size > 300) recentSwitch.delete(recentSwitch.keys().next().value);
         await api.session.switchModel({ sessionID: event.sessionID, model: toModelObj(next) });
 
-        const isPrimary = !event.agent || ["build", "primary", "architect", "planner"].includes(event.agent);
-        if (isPrimary) updateConfigDefaultModel(next, currentModel);
-
+        // Only the watchdog and lab own defaults. A retry is session-local.
         if (event.decision) {
           event.decision.retry = true;
           event.decision.delay = 0;

@@ -148,7 +148,7 @@ test("a rate-limited reviewer sits out and the ensemble asks the next one", asyn
   };
   try {
     const v = await reviewEnsemble([user("fix it"), reply("Fixed.", [shell("true")])], {
-      providers: ["omniroute"], localModels: ["omniroute/busy", "omniroute/ok1", "omniroute/ok2"]
+      version: 1, routingProfile: "free-only", providers: ["omniroute"], localModels: ["omniroute/busy", "omniroute/ok1", "omniroute/ok2"]
     });
     expect(v.model.split(",").sort()).toEqual(["ok1:done", "ok2:done"]);
     expect(isCooling("busy")).toBe(true);
@@ -271,7 +271,7 @@ test("the review pair is one gateway reviewer and one direct-provider reviewer, 
   };
   try {
     const turn = [{ type: "user", text: "how much ram do i have" }, { type: "assistant", text: "15 GiB" }];
-    const policy = { providers: ["omniroute", "nvidia"], localModels: [
+    const policy = { version: 1, routingProfile: "free-only", providers: ["omniroute", "nvidia"], localModels: [
       "omniroute/agy/claude-opus-4-6-thinking", "omniroute/omni-review", "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
     ] };
     const v = await reviewEnsemble(turn, policy);

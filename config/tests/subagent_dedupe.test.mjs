@@ -25,7 +25,7 @@ test("a re-check after an edit or a shell command runs; a different request or s
 test("the hook turns a held call into an execute note", async () => {
   let hook;
   await gate.setup({ tool: { hook: (n, fn) => { if (n === "execute.before") hook = fn; } } },
-    { routingPolicy: { providers: ["opencode"], localModels: [] } });
+    { routingPolicy: { version: 1, routingProfile: "free-only", providers: ["opencode"], localModels: [] } });
   hook(sub("s4", "Look at /tmp/a.png"));
   const out = hook(sub("s4", "Look at /tmp/a.png"));
   expect(out.tool).toBe("execute");

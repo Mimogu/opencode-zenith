@@ -67,7 +67,21 @@ import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 export function routeChild(e, cfg = loadZenithConfig()) {
   if (!["subagent", "task"].includes(e.tool) || !e.input) return null;
   if (e.input.model && allowed(e.input.model, "subagent", cfg)) return null;
-  const choice = [...cfg.localModels, "opencode/muse-ember-1.1-free"].find(m => allowed(m, "subagent", cfg));
+  let chain = [];
+  let cooldown = {};
+  const root = path.dirname(LOG);
+  try {
+    const { categories } = JSON.parse(fs.readFileSync(path.join(root, "ladders.json"), "utf8"));
+    const category = { explorer: "explore", architect: "plan", planner: "plan",
+      verifier: "review", "code-reviewer": "review", "security-reviewer": "review" }[e.input.agent];
+    chain = categories[category] ?? categories.build ?? [];
+  } catch {}
+  try { cooldown = JSON.parse(fs.readFileSync(path.join(root, ".cooldown_state.json"), "utf8")); } catch {}
+  const now = Date.now() / 1000;
+  const candidates = [...cfg.localModels, ...chain, "opencode/muse-ember-1.1-free"];
+  const free = { ...cfg, paidActions: [] };
+  const eligible = m => allowed(m, "subagent", cfg) && !(cooldown[m]?.cooldown_until > now);
+  const choice = candidates.find(m => eligible(m) && allowed(m, "subagent", free));
   if (!choice) return "Delegation blocked: no permitted child model in zenith-config.json.";
   e.input = { ...e.input, model: choice };
   return null;
