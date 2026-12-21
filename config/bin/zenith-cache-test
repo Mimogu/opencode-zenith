@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Read-only Astra cache regression monitor. No daemon or provider calls."""
+import argparse
+import os
+import sqlite3
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+TARGET = ("openai", "gpt-6.3-astra")
+FLOOR = 2944
+DAY = 86400000
+STATE = Path.home() / ".local/state/zenith-cache-test/start-ms"
+DB = Path(os.environ.get("OPENCODE_DB", Path.home() / ".local/share/opencode/opencode.db"))
+
+
+def utc(ms):
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def samples(db, since):
+    # Include earlier steps of matching sessions so a window boundary isn't
+    # mistaken for a cold start. Do not select prompt, result or title fields.
+    query = """
+    WITH relevant AS (
+      SELECT DISTINCT session_id FROM session_message
+      WHERE time_created >= ? AND type='assistant'
+        AND json_extract(data,'$.model.providerID')=?
+        AND json_extract(data,'$.model.id')=?
+    )
+    SELECT m.session_id, m.type, m.time_created, s.parent_id IS NOT NULL,
+           json_extract(m.data,'$.model.providerID'), json_extract(m.data,'$.model.id'),
+           json_extract(m.data,'$.model.variant'), json_extract(m.data,'$.tokens.cache.read'),
+           json_extract(m.data,'$.tokens.input')
+    FROM relevant r JOIN session_message m ON m.session_id=r.session_id
+    LEFT JOIN session_v2 s ON s.id=m.session_id
+    WHERE m.type IN ('assistant','compaction','model-switched')
+    ORDER BY m.session_id, m.seq
+    """
+    session = prev = None
+    events = set()
+    for sid, kind, ts, child, provider, model, variant, cached, fresh in db.execute(query, (since, *TARGET)):
+        if session != sid:
+            session, prev, events = sid, None, set()
+        if kind != "assistant":
+            events.add(kind)
+            continue
+        current = (provider, model)
+        valid = all(isinstance(x, int) and x >= 0 for x in (cached, fresh)) and cached + fresh > 0
+        if ts >= since and current == TARGET and valid:
+            tags = sorted(events)
+            prior = None
+            if prev is None:
+                tags.append("first")
+            elif prev[0] != TARGET:
+                tags.append("different-model")
+            elif prev[2] is None:
+                tags.append("missing-prior-usage")
+            else:
+                prior = prev[2]
+                if variant != prev[1]:
+                    tags.append("variant-change")
+            yield ts, cached, fresh, prior, tags, child
+        prev = current, variant, cached if valid else None
+        events.clear()
+
+
+def report(label, rows, details):
+    print(f"\n{label}: {len(rows)} metered Astra steps")
+    if not rows:
+        print("No observations yet.")
+        return
+    hits = [r for r in rows if r[1] == FLOOR]
+    drops = [r for r in hits if r[3] is not None and r[3] > FLOOR]
+    eligible = [r for r in rows if not r[4] and r[3] is not None and r[3] > FLOOR]
+    clean = [r for r in drops if not r[4]]
+    cached, fresh = (sum(r[i] for r in rows) for i in (1, 2))
+    print(f"Input reuse: {cached/(cached+fresh):.2%} | Uncached input: {fresh:,}")
+    print(f"Exactly 2,944: {len(hits)} | Same-model drops to 2,944: {len(drops)}")
+    rate = f"{len(clean)/len(eligible):.2%}" if eligible else "insufficient data"
+    print(f"Stable transitions: {len(clean)}/{len(eligible)} drops ({rate}) | "
+          f"Uncached input on those drops: {sum(r[2] for r in clean):,}")
+    if details:
+        for ts, cached, fresh, prior, tags, child in sorted(hits, key=lambda r: r[0]):
+            print(f"  {utc(ts)} {'child' if child else 'main'} "
+                  f"{prior if prior is not None else '?'} -> {cached} | input {fresh:,} | "
+                  f"{', '.join(tags) or 'stable'}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--details", action="store_true", help="show exact hits without session IDs")
+    args = parser.parse_args()
+    os.umask(0o077)
+    db = sqlite3.connect(DB.resolve().as_uri() + "?mode=ro", uri=True)
+    STATE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not STATE.exists():
+        with STATE.open("x") as f:
+            f.write(str(time.time_ns() // 1000000))
+    start = int(STATE.read_text())
+    rows = list(samples(db, start - 7 * DAY))
+    db.close()
+    print("Test start:", utc(start))
+    report("Previous 7 days", [r for r in rows if r[0] < start], args.details)
+    report("Since test start", [r for r in rows if r[0] >= start], args.details)
+    print("\nStable = same session/model/variant, previous cache > 2,944,"
+          " no recorded compaction or model switch. Not proof of cause.")
+
+
+if __name__ == "__main__":
+    main()

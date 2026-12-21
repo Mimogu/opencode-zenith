@@ -26,6 +26,9 @@ if [[ -d "$PLUGINS" ]]; then
     name=$(basename "$p")
     [[ -f "$p/index.js" || -f "$p/index.ts" || -f "$p/index.mjs" ]] && echo "  $name: entrypoint present" || echo "  $name: directory only"
   done
+  for p in "$PLUGINS"/*.{js,ts,mjs}; do
+    if [[ -f "$p" ]]; then echo "  ${p##*/}: entrypoint present"; fi
+  done
 else
   echo "  No plugins directory"
 fi
@@ -35,7 +38,8 @@ python3 - "${OPENCODE_CONFIG:-$CFG/opencode.json}" 2>/dev/null << 'PYEOF' || ech
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
-    for name, s in (d.get("mcp", {}).get("servers", {}) or {}).items():
+    mcp = d.get("mcp", {})
+    for name, s in mcp.get("servers", mcp).items():
         print(f"  {name}: enabled={s.get('enabled')} type={s.get('type')}")
 except Exception as e:
     print(f"  Error: {e}")

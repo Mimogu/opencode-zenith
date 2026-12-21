@@ -25,6 +25,7 @@ ask_yes_no() {
 
 # 1. Stop and disable systemd user services
 echo "[1/5] Stopping background services..."
+if [ "${ZENITH_OFFLINE:-0}" != 1 ]; then
 if command -v systemctl >/dev/null 2>&1; then
   for unit in opencode-stack-watch.service opencode-benchmark.timer opencode-benchmark.service opencode-sentinel.service omniroute.service; do
     if systemctl --user is-active --quiet "$unit" 2>/dev/null || systemctl --user is-enabled --quiet "$unit" 2>/dev/null; then
@@ -44,21 +45,19 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload 2>/dev/null || true
 fi
 
-# Stop any loose sentinel or omniroute background processes
-pkill -u "$(id -u)" -f "sentinel.py" 2>/dev/null || true
-pkill -u "$(id -u)" -f "omniroute serve" 2>/dev/null || true
-echo "  [✓] Background services stopped."
+# Do not kill unrelated processes by substring (including other installations).
+fi
 
 # 2. Remove helper scripts
 echo "[2/5] Removing Zenith binaries..."
-for name in browser-ctl opencode-loop undo-list; do
+for name in browser-ctl opencode-loop undo-list zenith-cache zenith-cache-test zenith-usage zenith-doctor; do
   helper="$HOME/.local/bin/$name"
   if [ -L "$helper" ]; then
     [ "$(readlink -m "$helper")" = "$CONFIG_DIR/bin/$name" ] || continue
   else
     [ -f "$helper" ] || continue
     case "$name" in
-      undo-list) continue ;;
+      undo-list|zenith-*) continue ;;
       browser-ctl) grep -q '^"""browser-ctl: find the browsers installed' "$helper" || continue ;;
       opencode-loop) grep -q '^"""opencode-loop: manage recurring and autonomous loop tasks for OpenCode' "$helper" || continue ;;
     esac
@@ -66,7 +65,7 @@ for name in browser-ctl opencode-loop undo-list; do
   rm -f "$helper"
   echo "  [-] Removed $helper"
 done
-if [ -f "${HOME}/.local/bin/opencode-stack" ]; then
+if [ -f "${HOME}/.local/bin/opencode-stack" ] && cmp -s "${HOME}/.local/bin/opencode-stack" "$(dirname "$0")/scripts/opencode-stack"; then
   rm -f "${HOME}/.local/bin/opencode-stack"
   echo "  [-] Removed ${HOME}/.local/bin/opencode-stack"
 fi
@@ -99,9 +98,9 @@ fi
 
 # 4. Local Embedding AI cleanup (optional)
 echo "[4/5] Checking local embedding models..."
-if command -v ollama >/dev/null 2>&1; then
+if [ "${ZENITH_OFFLINE:-0}" != 1 ] && command -v ollama >/dev/null 2>&1; then
   if ollama list 2>/dev/null | grep -q "embeddinggemma"; then
-    if ask_yes_no "Remove the local embedding model (embeddinggemma, ~620MB) to reclaim disk space?" "y"; then
+    if ask_yes_no "Remove the local embedding model (embeddinggemma, ~620MB) to reclaim disk space?" "n"; then
       echo "  [-] Removing embeddinggemma model..."
       ollama rm embeddinggemma 2>/dev/null || true
       echo "  [✓] embeddinggemma removed."
@@ -115,6 +114,7 @@ fi
 
 # 5. Completion notice
 echo "[5/5] Cleanup complete."
+echo "The shared ~/.agent-vault and its backups are preserved."
 echo ""
 echo "=================================================="
 echo "          Opencode Zenith Uninstalled             "

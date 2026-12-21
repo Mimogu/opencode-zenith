@@ -1,7 +1,7 @@
 # 🚀 OpenCode Zenith
 
 > **The Turnkey, Self-Healing Multi-Agent Distribution for [OpenCode](https://opencode.ai)**  
-> *Pre-configured with zero-cost model failover ladders, daily capability benchmarking, 191 curated skills (8 auto-loaded core skills on Linux; the rest on demand from the vault), on-demand background stack auto-shutdown, native image/video generation and automations, and a hardened browser/search stack that drives your real desktop browser.*
+> *Pre-configured with zero-cost model failover ladders, daily capability benchmarking, 191 curated skills (8 auto-loaded core skills; the rest on demand from the vault), on-demand background stack auto-shutdown, native image/video generation and automations, and a hardened browser/search stack that drives your real desktop browser.*
 
 **Created & Maintained by [Mimogu](https://github.com/Mimogu)**
 
@@ -10,7 +10,7 @@
 ## 📑 Table of Contents
 
 - [Why OpenCode Zenith?](#-why-opencode-zenith)
-- [Architecture: Token Efficiency & Zero Idle Overhead](#-architecture-token-efficiency--zero-idle-overhead)
+- [Architecture: Token Efficiency & Idle Resource Use](#-architecture-token-efficiency--idle-resource-use)
 - [How to Install](#-how-to-install)
 - [How to Update](#-how-to-update-opencode-zenith)
 - [Setting Up Free API Keys](#-setting-up-free-api-keys-zero-cost-operation)
@@ -27,24 +27,24 @@
 
 Standard AI coding assistants either burn expensive cloud tokens or fail unreliably on free models. **OpenCode Zenith** solves both through practical system design:
 
-* 🔄 **Zero-Cost Automated Fallback Ladders**: Combines free endpoints from OpenRouter, NVIDIA NIM, OpenCode Free, and the local OmniRoute gateway into a resilient chain. Automatically recovers from `429` rate limits, missing-key `401`s (including OpenRouter's `No cookie auth credentials found`), and retired/unavailable `404` models.
-* 📂 **Progressive-Disclosure Skill Vault (`~/.agent-vault/`, Linux)**: Bundles **191 curated skills** (every `config/skills/*/SKILL.md` in this repo) across **18 Linux vault domains**, while auto-loading only the **8 universal `core/` skills** and a lean **1,037-byte `AGENTS.md`**. The other 183 stay dormant in the vault until invoked, so low-context free models keep their budget. (The Windows installer copies the whole `config/` tree instead — see Architecture.)
+* **Policy-filtered fallback**: Free candidates are tried first. A model in a saved leaderboard, agent profile or gateway catalog is not automatically authorized. See [routing](#subscription-aware-routing).
+* **Progressive skill loading**: 191 skills in 18 vault domains. Only eight core skills are exposed at startup; the other 183 load on demand.
 * ⚡ **On-Demand Stack Auto-Shutdown (Linux)**: `opencode-stack-watch.service` starts `omniroute` and `sentinel` (plus `camofox-browser.service` only if you already installed that unit yourself) only while an OpenCode window is open, and automatically stops them, shuts down `opencode service`, and unloads Ollama's `embeddinggemma` model from RAM/VRAM (`keep_alive: 0`) **45 seconds** after the last OpenCode window closes.
 * 📊 **Self-Healing Daily Benchmarks**: Runs an automated live capability test every morning at 04:00 AM, scoring available free models on real tasks and promoting the best performers to the top of your ladders.
-* 🔐 **Secret Guard**: API keys and tokens from `free-models.env` are redacted to `<redacted:NAME>` before anything is sent to a model, while shell commands using `$NAME` continue working normally.
-* 🚦 **Human Review Gates (`#noreview`)**: Built-in `verify-claims` checks prevent models from hallucinating file edits. Append `#noreview` on quick visual or browser tasks to finish cleanly in a single turn.
+* **Secret guard**: Known environment values are redacted from supported request views. Do not paste credentials or assume that arbitrary logs are safe to publish.
+* **Evidence checks**: `verify-claims` can flag unsupported claims. `#noreview` skips its checks for that turn, not approval gates.
 * 🌐 **Dynamic Desktop Browser Control**: Drives your real desktop browser (Chrome, Brave, Edge, Opera, Arc) with saved logins and tab groups via the official OpenCode Browse extension.
 
 ---
 
-## 🏗️ Architecture: Token Efficiency & Zero Idle Overhead
+## 🏗️ Architecture: Token Efficiency & Idle Resource Use
 
 ### 1. Progressive-Disclosure Folder Structure
 Instead of dumping 191 skill descriptions (and one giant prompt) into every turn, Zenith uses progressive disclosure:
 
-- **Tier 1 — Always in context (lean):** the 1,037-byte `AGENTS.md` plus, **on Linux**, the 8 auto-loaded `core/` skills symlinked into `~/.config/opencode/skills/`: [`brainstorming`](docs/skills-catalog.md#skill-brainstorming), [`code-review`](docs/skills-catalog.md#skill-code-review), [`find-skills`](docs/skills-catalog.md#skill-find-skills), [`git-workflow`](docs/skills-catalog.md#skill-git-workflow), [`plans`](docs/skills-catalog.md#skill-plans), [`skill-creator`](docs/skills-catalog.md#skill-skill-creator), [`systematic-debugging`](docs/skills-catalog.md#skill-systematic-debugging), [`verification-before-completion`](docs/skills-catalog.md#skill-verification-before-completion). **On Windows** the installer copies the whole `config/` tree (including all 191 skill folders) into `~/.config/opencode/skills/` and does **not** run the Linux vault sync — so on Windows every bundled skill folder is live there. Personal (non-bundled) skills you already keep in `~/.config/opencode/skills/` are left untouched on both platforms; a same-named bundled skill replaces the old copy (after backup), and the retired skills in `config/retired-skills.txt` are deleted unless yours is a symlink to your own copy.
-- **Tier 2 — On-demand index:** `docs/FULL_DIRECTIVE.md` and (Linux) `~/.agent-vault/INDEX.md` — read only when relevant.
-- **Tier 3 — Full skill text:** (Linux) `~/.agent-vault/skills/<domain>/<name>/SKILL.md`, or (Windows) `~/.config/opencode/skills/<name>/SKILL.md` — loaded only when invoked with `@name` or selected by the router.
+- **Tier 1:** the 930-byte `AGENTS.md` and eight core skills in `~/.config/opencode/skills/`. Windows uses copies when creating directory symlinks is unavailable.
+- **Tier 2:** `docs/FULL_DIRECTIVE.md` and `~/.agent-vault/INDEX.md` when relevant.
+- **Tier 3:** `~/.agent-vault/skills/<domain>/<name>/SKILL.md` when requested or selected by the router.
 
 **Shipped plugins & native tools (no extra config key needed — files live in `config/plugins/`):**
 
@@ -66,7 +66,7 @@ On Linux, `install.sh` installs `~/.local/bin/opencode-stack` and enables `openc
 
 > **Both installers target OpenCode 2.6.1 or newer.** They try to upgrade older 2.x versions when they manage the installation. On Linux, update a system package with your package manager. Native tools depend on your client and account; check availability before relying on scheduled or media tasks.
 
-The installer is **non-destructive**: it skips existing tools without overwriting personal files, creates a timestamped backup of any existing `~/.config/opencode`, and **installs missing dependencies automatically**:
+The full installer backs up an existing setup, replaces bundled files and may install missing dependencies. For an isolated Linux deployment with existing tools use `ZENITH_OFFLINE=1 ./install.sh` from a checkout. This skips packages, services, credential setup and external downloads.
 - **Linux:** Git, Python + pip, unzip, xz, ripgrep, and fd via your package manager (`apt`, `dnf`, `pacman`, `zypper`, or `apk`), plus **Node.js 24 LTS** into `~/.local` if Node is missing or too old for OmniRoute. Automatically configures `free-models.env` loading for `bash` (`.bashrc`, `.bash_profile`, `.profile`), `zsh` (`.zshrc`), and `fish` (`~/.config/fish/conf.d/opencode-zenith-env.fish`).
 - **Windows:** Git, Node.js LTS, and Python via `winget` (ripgrep and fd are optional).
 
@@ -106,10 +106,10 @@ cd opencode-zenith
 
 ## 🔄 How to Update OpenCode Zenith
 
-**Before upgrading**, back up any edits to bundled files and any customized skills in `~/.agent-vault/`. The config backup does not include that separate vault.
+**Before upgrading**, back up your config and vault. The vault sync moves replaced skill directories into a `previous-*` directory. Uninstall keeps the shared vault.
 
 * **Scheduling:** Stop old Python loops before updating. Recreate wanted schedules with `/loop` and check `/loop status`. The installer removes recognized legacy helpers, not running processes or saved schedules.
-* **Media:** `/img` and `/video` use native generation. Linux moves old vault generators outside the skill index, under `~/.agent-vault/retired-*`. No generation request is made during installation.
+* **Media:** `/img` and `/video` use native generation. Vault sync moves old generators outside the skill index, under `~/.agent-vault/retired-*`. No generation request is made during installation.
 * **Browser:** Tool names come from the current session. The old `browser-tools` cache is no longer required. Linux links `browser-ctl` and `undo-list` from the installed config when their destinations are available.
 * 🛡️ **API keys preserved:** `free-models.env` (Linux) and Windows User Environment variables are never overwritten.
 * **Config merge:** The installers merge supported preferences, custom providers and MCP servers from a readable `opencode.json`. Check the backup if a merge warning appears. Bundled skills replace same-named copies.
@@ -193,7 +193,7 @@ opencode
 | `/oc-status` | Show the live state of the OpenCode harness — models, ladders, cooldowns, services, package updates | `/oc-status` |
 | `/plan` | Create implementation plan with change-impact blast-radius analysis | `/plan propose a rollout for the auth rewrite` |
 | `/refactor-clean` | Remove dead code and consolidate duplicates | `/refactor-clean src/legacy` |
-| `/review-pr` | Comprehensive PR review using specialized agents (code-reviewer, comment-analyzer, pr-test-analyzer, silent-failure-hunter, type-design-analyzer, code-simplifier). Use… | `/review-pr 142 focus on auth and migrations` |
+| `/review-pr` | Review correctness, test coverage, types and security with the bundled reviewers | `/review-pr 42 --focus=tests` |
 | `/scratch` | Create and execute an isolated scratch script to safely test an API, library, or reproduction | `/scratch test the date-parsing edge case in Python` |
 | `/security-scan` | Run AgentShield against agent, hook, MCP, permission, and secret surfaces. | `/security-scan audit the MCP servers and permissions` |
 | `/skill-create` | Generate skills from git history analysis | `/skill-create turn our release checklist into a skill` |
@@ -207,7 +207,7 @@ opencode
 Scheduling note: `/loop` and `/stop` use only the native `tools.automation.*` tools — never a custom binary, shell loop, or PID file.
 
 ### The `#noreview` Tag (Fast Single-Turn Mode)
-OpenCode's `verify-claims` plugin audits coding turns so free models never hallucinate edits. For **visual, interactive, or browser tasks** you are watching yourself, append **`#noreview`** to finish cleanly on Attempt 1:
+`verify-claims` checks evidence on eligible turns regardless of model strength. LLM review requires an authorized background route. `#noreview` skips that plugin’s review for the turn; it does not disable approval gates, retries or other checks.
 ```text
 remote control brave to play this video for 30 seconds #noreview
 open localhost:3000 in chrome and inspect the navbar #noreview
@@ -242,9 +242,9 @@ Zenith bundles **191 skills** — every `config/skills/<name>/SKILL.md` in this 
 **How they ship depends on your OS:**
 
 - **Linux (`install.sh`):** a vault sync copies every bundled skill to `~/.agent-vault/skills/<domain>/` (indexed by `~/.agent-vault/INDEX.md`), then removes the bundled copies from `~/.config/opencode/skills/` except the 8 `core/` symlinks. Domains come from the installer's `domain_for()` table; bundled skills it doesn't list fall back to `engineering`. Your own non-bundled skills in `~/.config/opencode/skills/` are untouched.
-- **Windows (`windows/install.ps1`):** copies the whole `config/` tree to `~/.config/opencode/`, so all 191 skill folders land live in `~/.config/opencode/skills/` (no vault folders, no domain split). The 8 core skills are still the recommended always-available set.
+- **Windows (`windows/install.ps1`):** runs the same [vault sync](config/vault_sync.py). If Windows denies symlink creation, only the eight core folders are copied live.
 
-**Linux vault domains (18, 191 total):**
+**Bundled vault domains (18, 191 total):**
 
 | Vault domain | Skills | Examples |
 | :--- | :--- | :--- |
@@ -288,7 +288,7 @@ On Linux, <code>opencode-stack-watch.service</code> automatically stops <code>om
 
 <details>
 <summary><b>How do I use a skill in the progressive-disclosure vault?</b></summary>
-Write its name with <code>@</code> in your prompt — e.g. <code>@godot-jolt-physics my CharacterBody3D slides off slopes</code> or <code>@systematic-debugging the login fails after deploy</code>. On Linux only the 8 <code>core/</code> skills are auto-loaded; the other 183 bundled skills live in <code>~/.agent-vault/skills/&lt;domain&gt;/</code> (indexed by <code>~/.agent-vault/INDEX.md</code>) and cost nothing upfront until used. On Windows the installer copies all 191 bundled folders into <code>~/.config/opencode/skills/</code> instead (no vault sync), so they are all present live there.
+Use <code>@skill-name</code> in your prompt. Both platforms expose the eight core skills and index the rest in <code>~/.agent-vault/INDEX.md</code>.
 </details>
 
 <details>
@@ -298,7 +298,7 @@ Yes. Add your Anthropic, OpenAI, or paid OpenRouter keys to <code>free-models.en
 
 <details>
 <summary><b>What happens to my own settings, MCP servers, and skills when I update?</b></summary>
-Mostly preserved. Your existing MCP servers, custom providers, preferences, API keys, and your own non-bundled skills in <code>~/.config/opencode/skills/</code> stay intact (on Linux the vault sync never touches skill folders that aren't bundled in this repo). Two exceptions: a bundled skill replaces a same-named old copy, and retired bundled skills (see <code>config/retired-skills.txt</code>) are deleted unless yours is a symlink to your own copy. A timestamped backup (<code>~/.config/opencode.bak.&lt;date&gt;</code>) is created before every update.
+The installer backs up existing configuration and merges supported preferences and MCP servers. Bundled files are replaced; keep a separate backup for local edits. Retired skills are omitted from the active vault.
 </details>
 
 <details>
@@ -367,7 +367,7 @@ or `zenith-cache --days 7` for recorded cache counts (Bash, Bun and Python 3). T
 `providers` lists permitted automatic destinations. `localModels` declares trusted, self-hosted model IDs;
 never put a paid cloud model or a gateway with paid upstreams there. To stay local, list only the local
 provider and its model IDs. Otherwise automatic routes accept OpenCode `-free` and OpenRouter `:free`
-models from listed providers. Naming is not a guarantee of provider pricing. Other routes require both an
+models from listed providers. Subscription Saver with OpenCode enabled also allows free OpenRouter failover and child routes, not background jobs. Naming is not a guarantee of provider pricing. Other routes require both an
 exact `paidModels` entry and a `paidActions` entry, subject to these ceilings:
 
 | `routingProfile` | Allowed paid automation |
@@ -385,3 +385,9 @@ mechanical checks remain. Attached images stay in the request; extra automatic t
 an explicit `visionModel` (`omniroute/<model>`) authorized for background work.
 Model availability, cache hits and subscription usage require provider-side
 verification. `OPENCODE_CACHE_DIAG=1` enables local component change labels, not a cache-hit measurement.
+
+## Release checks
+
+The bundle has 27 commands, 22 enabled agent definitions and one retired alias. See the [agent list](docs/skills-catalog.md#agent-inventory) and [audit](docs/audit-report.md).
+Run `python3 scripts/audit.py` with PyYAML installed. On Linux, `scripts/smoke-linux.sh` needs Bubblewrap, `script`, curl and an existing CLI binary (set `ZENITH_TEST_CLI` if needed). It tests a disposable home, not your current service.
+`zenith-cache-test` compares recorded Astra reuse before and after a local marker. Its specific 2,944-token counter is not a universal cache-miss detector. The daily lab uses public leaderboard metadata and local aggregate timings; benchmark calls require background permission and may consume free quota.

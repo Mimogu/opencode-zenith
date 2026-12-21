@@ -49,6 +49,7 @@ for profile in "${HOME}/.bashrc" "${HOME}/.profile" "${HOME}/.zshrc"; do
 done
 
 # 1. Dependency Checks & Setup
+if [ "${ZENITH_OFFLINE:-0}" != 1 ]; then
 echo "[1/5] Checking prerequisites..."
 
 # System packages Zenith needs. Fresh installs of Ubuntu, Debian, Fedora and Arch all lack git (and often
@@ -273,9 +274,10 @@ else
   echo "  [i] OmniRoute gateway not installed (optional; install anytime via 'npm install -g omniroute')."
 fi
 
+fi
 # 2. Backup existing configuration
 echo "[2/5] Deploying Zenith configuration..."
-if [ -L "$CONFIG_DIR/bin" ] || [ -L "$CONFIG_DIR/bin/browser-ctl" ]; then
+if [ -L "$CONFIG_DIR" ] || [ -L "$CONFIG_DIR/skills" ] || [ -L "$CONFIG_DIR/bin" ] || [ -L "$CONFIG_DIR/bin/browser-ctl" ]; then
   echo "  [!] Resolve the symlink at $CONFIG_DIR/bin or bin/browser-ctl before installing." >&2
   exit 1
 fi
@@ -293,11 +295,8 @@ if [ -f "$CONFIG_DIR/opencode.json" ] || [ -f "$CONFIG_DIR/opencode.jsonc" ] || 
   done
 fi
 
-mkdir -p "$CONFIG_DIR"
-for item in "${SCRIPT_DIR}/config/"*; do
-  [ "${item##*/}" = zenith-config.json ] && continue
-  cp -r --remove-destination "$item" "$CONFIG_DIR/" 2>/dev/null || cp -r -f "$item" "$CONFIG_DIR/"
-done
+mkdir -p "$CONFIG_DIR/skills" "$CONFIG_DIR/state"
+python3 "${SCRIPT_DIR}/config/deploy_bundle.py" "$CONFIG_DIR"
 if [ ! -e "$CONFIG_DIR/zenith-config.json" ]; then
   cp "$CONFIG_DIR/zenith-config.example.json" "$CONFIG_DIR/zenith-config.json"
 fi
@@ -333,163 +332,10 @@ fi
 # Progressive-disclosure skill vault (~/.agent-vault/):
 # Keep only the 8 universal core skills auto-loaded in ~/.config/opencode/skills/
 # and store all domain skills in ~/.agent-vault/skills/<domain>/ indexed by INDEX.md.
-python3 - "$CONFIG_DIR" "${SCRIPT_DIR}/config/skills" "${HOME}/.agent-vault" <<'VAULT_SYNC'
-import os, shutil, sys
-
-config_dir, bundled_dir, vault_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-if not os.path.isdir(bundled_dir):
-    sys.exit(0)
-
-CORE = {
-    "brainstorming", "code-review", "find-skills", "git-workflow",
-    "plans", "skill-creator", "systematic-debugging", "verification-before-completion",
-}
-DOMAINS = {
-    "academic": {"academic-paper", "academic-paper-reviewer", "academic-pipeline", "deep-research", "sr-screener", "web-research"},
-    "blender-3d": {"blender-animation", "blender-modeling", "design-game-encounters", "story-sense"},
-    "data-science": {
-        "data-analyze", "data-build-dashboard", "data-context-extractor", "data-create-viz",
-        "data-explore-data", "data-science-tutor", "data-sql-queries", "data-statistical-analysis",
-        "data-validate-data", "data-visualization", "data-write-query", "docx",
-        "experiment-and-inference", "markitdown", "ml-workflow", "pdf",
-        "portfolio-project-builder", "pptx", "xlsx",
-    },
-    "gamedev-core": {
-        "ai-behavior-trees-utility-ai", "audio-design", "camera-systems", "create-game-assets",
-        "dialogue-systems", "game-ai", "game-feel", "game-ui-ux", "input-systems", "level-design",
-        "performance-optimization", "physics-tuning", "procedural-gen", "procedural-sfx",
-        "save-systems", "shader-programming",
-    },
-    "gamedev-genres": {
-        "card-game", "fps-shooter", "platformer", "puzzle", "roguelike",
-        "rpg", "survival-crafting", "tower-defense", "visual-novel",
-    },
-    "gamedev-workflows": {
-        "game-docs", "game-jam", "itch-publish", "prototype-fast", "steam-publish",
-    },
-    "godot": {
-        "godot-2d-movement", "godot-3d-essentials", "godot-animation", "godot-audio",
-        "godot-csharp", "godot-effekseer", "godot-export", "godot-gdscript",
-        "godot-gdscript-headless-testing", "godot-jolt-physics", "godot-multiplayer",
-        "godot-navigation-recast", "godot-nodes-scenes", "godot-physics", "godot-resources",
-        "godot-shaders", "godot-signals-groups", "godot-terrain3d", "godot-tilemap",
-        "godot-ui-control", "godot-voxel-tools", "godot4-dev",
-    },
-    "media-audio": {"algorithmic-art", "canvas-design", "edge-tts", "ffmpeg", "line-art-animation"},
-    "minecraft": {"dual-viewport-ui", "mcfunction-builder", "minecraft-datapack", "minecraft-modding", "minecraft-resource-pack", "voxel-craft-cad"},
-    "other-engines": {"bevy-ecs", "defold-core", "ebitengine-game", "love2d-core", "pygame-core"},
-    "roblox": {
-        "roblox-characters", "roblox-datastores", "roblox-luau", "roblox-networking",
-        "roblox-physics", "roblox-simulator-economy", "roblox-studio-dev",
-        "roblox-studio-workflow", "roblox-ui",
-    },
-    "threejs": {
-        "threejs-animation", "threejs-fundamentals", "threejs-geometry", "threejs-gltf-loading",
-        "threejs-interaction", "threejs-lighting", "threejs-loaders", "threejs-materials",
-        "threejs-materials-lighting", "threejs-postprocessing", "threejs-scene-setup",
-        "threejs-shaders",
-    },
-    "unity": {
-        "unity-animation", "unity-build-pipeline", "unity-build-size", "unity-csharp-scripting",
-        "unity-input-system", "unity-navmesh", "unity-physics", "unity-scriptableobjects",
-        "unity-tilemap-2d",
-    },
-    "unreal": {
-        "unreal-behavior-trees", "unreal-blueprints", "unreal-cpp-gameplay",
-        "unreal-enhanced-input", "unreal-niagara", "unreal-packaging",
-    },
-    "verification-debugging": {
-        "debugging-and-error-recovery", "debugging-strategies", "parallel-debugging",
-        "playwright-best-practices", "test-driven-development", "verification-loop",
-        "webapp-testing",
-    },
-    "web-dev": {
-        "browser-automation", "create-design-md", "design-quality", "frontend-design",
-        "modern-web-guidance", "schema-to-type", "supabase", "typescript-best-practices",
-        "web-artifacts-builder", "web-design-guidelines",
-    },
-    "web-engines": {"phaser-arcade-physics", "phaser-core", "pixijs-rendering"},
-}
-
-def domain_for(name):
-    if name in CORE:
-        return "core"
-    if name.startswith(("omni-", "cli-")) or name == "config-codex-cli":
-        return "omniroute"
-    for dom, names in DOMAINS.items():
-        if name in names:
-            return dom
-    return "engineering"
-
-vault_skills = os.path.join(vault_dir, "skills")
-oc_skills = os.path.join(config_dir, "skills")
-os.makedirs(vault_skills, exist_ok=True)
-os.makedirs(oc_skills, exist_ok=True)
-
-# The config backup does not include the vault. Archive retired copies outside
-# skills/ so the rebuilt index cannot advertise the old generators.
-media = os.path.join(vault_skills, "media-audio")
-if not any(map(os.path.islink, (vault_dir, vault_skills, media))):
-    for name in ("image-gen", "video-gen"):
-        old = os.path.join(media, name)
-        if os.path.isdir(old) and not os.path.islink(old):
-            archive = os.path.join(vault_dir, "retired-" + name)
-            if os.path.lexists(archive):
-                archive += "-" + str(os.getpid())
-            if os.path.lexists(archive):
-                sys.exit(f"Cannot archive {old}: {archive} exists")
-            os.rename(old, archive)
-            print(f"  [i] Archived retired skill at {archive}")
-
-bundled_names = sorted(
-    n for n in os.listdir(bundled_dir)
-    if os.path.isdir(os.path.join(bundled_dir, n))
-)
-
-for name in bundled_names:
-    dom = domain_for(name)
-    src = os.path.join(bundled_dir, name)
-    dst = os.path.join(vault_skills, dom, name)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if os.path.islink(dst) or os.path.isfile(dst):
-        os.unlink(dst)
-    elif os.path.isdir(dst):
-        shutil.rmtree(dst)
-    shutil.copytree(src, dst)
-
-    live = os.path.join(oc_skills, name)
-    if os.path.islink(live) or os.path.isfile(live):
-        os.unlink(live)
-    elif os.path.isdir(live):
-        shutil.rmtree(live)
-
-    if name in CORE:
-        os.symlink(dst, live)
-
-# Generate ~/.agent-vault/INDEX.md from everything currently in the vault
-lines = [
-    "# Agent Skill Vault Index (~/.agent-vault/)",
-    "",
-    "Global auto-loaded skills are kept lean (`core/` only). Read any domain skill on-demand at:",
-    "`~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md`",
-    "",
-    "## Domains",
-]
-for dom in sorted(os.listdir(vault_skills)):
-    dom_dir = os.path.join(vault_skills, dom)
-    if not os.path.isdir(dom_dir):
-        continue
-    items = sorted(n for n in os.listdir(dom_dir) if os.path.isdir(os.path.join(dom_dir, n)))
-    if items:
-        lines.append(f"- **`{dom}/`** ({len(items)}): " + ", ".join(items))
-
-with open(os.path.join(vault_dir, "INDEX.md"), "w", encoding="utf-8") as f:
-    f.write("\n".join(lines) + "\n")
-
-print(f"  [✓] Skill vault ready at {vault_dir} ({len(bundled_names)} skills indexed; {len(CORE)} core skills auto-loaded).")
-VAULT_SYNC
+python3 "$CONFIG_DIR/vault_sync.py" "$CONFIG_DIR" "${SCRIPT_DIR}/config/skills" "${HOME}/.agent-vault"
 
 # Setup OpenCode Browse CLI & MCP (drives real desktop browsers via browser extension)
+if [ "${ZENITH_OFFLINE:-0}" != 1 ]; then
 echo "  [+] Setting up OpenCode Browse (real browser automation)..."
 if ! has_cmd browse; then
   curl -fsSL https://opencode.ai/browse/install | bash -s -- -a opencode --no-wait 2>/dev/null || true
@@ -500,10 +346,15 @@ if has_cmd browse; then
   echo "  [✓] OpenCode Browse CLI ready ($(browse version 2>/dev/null || echo 'installed'))."
 fi
 
+fi
 # 3. Process configuration templates
 echo "[3/5] Initializing configuration files..."
 if [ -f "${CONFIG_DIR}/opencode.json.template" ]; then
-  sed "s|{{CONFIG_DIR}}|${CONFIG_DIR}|g" "${CONFIG_DIR}/opencode.json.template" > "${CONFIG_DIR}/opencode.json"
+  python3 -c 'import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+text = (root / "opencode.json.template").read_text().replace("{{CONFIG_DIR}}", json.dumps(str(root))[1:-1])
+json.loads(text)
+(root / "opencode.json").write_text(text)' "$CONFIG_DIR"
 
   # On update keep the user's MCP servers, preferences and own providers/models; template settings update
   python3 - "${CONFIG_DIR}/opencode.json" "${BACKUP_DIR:-}/opencode.json" <<'MCP_MERGE' || echo "  [!] Could not merge your MCP servers; your previous config is in ${BACKUP_DIR:-the backup}."
@@ -581,17 +432,22 @@ MCP_MERGE
 fi
 
 echo "  [+] Validating OpenCode configuration..."
-if has_cmd opencode; then
+if [ "${ZENITH_OFFLINE:-0}" != 1 ] && has_cmd opencode; then
   if opencode debug config --standalone >/dev/null 2>&1 || opencode debug config >/dev/null 2>&1; then
     echo "  [✓] OpenCode accepts the config."
   else
     echo "  [!] Warning: opencode debug config reported an issue with the configuration:"
-    opencode debug config --standalone 2>&1 || opencode debug config 2>&1 || true
+    echo "      Inspect locally; configuration output may contain provider credentials."
   fi
 fi
 
 # 4. Helper scripts & libraries
 mkdir -p "${HOME}/.local/bin" "${HOME}/.local/lib"
+for name in zenith-cache zenith-cache-test zenith-doctor zenith-usage; do
+  if [ ! -e "$HOME/.local/bin/$name" ] && [ ! -L "$HOME/.local/bin/$name" ]; then
+    ln -s "$CONFIG_DIR/bin/$name" "$HOME/.local/bin/$name"
+  fi
+done
 if [ -x "$CONFIG_DIR/bin/undo-list" ] && [ ! -e "$HOME/.local/bin/undo-list" ] && [ ! -L "$HOME/.local/bin/undo-list" ]; then
   ln -s "$CONFIG_DIR/bin/undo-list" "$HOME/.local/bin/undo-list"
 fi
@@ -613,6 +469,10 @@ if [ -f "${SCRIPT_DIR}/scripts/opencode-stack" ]; then
   chmod +x "${HOME}/.local/bin/opencode-stack"
 fi
 
+if [ "${ZENITH_OFFLINE:-0}" = 1 ]; then
+  echo "Offline deployment complete. Skipped packages, services and provider setup."
+  exit 0
+fi
 for f in "${CONFIG_DIR}/lib/"agy_*.py; do
   [ -f "$f" ] && cp "$f" "${HOME}/.local/lib/" 2>/dev/null || true
 done

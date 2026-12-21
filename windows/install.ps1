@@ -453,9 +453,10 @@ if ((Test-Path $ConfigDir) -and (Get-ChildItem $ConfigDir -Force -ErrorAction Si
 }
 try {
     New-Item -ItemType Directory -Force -Path $ConfigDir -ErrorAction Stop | Out-Null
-    Get-ChildItem -LiteralPath $ConfigSrc -Force -ErrorAction Stop |
-        Where-Object { $_.Name -ne 'zenith-config.json' } |
-        Copy-Item -Destination $ConfigDir -Recurse -Force -ErrorAction Stop
+    & $Python (Join-Path $ConfigSrc 'deploy_bundle.py') $ConfigDir
+    if ($LASTEXITCODE -ne 0) { throw 'Zenith bundle deployment failed' }
+    & $Python (Join-Path $ConfigDir 'vault_sync.py') $ConfigDir (Join-Path $ConfigSrc 'skills') (Join-Path $env:USERPROFILE '.agent-vault')
+    if ($LASTEXITCODE -ne 0) { throw 'Zenith vault deployment failed' }
     $routingFile = Join-Path $ConfigDir 'zenith-config.json'
     if (-not (Test-Path -LiteralPath $routingFile)) {
         Copy-Item -LiteralPath (Join-Path $ConfigDir 'zenith-config.example.json') -Destination $routingFile -ErrorAction Stop

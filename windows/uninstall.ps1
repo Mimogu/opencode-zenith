@@ -20,6 +20,7 @@ Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -match 'sentinel\.py|omniroute\.mjs' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Host "    stopped $($_.Name) ($($_.ProcessId))" }
 
+Write-Host 'The shared .agent-vault and its backups are preserved.'
 $configDir = $null
 if (Get-Command opencode -ErrorAction SilentlyContinue) {
     foreach ($line in (& opencode debug paths 2>$null)) { if ($line -match '^\s*config\s+(.+?)\s*$') { $configDir = $Matches[1] } }

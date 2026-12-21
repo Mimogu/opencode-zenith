@@ -36,3 +36,11 @@ Thumbs.db
 *.bak.*
 *.backup
 archive/
+backups/
+*.lock
+.env
+.env.*
+state/
+.ruff_cache/
+*.sqlite3
+/config/opencode.json

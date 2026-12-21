@@ -4,12 +4,14 @@ After=network.target
 
 [Service]
 Type=simple
+UMask=0077
 ExecStart=/usr/bin/env python3 %h/.config/opencode/sentinel.py
 Restart=always
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
 EnvironmentFile=-%h/.config/opencode/free-models.env
+Environment="PATH=%h/.local/bin:%h/.npm-global/bin:%h/.bun/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
 
 [Install]
 WantedBy=default.target
