@@ -1,5 +1,5 @@
 ---
-description: Comprehensive PR review using specialized agents (code-reviewer, comment-analyzer, pr-test-analyzer, silent-failure-hunter, type-design-analyzer, code-simplifier). Use for a multi-agent PR review pass; for the adversarially-verified Workflow pass use /orch-review, and for the standalone step-by-step checklist review use /code-review.
+description: Review a PR for correctness, tests, types, maintainability, documentation and security. Use /code-review for a standalone checklist.
 ---
 
 Run a comprehensive multi-perspective review of a pull request.
@@ -16,13 +16,11 @@ If no PR is specified, review the current branch's PR. If no focus is specified,
    - use `gh pr view` to get PR details, changed files, and diff
 2. Find project guidance:
    - look for `CLAUDE.md`, lint config, TypeScript config, repo conventions
-3. Run specialized review agents:
-   - `code-reviewer`
-   - `comment-analyzer`
-   - `pr-test-analyzer`
-   - `silent-failure-hunter`
-   - `type-design-analyzer`
-   - `code-simplifier`
+3. Use the requested focus. For a full pass, group checks by specialist:
+   - `code-reviewer`: correctness, comments, types and simplification
+   - `verifier`: tests, edge cases and silent failures
+   - `security-reviewer`: permissions, sensitive data and unsafe inputs
+   - Review directly if delegation is unavailable. Do not change the PR.
 4. Aggregate results:
    - dedupe overlapping findings
    - rank by severity

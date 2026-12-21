@@ -1,7 +1,7 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-  "small_model": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "model": "opencode/muse-ember-1.1-free",
+  "small_model": "opencode/muse-ember-1.1-free",
   "permission": {
     "shell": {
       "*": "allow",

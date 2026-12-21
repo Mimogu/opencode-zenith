@@ -226,9 +226,7 @@ For each category, check:
 ### 1. Hardcoded Secrets (CRITICAL)
 
 ```javascript
-// BAD: Hardcoded secrets
-const apiKey = "sk-proj-xxxxx"
-const password = "admin123"
+// BAD: assigning a literal API key or password in source code
 
 // GOOD: Environment variables
 const apiKey = process.env.OPENAI_API_KEY

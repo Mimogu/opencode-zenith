@@ -9,7 +9,7 @@ Execute the user's high-level goal thoroughly and autonomously: $ARGUMENTS
 
 ## Mission Protocol
 
-1. **Deconstruct Objective**: Break down $ARGUMENTS into verifiable milestone criteria.
+1. **Deconstruct Objective**: Break down the objective above into verifiable milestone criteria.
 2. **Autonomous Execution Loop**:
    - Investigate existing state before modifying code.
    - Implement surgical changes step by step.
