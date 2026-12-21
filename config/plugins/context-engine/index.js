@@ -243,6 +243,52 @@ export default {
         log(`${ev.sessionID} media: ${stats.images} images, ${(stats.bytes / 1048576).toFixed(1)} MB inlined; ${all ? `all left out of the ${ev.agent} request` : `${stats.dropped} oldest replaced by notes (${(stats.saved / 1048576).toFixed(1)} MB${stats.level ? `, budget level ${stats.level}` : ""})`}`);
       } catch (e) { log(`media cap error: ${e.message}`); }
     }
+    const toolPruneSeen = new Set();
+    function pruneTools(ev) {
+      if (process.env.OPENCODE_NO_TOOL_PRUNE === "1" || !ev.tools || typeof ev.tools !== "object") return;
+      const dropAll = ["title", "summary"].includes(ev.agent);
+      const dropEdit = ["explore", "explorer", "plan"].includes(ev.agent);
+      if (!dropAll && !dropEdit) return;
+      const EDIT_TOOLS = ["edit", "write", "patch", "multiedit", "apply_patch"];
+      let dropped = [];
+      if (Array.isArray(ev.tools)) {
+        const before = ev.tools.length;
+        ev.tools = dropAll ? [] : ev.tools.filter((t) => !EDIT_TOOLS.includes(t.name ?? t.id));
+        dropped = ev.tools.length < before ? [`${before - ev.tools.length} tool(s)`] : [];
+      } else {
+        dropped = Object.keys(ev.tools).filter((n) => dropAll || EDIT_TOOLS.includes(n));
+        if (dropped.length) {
+          ev.tools = { ...ev.tools };
+          for (const n of dropped) delete ev.tools[n];
+        }
+      }
+      if (!dropped.length) return;
+      const key = `${ev.sessionID}:${ev.agent}`;
+      if (!toolPruneSeen.has(key)) {
+        toolPruneSeen.add(key);
+        if (toolPruneSeen.size > 300) toolPruneSeen.delete(toolPruneSeen.values().next().value);
+        log(`${ev.sessionID} tool prune (${ev.agent}): dropped ${dropped.join(", ")}`);
+      }
+    }
+    function writeCheckpoint(ev) {
+      if (!/^ses_[a-zA-Z0-9_-]+$/.test(ev.sessionID)) return;
+      try {
+        const files = new Set();
+        for (const m of ev.messages || []) for (const p of m?.content || []) {
+          if (p?.type !== "tool-call" || !["edit", "write", "patch", "multiedit", "apply_patch"].includes(p.name)) continue;
+          const inp = p.state?.input || p.input || {};
+          const f = inp.path || inp.filePath || inp.file_path;
+          if (f) files.add(String(f));
+        }
+        const dir = path.join(DIR, "state", "checkpoints");
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `${ev.sessionID}.json`);
+        const tmp = `${file}.tmp-${process.pid}`;
+        fs.writeFileSync(tmp, JSON.stringify({ at: new Date().toISOString(), model: modelString(ev.model),
+          agent: ev.agent, messages: (ev.messages || []).length, fileCount: files.size }), { mode: 0o600, flag: "wx" });
+        fs.renameSync(tmp, file);
+      } catch {}
+    }
     const links = new LinkCheck({ log });
     const vision = new Vision({
       selectModel: () => {
@@ -435,6 +481,7 @@ export default {
     const secretGuard = new SecretGuard([path.join(DIR, "free-models.env"), path.join(os.homedir(), ".config", "opencode", "free-models.env")]);
     api.session.hook("context", async (ev) => {
       try {
+        pruneTools(ev);
         if (!Array.isArray(ev.system) || SKIP_AGENTS.has(ev.agent)) capImages(ev);
         if (!Array.isArray(ev.system)) return;
         for (const s of ev.system) {
@@ -616,6 +663,7 @@ export default {
 
     api.session.hook("compaction", async (ev) => {
       try {
+        writeCheckpoint(ev);
         if (Array.isArray(ev.system)) ev.system.push({ type: "text", text: COMPACTION_NOTE });
         if (Array.isArray(ev.messages)) {
           const view = { sessionID: ev.sessionID, agent: "compaction", messages: ev.messages };

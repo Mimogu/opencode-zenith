@@ -113,8 +113,11 @@ def slug_words(name: str) -> list[str]:
 def discover() -> list[dict]:
     try:
         cache = json.loads(CACHE.read_text())
+        if not isinstance(cache, dict):
+            cache = {}
     except Exception:
         cache = {}
+    previous = cache.copy()
     found: dict[str, dict] = {}
     seen_ids: set[str] = set()
     for d in app_dirs():
@@ -147,8 +150,11 @@ def discover() -> list[dict]:
     live = {f"{b['desktop']}:{Path(b['desktop']).stat().st_mtime}" for b in found.values()}
     cache = {k: v for k, v in cache.items() if k in live}
     try:
-        CACHE.parent.mkdir(parents=True, exist_ok=True)
-        CACHE.write_text(json.dumps(cache, indent=1))
+        if cache != previous and CACHE.parent.parent.is_dir():
+            CACHE.parent.mkdir(exist_ok=True)
+            tmp = CACHE.with_suffix(f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(cache, indent=1))
+            tmp.replace(CACHE)
     except Exception:
         pass
     return list(found.values())

@@ -43,7 +43,6 @@ export class Browsers {
     this.list = null;
     this.at = 0;
     this.loading = null;
-    if (process.env.OPENCODE_NO_BROWSER_INTENT !== "1") this.load(); // warm: names are known before the first prompt
   }
 
   load() {

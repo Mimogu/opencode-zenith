@@ -92,7 +92,7 @@ function mockNet({ needs = true, query = "stripe webhooks", results = [], pick =
   return calls;
 }
 const mkFinder = () => new SkillFinder({ dir: tmp, routesPath: routes, statePath: path.join(tmp, `state-${Math.random()}.json`),
-  policy: { providers: ["omniroute"], localModels: ["omniroute/auto/best-fast"] } });
+  policy: { version: 1, routingProfile: "free-only", providers: ["omniroute"], localModels: ["omniroute/auto/best-fast"] } });
 const STRIPE = { id: "hookdeck/webhook-skills/stripe-webhooks", source: "hookdeck/webhook-skills", skillId: "stripe-webhooks", name: "stripe-webhooks", installs: 598 };
 
 test("a request that needs no skill stops after the plan call and is cached", async () => {

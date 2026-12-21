@@ -165,7 +165,7 @@ test("prune: earlier turns; originals untouched; dedupe, trim, long reads head+t
     result("c3", "read", file),
     user("u2", "now again"),
     call("c4", "shell", { command: "git status" }, "current turn thinking"),
-    result("c4", "shell", "M a.py\n".repeat(60)),   // identical result to c1 -> dedupe
+    result("c4", "shell", "clean"),
     call("c5", "shell", { command: "journalctl -b" }),
     result("c5", "shell", big),
   ];
@@ -174,11 +174,11 @@ test("prune: earlier turns; originals untouched; dedupe, trim, long reads head+t
   expect(JSON.stringify(msgs)).toBe(before);                        // stored history untouched
   expect(messages[1].content.some((p) => p.type === "reasoning")).toBe(false);
   expect(messages[8].content.some((p) => p.type === "reasoning")).toBe(true); // current turn kept
-  expect(messages[2].content[0].result.value).toContain("Output omitted");    // git status repeated later with same output
+  expect(messages[2].content[0].result.value).toBe("M a.py\n".repeat(60)); // same command, different result
   expect(messages[4].content[0].result.value).toContain("Output omitted");    // identical journalctl repeated
   expect(messages[6].content[0].result.value).toContain("trimmed to save context"); // old long read: head + tail
   expect(messages[11].content[0].result.value).toBe(big);                     // recent steps of the current turn untouched
-  expect(stats.deduped).toBe(2);
+  expect(stats.deduped).toBe(1);
   expect(stats.saved).toBeGreaterThan(20_000);
 });
 
@@ -189,11 +189,11 @@ test("prune: large stale noisy output is cut to head and tail; reasoning-only me
     { id: "r", role: "assistant", content: [{ type: "reasoning", text: "only thinking" }] },
     call("c1", "shell", { command: "dmesg" }),
     result("c1", "shell", big),
-    call("c2", "shell", { command: "true" }),
-    result("c2", "shell", "ok"),
     user("u2", "thanks, next"),
   ];
-  const { messages, stats } = prune(msgs, { keepRecent: 1, chunk: 1 });
+  const opts = { keepRecent: 0, chunk: 1, hasCache: true };
+  expect(prune(msgs, { ...opts, contextUtilization: .84 }).messages).toBe(msgs);
+  const { messages, stats } = prune(msgs, { ...opts, contextUtilization: .85 });
   const v = messages[3].content[0].result.value;
   expect(v.startsWith("HEAD")).toBe(true);
   expect(v.endsWith("TAIL")).toBe(true);
@@ -218,9 +218,9 @@ test("prune: current turn ages only old steps, in chunks; recent steps and signe
   const { messages, stats } = prune(msgs, { keepRecent: 10, chunk: 8 });
   // 31 steps: (31 - 10) / 8 -> 16 aged steps
   expect(messages[1].content.find((p) => p.type === "tool-call").input.content).toBe("line\n".repeat(800));
-  expect(messages[4].content[0].result.value).toStartWith("r".repeat(2500));
+  expect(messages[4].content[0].result.value).toContain("trimmed to save context");
   expect(messages[3].content[0].text).toBe(msgs[3].content[0].text);                // signed: byte-identical
-  expect(messages[5].content.some((p) => p.type === "reasoning")).toBe(false); // aged-step reasoning dropped
+  expect(messages[5].content).toEqual([msgs[5].content[1]]);
   expect(messages[6].content[0].result.value).toContain("trimmed to save context");
   const firstFresh = 1 + 2 * 16;                                                       // step 16 onward untouched
   expect(messages[firstFresh]).toBe(msgs[firstFresh]);
@@ -239,12 +239,13 @@ test("prune: earlier-turn step with reasoning and a large write (part indexes st
     result("w", "write", "ok"),
     user("u2", "thanks"),
   ];
+  expect(prune(msgs).messages).toBe(msgs); // a new user turn alone must not rewrite the prefix
   const { messages } = prune(msgs, { keepRecent: 0, chunk: 1 });
   expect(messages[1].content.length).toBe(1);                                 // reasoning dropped
   expect(messages[1].content[0].input.content).toBe("z\n".repeat(2_000));
 });
 
-test("prune: catalog notices are never rewritten (prefix stability)", () => {
+test("prune: catalog updates and instruction diffs stay byte-identical in the cached prefix", () => {
   const sys = (text) => ({ role: "system", content: [{ type: "text", text }] });
   const cat = (n) => `The Code Mode tool catalog has changed. This catalog supersedes the previous Code Mode tool catalog.\n\n# Code Mode\n${"tool ".repeat(n)}`;
   const msgs = [
@@ -256,11 +257,10 @@ test("prune: catalog notices are never rewritten (prefix stability)", () => {
     sys(cat(600)),
     call("c3", "shell", { command: "c" }), result("c3", "shell", "z"),
   ];
-  const { messages, stats } = prune(msgs);
+  const { messages, stats } = prune(msgs, { keepRecent: 0, chunk: 1 });
   const texts = messages.filter((m) => m.role === "system").map((m) => m.content[0].text);
   expect(texts.length).toBe(3);
-  expect(texts[0]).toStartWith("The Code Mode tool catalog has changed."); // older notice kept byte-identical
-  expect(texts[0]).toContain("The instructions from /AGENTS.md changed");
+  expect(texts[0]).toBe(cat(500) + "\nThe instructions from /AGENTS.md changed. Here's the diff:\n+ new rule");
   expect(texts[1]).toStartWith("New skills are available");                 // additive: kept
   expect(texts[2]).toBe(cat(600));                                           // newest catalog kept whole
   expect(stats.notices).toBe(0);
