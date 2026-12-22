@@ -47,7 +47,11 @@ def snapshot(read, now):
 
 
 def refresh(policy, read=service):
-    if policy.get("routingProfile") != "balanced" or not policy.get("goModels"):
+    profile = policy.get("routingProfile")
+    has_go = bool(policy.get("goModels")) or any(
+        isinstance(m, str) and m.startswith("opencode-go/") for m in (policy.get("paidModels") or [])
+    )
+    if profile == "free-only" or not has_go:
         return None
     data = snapshot(read, int(time.time() * 1000))
     oclib.atomic_write_json(STATE, data)

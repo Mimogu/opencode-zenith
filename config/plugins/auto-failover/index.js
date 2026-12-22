@@ -45,6 +45,7 @@ const AGENT_CATEGORY = {
   "comment-sicko": "review",
   quick: "quick",
   text: "quick",
+  breakwater: "breakwater",
 };
 
 function log(msg) {
@@ -141,6 +142,27 @@ function toModelObj(str) {
   const i = str.indexOf("/");
   if (i < 0) return { providerID: "opencode", id: str };
   return { providerID: str.slice(0, i), id: str.slice(i + 1) };
+}
+
+export function sameProvider(a, b) {
+  const pa = String(a || "").split("/")[0];
+  const pb = String(b || "").split("/")[0];
+  return Boolean(pa && pb && pa === pb);
+}
+
+/** Models to cool on a 401 missing-key error. For a gateway like omniroute, a 401 on an
+ *  upstream route (omniroute/<upstream>/<model>) while OMNIROUTE_API_KEY is set means that
+ *  upstream connection lacks credentials — never cool all omniroute/* routes. */
+export function missingKeyModels(currentModel, models, env = process.env) {
+  const cur = String(currentModel || "");
+  const parts = cur.split("/");
+  const prov = parts[0] || "";
+  if (!prov) return [];
+  if (prov === "omniroute" && parts.length >= 3 && String(env?.OMNIROUTE_API_KEY || "").trim()) {
+    const prefix = `${parts[0]}/${parts[1]}/`;
+    return models.filter((m) => String(m).startsWith(prefix));
+  }
+  return models.filter((m) => String(m).startsWith(`${prov}/`));
 }
 
 function categoryFor(agent, currentModel) {
@@ -460,6 +482,9 @@ export default {
         // Auto-failback: if a paid session temporarily dropped to the free ladder, return to the
         // preferred paid model (or highest-ranked available paid model) once its cooldown expires.
         // Guard: only on fresh primary turns (never mid-tool-loop or during compaction/subagents).
+        // Note: OpenCode's experimental.model.resolve cannot swap across providers (doing so throws
+        // SessionRunnerModel.ModelUnavailableError before retry). Only mutate ev.model when the
+        // provider matches; cross-provider failback uses api.session.switchModel instead.
         const ret = paidReturn.get(ev.sessionID);
         if (ret && ev.kind === "primary" && !(ev.step > 1) && !isPinned(ev.sessionID)) {
           const cfg = loadZenithConfig();
@@ -475,8 +500,13 @@ export default {
               : paidFallback("", ladders(), isCooling, cfg, categoryFor(ev.agent, cur));
             if (target) {
               paidReturn.delete(ev.sessionID);
-              ev.model = toModelObj(target);
-              log(`${ev.sessionID} paid failback: ${cur} -> ${target}`);
+              if (sameProvider(cur, target)) {
+                ev.model = toModelObj(target);
+                log(`${ev.sessionID} paid failback: ${cur} -> ${target}`);
+                return;
+              }
+              log(`${ev.sessionID} scheduling cross-provider paid failback: ${cur} -> ${target}`);
+              await api.session.switchModel?.({ sessionID: ev.sessionID, model: toModelObj(target) }).catch?.(() => {});
               return;
             }
           }
@@ -610,10 +640,11 @@ export default {
         const isClientError = status >= 400 && status < 500 &&
           !isQuota && !isBlocked && !isContextOverflow && !isTooLargeForModel && !isMissingKey && !isModelUnavailable && !isContentRejected && status !== 408;
         // a missing key fails every model of that provider in this process: rest them all for 10 min so the
-        // next pick is another provider (2026-11-18 review: the 401 matched no trigger, so nothing moved on)
+        // next pick is another provider (2026-11-18 review: the 401 matched no trigger, so nothing moved on).
+        // For gateway upstreams (omniroute/<upstream>/<model>), only cool that upstream when OMNIROUTE_API_KEY is set.
         if (isMissingKey && attempt >= 1) {
-          const prov = String(event.model?.providerID || currentModel.split("/")[0] || "");
-          if (prov) coolAll(allKnownModels().filter((m) => m.startsWith(`${prov}/`)), "missing key", 600);
+          const toCool = missingKeyModels(currentModel, allKnownModels([currentModel]));
+          if (toCool.length) coolAll(toCool, "missing key", 600);
         }
         if (isModelUnavailable && attempt >= 1) {
           coolAll([currentModel], "model unavailable", 21600);
@@ -731,15 +762,44 @@ export default {
       }
     });
 
-    // Safety net for non-retryable limit errors (e.g. OpenAI ChatGPT Plus `provider.chatgpt-limit`
-    // wrapped in AI.Error.InvalidRequest, which bypasses the `retry` hook and goes straight to idle).
+    // Safety net for non-retryable errors (e.g. OpenAI ChatGPT Plus `provider.chatgpt-limit`
+    // wrapped in AI.Error.InvalidRequest, or `provider.no-route` / ModelUnavailableError thrown
+    // before the retry loop) plus clean turn-boundary cross-provider paid failback.
     const handledIdleErrors = new Set();
     api.session.hook("experimental.idle", async (ev) => {
       if (process.env.OPENCODE_NO_FAILOVER === "1") return;
       try {
         const messages = await api.session.context({ sessionID: ev.sessionID });
         const last = (messages || []).filter((m) => m?.type === "assistant").at(-1);
-        if (!last || last.finish !== "error" || !last.error) return;
+        if (!last) return;
+
+        // Clean turn boundary: if this paid session dropped to free earlier and a paid model
+        // has recovered, switch back cleanly via switchModel for the next user turn.
+        if (last.finish !== "error" || !last.error) {
+          const ret = paidReturn.get(ev.sessionID);
+          if (ret && !isPinned(ev.sessionID)) {
+            const cur = parseModel(last.model);
+            const cfg = loadZenithConfig();
+            if (isPaidModel(cur, cfg)) {
+              paidReturn.delete(ev.sessionID);
+            } else if (cur && isFreeModel(cur, cfg)) {
+              const st = cooldownState();
+              const goOut = goMeterExhausted();
+              const isCooling = (m) => Number(st[m]?.cooldown_until) > Date.now() / 1000 ||
+                (goOut && String(m).startsWith("opencode-go/"));
+              const target = (ret.preferred && allowed(ret.preferred, "fallback", cfg) && !isCooling(ret.preferred))
+                ? ret.preferred
+                : paidFallback("", ladders(), isCooling, cfg, categoryFor(last.agent || "build", cur));
+              if (target && target !== cur) {
+                paidReturn.delete(ev.sessionID);
+                log(`${ev.sessionID} idle paid failback: ${cur} -> ${target}`);
+                await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(target) });
+              }
+            }
+          }
+          return;
+        }
+
         const errType = last.error.type || "";
         const errMsg = last.error.message || "";
         const errBody = typeof last.error.response?.body === "string" ? last.error.response.body : "";
@@ -747,7 +807,8 @@ export default {
         const isLimit = errType === "provider.chatgpt-limit" || errType === "provider.quota" ||
           errType === "provider.go-active" || CHATGPT_LIMIT.test(errText) ||
           /FreeLimitGoActiveError|OpenCode Go is active/i.test(errText);
-        if (!isLimit) return;
+        const isNoRoute = errType === "provider.no-route" || MODEL_UNAVAILABLE.test(errText);
+        if (!isLimit && !isNoRoute) return;
         const errKey = `${ev.sessionID}:${last.id || last.time?.created || ""}`;
         if (handledIdleErrors.has(errKey)) return;
         handledIdleErrors.add(errKey);
@@ -755,11 +816,19 @@ export default {
 
         const currentModel = parseModel(last.model);
         if (!currentModel) return;
-        if (currentModel.startsWith("opencode-go/") || last.agent === "balanced") goPausedUntil = Date.now()+180000;
-        const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType);
+        const unavailableMatch = isNoRoute ? errText.match(/model(?:\s+is)?\s+unavailable:\s*([A-Za-z0-9_.-]+\/[A-Za-z0-9_.:/@-]+)/i) : null;
+        const unavailableModel = unavailableMatch ? unavailableMatch[1] : "";
+        if (currentModel.startsWith("opencode-go/") || unavailableModel.startsWith("opencode-go/") || last.agent === "balanced") {
+          goPausedUntil = Date.now() + 180000;
+        }
+        const acct = isLimit ? accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType) : null;
         if (acct) {
           coolAll(acct.models, "account limit", acct.seconds);
           log(`${acct.what} reached (idle); cooling ${acct.models.length} route(s) for ${Math.round(acct.seconds / 60)} min`);
+        } else if (isNoRoute) {
+          const targetToCool = unavailableModel || currentModel;
+          coolAll([targetToCool], "model unavailable", 1800);
+          log(`model unavailable (idle): ${targetToCool}; cooling 30 min`);
         } else {
           recordFailure(currentModel, `provider limit (idle): ${errType || "limit"}`);
         }
@@ -769,7 +838,8 @@ export default {
         const cat = categoryFor(agent, currentModel);
         const stIdle = cooldownState();
         const goOutIdle = goMeterExhausted();
-        const isCoolingIdle = (m) => Number(stIdle[m]?.cooldown_until) > Date.now() / 1000 ||
+        const isCoolingIdle = (m) => m === unavailableModel ||
+          Number(stIdle[m]?.cooldown_until) > Date.now() / 1000 ||
           (goOutIdle && String(m).startsWith("opencode-go/"));
         const onPaidIdle = isPaidModel(currentModel, policy);
         let next = onPaidIdle ? paidFallback(currentModel, ladders(), isCoolingIdle, policy, cat) : null;
@@ -779,7 +849,7 @@ export default {
           if (next && isCoolingIdle(next)) next = null;
         }
         if (!next) next = nextModel(currentModel, agent, freeAccountCapped(currentModel, errType, errText));
-        if (!next || next === currentModel) {
+        if (!next || next === currentModel || next === unavailableModel) {
           log(`idle failover: no available fallback after ${currentModel}`);
           return;
         }
@@ -787,13 +857,17 @@ export default {
           paidReturn.set(ev.sessionID, { preferred: currentModel, at: Date.now() });
         }
 
-        log(`idle failing over ${currentModel} -> ${next} (${errType || "limit"})`);
+        const reasonLabel = isNoRoute ? (errType || "provider.no-route") : (errType || "limit");
+        log(`idle failing over ${currentModel} -> ${next} (${reasonLabel})`);
         recentSwitch.set(ev.sessionID, { from: currentModel, to: next, at: Date.now() });
         await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(next) });
         if (api.session.synthetic) {
+          const whyText = isNoRoute
+            ? `${unavailableModel || currentModel} was unavailable`
+            : `${currentModel} hit its usage limit`;
           await api.session.synthetic({
             sessionID: ev.sessionID,
-            text: `<system-reminder>Auto-failover: ${currentModel} hit its usage limit and switched to ${next}. Continue the user's request from where it stopped.</system-reminder>`,
+            text: `<system-reminder>Auto-failover: ${whyText} and switched to ${next}. Continue the user's request from where it stopped.</system-reminder>`,
             metadata: { source: "auto-failover" },
           });
         }

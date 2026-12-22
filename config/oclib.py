@@ -19,6 +19,7 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -347,6 +348,7 @@ def free_models(models: list[str] | None = None) -> list[str]:
 # ------------------------------------------------------------- agent sync
 
 FRONTMATTER_MODEL_RE = re.compile(r"(?m)^model:\s*.*$")
+NON_CHAT_RE = re.compile(r"(?i)(?:^|/)(?:omni-image|.*(?:content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen|imagen|flux|veo|seedance).*)")
 
 
 def sync_agents(ladders: dict | None = None) -> int:
@@ -386,8 +388,10 @@ def sync_config_models(ladders: dict | None = None) -> None:
         # Permission to retry one session must not authorize future sessions.
         for field, category, action in (("model", "build", "default"), ("small_model", "quick", "background")):
             chain = ladders["categories"].get(category, [])
-            if (field == "model" and cfg.get(field) and cfg[field] not in chain
-                    and not explicit_nonfree(cfg[field], policy)):
+            cur = cfg.get(field)
+            if (field == "model" and cur and cur not in chain
+                    and not explicit_nonfree(cur, policy)
+                    and not NON_CHAT_RE.search(str(cur))):
                 continue
             # global defaults are automatic sync: free models only, even under custom
             choice = next((m for m in chain if is_free(m, policy) and route_allowed(m, action, policy)), None)
@@ -571,7 +575,9 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
     # working directory instead of the isolated one.
     env["PWD"] = cwd
     env["OLDPWD"] = cwd
-    cmd = [*OPENCODE_CMD, "run", "--standalone", "--auto",
+    # Own the ID before launch: a timed-out probe may never emit a JSON event.
+    session = "ses_" + secrets.token_hex(16)
+    cmd = [*OPENCODE_CMD, "run", "--standalone", "--auto", "--archived", "--session", session,
            "--format", "json", "-m", model, "--agent", agent]
     for f in files or []:
         cmd += ["-f", f]
@@ -582,12 +588,25 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
         # open pipe/socket (any non-systemd caller) hangs it until the timeout
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
                              cwd=cwd, env=env, encoding="utf-8", errors="replace", **NO_WINDOW)
+        latency = time.time() - t0
     except subprocess.TimeoutExpired:
-        return {"ok": False, "text": "", "session": "", "latency": timeout,
-                "usage": {"input": 0, "output": 0, "reasoning": 0, "cost": 0.0},
+        res = None
+    finally:
+        usage = session_usage(session)
+        try:
+            subprocess.run([*OPENCODE_CMD, "session", "delete", "--standalone", session],
+                           capture_output=True, timeout=20, check=True, stdin=subprocess.DEVNULL,
+                           cwd=cwd, env=env, **NO_WINDOW)
+        except (OSError, subprocess.SubprocessError) as exc:
+            missing = f"Session not found: {session}".encode()
+            if not (isinstance(exc, subprocess.CalledProcessError) and
+                    missing in ((exc.stderr or b"").strip(), (exc.stdout or b"").strip())):
+                log("maintenance", f"Could not delete archived test session {session}: {exc}")
+    if res is None:
+        return {"ok": False, "text": "", "session": session, "latency": timeout,
+                "usage": usage,
                 "error": "timeout", "error_kind": "timeout"}
-    latency = time.time() - t0
-    texts, session = [], ""
+    texts = []
     err_from_events = []
     for line in res.stdout.splitlines():
         line = line.strip()
@@ -597,7 +616,6 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
             ev = json.loads(line)
         except Exception:
             continue
-        session = ev.get("sessionID") or session
         if ev.get("type") == "text":
             texts.append((ev.get("part") or {}).get("text", ""))
         elif ev.get("type") == "error":
@@ -641,7 +659,7 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
         "full_text": full_text,
         "session": session,
         "latency": round(latency, 2),
-        "usage": session_usage(session),
+        "usage": usage,
         "error": (err[:400] if err else ("free usage limit reached" if kind == "free_limit" else "")),
         "error_kind": kind,
     }

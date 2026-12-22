@@ -336,3 +336,136 @@ test("non-chat models like omni-image are excluded from chat fallbackChain and O
   expect(cap.models).toEqual(["opencode/muse-ember-1.1-free", "opencode/hy4-flash-free"]);
   expect(cap.seconds).toBe(4304);
 });
+
+test("missingKeyModels scopes omniroute upstream 401s to that upstream when OMNIROUTE_API_KEY is set", async () => {
+  const { missingKeyModels, sameProvider } = await import("../plugins/auto-failover/index.js");
+  expect(sameProvider("omniroute/omni-explore", "omniroute/omni-code")).toBe(true);
+  expect(sameProvider("omniroute/omni-explore", "opencode-go/kimi-k3.1-pro")).toBe(false);
+
+  const all = [
+    "omniroute/omni-explore",
+    "omniroute/omni-code",
+    "omniroute/sambanova/MiniMax-M3.1-Flash",
+    "omniroute/sambanova/gpt-oss-120b",
+    "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+  ];
+  // With OMNIROUTE_API_KEY set, a 401 on omniroute/sambanova/* only cools sambanova routes
+  expect(missingKeyModels("omniroute/sambanova/MiniMax-M3.1-Flash", all, { OMNIROUTE_API_KEY: "sk-local" }).sort()).toEqual([
+    "omniroute/sambanova/MiniMax-M3.1-Flash",
+    "omniroute/sambanova/gpt-oss-120b",
+  ]);
+  // Without OMNIROUTE_API_KEY, all omniroute/* routes are cooled
+  expect(missingKeyModels("omniroute/sambanova/MiniMax-M3.1-Flash", all, {}).length).toBe(5);
+  // Direct providers still cool their whole provider prefix
+  expect(missingKeyModels("nvidia/nvidia/nemotron-3-ultra-550b-a55b", all, { OMNIROUTE_API_KEY: "sk-local" })).toEqual([
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+  ]);
+});
+
+test("cross-provider paid failback never mutates ev.model in model.resolve and idle recovers from provider.no-route", async () => {
+  const fs = await import("fs");
+  const os = await import("os");
+  const path = await import("path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "failover-noroute-"));
+  try {
+    for (const folder of ["plugins/auto-failover", "plugins/context-engine", "lib", "state"])
+      fs.mkdirSync(path.join(dir, folder), { recursive: true });
+    for (const file of [
+      "plugins/auto-failover/index.js",
+      "plugins/context-engine/strong-model.mjs",
+      "plugins/context-engine/media.mjs",
+      "lib/zenith-config.mjs",
+      "lib/balanced.mjs",
+    ]) {
+      fs.copyFileSync(path.join(import.meta.dir, "..", file), path.join(dir, file));
+    }
+    fs.writeFileSync(path.join(dir, "zenith-config.json"), JSON.stringify({
+      version: 1,
+      routingProfile: "maximum-quality",
+      providers: ["opencode", "opencode-go", "openai", "omniroute"],
+      localModels: [],
+      nonFreeModels: [],
+      paidModels: ["opencode-go/kimi-k3.1-pro", "openai/gpt-6.3-astra"],
+      paidActions: ["fallback"],
+    }));
+    fs.writeFileSync(path.join(dir, "ladders.json"), JSON.stringify({
+      categories: { build: ["omniroute/omni-explore", "omniroute/omni-quick", "opencode/muse-ember-1.1-free"] },
+      paid: { categories: { build: ["opencode-go/kimi-k3.1-pro", "openai/gpt-6.3-astra"] } },
+    }));
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), JSON.stringify({}));
+    fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify({ model: "omniroute/omni-explore" }));
+
+    const mod = (await import(`${path.join(dir, "plugins/auto-failover/index.js")}?t=${Date.now()}`)).default;
+    const hooks = new Map();
+    const switched = [];
+    const synthetics = [];
+    let ctxMessages = [];
+    mod.setup({
+      session: {
+        hook: (name, fn) => hooks.set(name, fn),
+        switchModel: async (arg) => switched.push(arg),
+        synthetic: async (arg) => synthetics.push(arg),
+        context: async () => ctxMessages,
+      },
+    });
+
+    // 1. Paid session drops to free -> registers paidReturn
+    // Simulate both paid models cooling so retry falls back to free
+    const future = Date.now() / 1000 + 3600;
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), JSON.stringify({
+      "opencode-go/kimi-k3.1-pro": { cooldown_until: future },
+      "openai/gpt-6.3-astra": { cooldown_until: future },
+    }));
+    const dec = { retry: false, delay: 999 };
+    await hooks.get("retry")({
+      sessionID: "ses_cross_failback",
+      agent: "build",
+      attempt: 1,
+      model: { providerID: "opencode-go", id: "kimi-k3.1-pro" },
+      error: { type: "provider.rate-limit", status: 429, message: "rate limit" },
+      decision: dec,
+    });
+    expect(switched.length).toBe(1);
+    expect(switched[0].model.providerID).toBe("omniroute");
+
+    // 2. Paid cooldown expires -> experimental.model.resolve must NOT mutate ev.model cross-provider
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), JSON.stringify({}));
+    const ev = {
+      sessionID: "ses_cross_failback",
+      agent: "build",
+      kind: "primary",
+      step: 1,
+      model: { providerID: "omniroute", id: "omni-explore" },
+    };
+    await hooks.get("experimental.model.resolve")(ev);
+    // ev.model stays on omniroute so SessionRunnerModel.resolve never throws ModelUnavailableError
+    expect(ev.model).toEqual({ providerID: "omniroute", id: "omni-explore" });
+    // Instead, switchModel is called for the cross-provider target
+    expect(switched.length).toBe(2);
+    expect(switched[1].model).toEqual({ providerID: "opencode-go", id: "kimi-k3.1-pro" });
+
+    // 3. Idle safety net recovers from provider.no-route / ModelUnavailableError
+    ctxMessages = [
+      { type: "user", id: "u1", text: "make video" },
+      {
+        type: "assistant",
+        id: "a_noroute",
+        agent: "build",
+        finish: "error",
+        model: { providerID: "omniroute", id: "sambanova/MiniMax-M3.1-Flash" },
+        error: {
+          type: "provider.no-route",
+          message: "Model unavailable: opencode-go/kimi-k3.1-pro",
+        },
+      },
+    ];
+    await hooks.get("experimental.idle")({ sessionID: "ses_noroute_idle" });
+    expect(switched.length).toBe(3);
+    expect(switched[2].model).not.toEqual({ providerID: "opencode-go", id: "kimi-k3.1-pro" });
+    expect(synthetics.length).toBe(1);
+    expect(synthetics[0].text).toContain("opencode-go/kimi-k3.1-pro");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

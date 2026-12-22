@@ -300,7 +300,7 @@ def apply(effective: dict[str, str], ladders: dict, cfg: dict, st: State, now: f
         prev = st.last_effective.get(cat)
         if prev != m:
             st.effective_since[cat] = now or time.time()
-        if prev and prev != m:
+        if prev and m and prev != m:
             head = (ladders["categories"].get(cat) or [m])[0]
             direction = "back to head" if m == head else "failover"
             oclib.log("sentinel", f"{cat}: {prev} -> {m} ({direction})")
