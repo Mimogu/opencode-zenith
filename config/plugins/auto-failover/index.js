@@ -108,6 +108,16 @@ export function paidFallback(cur, data, isCooling = () => false, policy = loadZe
     allowed(m, "fallback", policy) && !isCooling(m)) || null;
 }
 
+/** True when `state/subscription.json` (fresh within 15 min) reports an exhausted OpenCode Go meter. */
+export function goMeterExhausted(now = Date.now(), subPath = path.join(DIR, "state/subscription.json")) {
+  try {
+    const st = JSON.parse(fs.readFileSync(subPath, "utf-8"));
+    if (!Number.isFinite(st?.checked) || now - st.checked > 15 * 60_000 || !Array.isArray(st.meters)) return false;
+    return st.meters.some((m) => (m?.limited === true || Number(m?.percent) >= 100) &&
+      (!Number.isFinite(m?.resetsAt) || m.resetsAt > now));
+  } catch { return false; }
+}
+
 function cooldownState() {
   try {
     return JSON.parse(fs.readFileSync(COOLDOWN_FILE, "utf-8"));
@@ -426,14 +436,17 @@ export default {
         const cur = `${ev.model.providerID}/${ev.model.id}`;
         // Auto-failback: if a paid session temporarily dropped to the free ladder, return to the
         // preferred paid model (or highest-ranked available paid model) once its cooldown expires.
+        // Guard: only on fresh primary turns (never mid-tool-loop or during compaction/subagents).
         const ret = paidReturn.get(ev.sessionID);
-        if (ret) {
+        if (ret && ev.kind === "primary" && !(ev.step > 1)) {
           const cfg = loadZenithConfig();
           if (isPaidModel(cur, cfg)) {
             paidReturn.delete(ev.sessionID);
           } else if (isFreeModel(cur, cfg)) {
             const st = cooldownState();
-            const isCooling = (m) => Number(st[m]?.cooldown_until) > Date.now() / 1000;
+            const goOut = goMeterExhausted();
+            const isCooling = (m) => Number(st[m]?.cooldown_until) > Date.now() / 1000 ||
+              (goOut && String(m).startsWith("opencode-go/"));
             const target = (ret.preferred && allowed(ret.preferred, "fallback", cfg) && !isCooling(ret.preferred))
               ? ret.preferred
               : paidFallback("", ladders(), isCooling, cfg, categoryFor(ev.agent, cur));
@@ -590,7 +603,9 @@ export default {
         const policy = loadZenithConfig();
         const cat = categoryFor(event.agent, currentModel);
         const stNow = cooldownState();
-        const isCooling = (m) => Number(stNow[m]?.cooldown_until) > Date.now() / 1000;
+        const goOut = goMeterExhausted();
+        const isCooling = (m) => Number(stNow[m]?.cooldown_until) > Date.now() / 1000 ||
+          (goOut && String(m).startsWith("opencode-go/"));
         const onPaid = isPaidModel(currentModel, policy);
 
         // 1. When failing over FROM a paid model, stay on the paid ladder first (authorized non-cooling
@@ -695,7 +710,8 @@ export default {
         const errBody = typeof last.error.response?.body === "string" ? last.error.response.body : "";
         const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
         const isLimit = errType === "provider.chatgpt-limit" || errType === "provider.quota" ||
-          CHATGPT_LIMIT.test(errText);
+          errType === "provider.go-active" || CHATGPT_LIMIT.test(errText) ||
+          /FreeLimitGoActiveError|OpenCode Go is active/i.test(errText);
         if (!isLimit) return;
         const errKey = `${ev.sessionID}:${last.id || last.time?.created || ""}`;
         if (handledIdleErrors.has(errKey)) return;
@@ -716,7 +732,9 @@ export default {
         const policy = loadZenithConfig();
         const cat = categoryFor(agent, currentModel);
         const stIdle = cooldownState();
-        const isCoolingIdle = (m) => Number(stIdle[m]?.cooldown_until) > Date.now() / 1000;
+        const goOutIdle = goMeterExhausted();
+        const isCoolingIdle = (m) => Number(stIdle[m]?.cooldown_until) > Date.now() / 1000 ||
+          (goOutIdle && String(m).startsWith("opencode-go/"));
         const onPaidIdle = isPaidModel(currentModel, policy);
         let next = onPaidIdle ? paidFallback(currentModel, ladders(), isCoolingIdle, policy, cat) : null;
         if (!next) {

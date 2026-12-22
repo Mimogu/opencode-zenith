@@ -591,11 +591,13 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
     # message, which some builds print as text. A correct answer that mentions "rate limit", "quota" or
     # "not available" is not an error (2026-11-18 review: such answers were scored as failures).
     err_l = err.lower()
-    capped_text = text.lower().startswith(("free usage limit", "error: free usage limit"))
+    capped_text = text.lower().startswith(("free usage limit", "error: free usage limit", "opencode go is active"))
 
     kind = ""
     # explabs words its daily cap "free_limit_reached" (429); a Free account cannot spill onto credits
-    if "free usage limit" in err_l or "free-limit" in err_l or "free_limit_reached" in err_l or capped_text:
+    if ("free usage limit" in err_l or "free-limit" in err_l or "free_limit_reached" in err_l
+            or "opencode go is active" in err_l or "freelimitgoactiveerror" in err_l
+            or "provider.go-active" in err_l or capped_text):
         kind = "free_limit"
     elif "rate limit" in err_l or "quota" in err_l or "429" in err_l:
         kind = "rate_limit"
@@ -623,6 +625,7 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
 # -------------------------------------------------------------- free quota
 
 FREE_LIMIT_MARKER = "Free usage limit reached"
+FREE_LIMIT_MARKERS = (FREE_LIMIT_MARKER, "OpenCode Go is active", "FreeLimitGoActiveError")
 
 
 def free_limit_since(since: float) -> bool:
@@ -640,7 +643,7 @@ def free_limit_since(since: float) -> bool:
         return False
 
     for line in reversed(tail.splitlines()):
-        if FREE_LIMIT_MARKER not in line:
+        if not any(marker in line for marker in FREE_LIMIT_MARKERS):
             continue
         m = re.match(r"timestamp=(\S+)", line)
         if not m:

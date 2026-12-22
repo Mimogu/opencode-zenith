@@ -283,3 +283,22 @@ test("provider.go-active skips all opencode/*-free models and paidFallback walks
   expect(goHit).not.toBeNull();
   expect(goHit.models).toEqual(["opencode-go/kimi-k3.1-pro", "opencode-go/glm-5.4"]);
 });
+
+test("goMeterExhausted detects 100% Go meter and ignores stale/healthy snapshots", async () => {
+  const fs = await import("fs");
+  const os = await import("os");
+  const path = await import("path");
+  const { goMeterExhausted } = await import("../plugins/auto-failover/index.js");
+  const tmp = path.join(os.tmpdir(), `zenith-go-meter-${Date.now()}.json`);
+  const now = Date.now();
+  try {
+    fs.writeFileSync(tmp, JSON.stringify({ checked: now - 10_000, meters: [{ name: "rolling", percent: 100, resetsAt: now + 60_000 }] }));
+    expect(goMeterExhausted(now, tmp)).toBe(true);
+    fs.writeFileSync(tmp, JSON.stringify({ checked: now - 10_000, meters: [{ name: "rolling", percent: 45, limited: false, resetsAt: now + 60_000 }] }));
+    expect(goMeterExhausted(now, tmp)).toBe(false);
+    fs.writeFileSync(tmp, JSON.stringify({ checked: now - 20 * 60_000, meters: [{ name: "rolling", percent: 100, resetsAt: now + 60_000 }] }));
+    expect(goMeterExhausted(now, tmp)).toBe(false); // stale > 15 min
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+});

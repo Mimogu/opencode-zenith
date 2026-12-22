@@ -203,6 +203,21 @@ class RoutingPolicyTest(unittest.TestCase):
         without = {**policy, "providers": ["opencode"]}
         self.assertFalse(oclib.route_allowed("omniroute/omni-quick", "fallback", without))
 
+    def test_free_limit_since_detects_opencode_go_active(self):
+        import tempfile
+        orig_log = oclib.OPENCODE_LOG
+        with tempfile.NamedTemporaryFile("w", delete=False) as tf:
+            tf.write("timestamp=2026-12-22T04:05:00.000Z level=ERROR cause=\"OpenCode Go is active. Switch to an OpenCode Go model to keep going.\"\n")
+            path = tf.name
+        try:
+            oclib.OPENCODE_LOG = path
+            from datetime import datetime, timezone
+            t0 = datetime(2026, 12, 22, 4, 4, 0, tzinfo=timezone.utc).timestamp()
+            self.assertTrue(oclib.free_limit_since(t0))
+        finally:
+            oclib.OPENCODE_LOG = orig_log
+            os.unlink(path)
+
 
 class StrongAlertTest(unittest.TestCase):
     """Every strong route failing for STRONG_DOWN_ALERT_S -> one alert with the gateway's own words;

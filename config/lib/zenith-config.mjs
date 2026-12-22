@@ -29,7 +29,8 @@ export function isFreeModel(model, cfg = loadZenithConfig()) {
   const id = model.split("#")[0];
   const provider = id.split("/")[0];
   const nonFree = Array.isArray(cfg?.nonFreeModels) ? cfg.nonFreeModels : [];
-  if (nonFree.includes(id)) return false;
+  if (provider === "opencode-go" || nonFree.includes(id) || nonFree.includes(model) ||
+      cfg?.paidModels?.includes(id) || cfg?.paidModels?.includes(model)) return false;
   const local = Array.isArray(cfg?.localModels) ? cfg.localModels : [];
   return local.includes(id) || provider === "omniroute" ||
     /^opencode\/[^/]+-free$/.test(id) || /^openrouter\/.+:free$/.test(id);
@@ -46,7 +47,7 @@ export function allowed(model, action, cfg = loadZenithConfig()) {
   if (cfg?.version !== 1 || typeof model !== "string" || !model.includes("/")) return false;
   const id = model.split("#")[0];
   const provider = id.split("/")[0];
-  if (isFreeModel(id, cfg)) return cfg.providers.includes(provider) ||
+  if (isFreeModel(model, cfg)) return cfg.providers.includes(provider) ||
     (["fallback", "subagent"].includes(action) && (cfg.localModels.includes(id) ||
       (cfg.routingProfile === "subscription-saver" && cfg.providers.includes("opencode") && provider === "openrouter")));
   if (!cfg.providers.includes(provider)) return false;
