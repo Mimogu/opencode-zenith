@@ -302,3 +302,37 @@ test("goMeterExhausted detects 100% Go meter and ignores stale/healthy snapshots
     fs.rmSync(tmp, { force: true });
   }
 });
+
+test("non-chat models like omni-image are excluded from chat fallbackChain and OpenCode free caps cool all opencode/*-free", async () => {
+  const { fallbackChain, NON_CHAT_MODEL, accountLimit } = await import("../plugins/auto-failover/index.js");
+  expect(NON_CHAT_MODEL.test("omniroute/omni-image")).toBe(true);
+  expect(NON_CHAT_MODEL.test("omniroute/veoaifree-web/seedance")).toBe(true);
+  expect(NON_CHAT_MODEL.test("omniroute/omni-code")).toBe(false);
+  expect(NON_CHAT_MODEL.test("opencode/muse-ember-1.1-free")).toBe(false);
+
+  const policy = {
+    version: 1, routingProfile: "subscription-saver",
+    providers: ["opencode", "omniroute", "openrouter"],
+    localModels: [], nonFreeModels: [], paidModels: [], paidActions: [],
+  };
+  const filtered = fallbackChain([
+    "opencode/muse-ember-1.1-free",
+    "omniroute/omni-image",
+    "omniroute/omni-code",
+    "openrouter/recursive/flint-v1.1:free",
+  ], policy);
+  expect(filtered).not.toContain("omniroute/omni-image");
+  expect(filtered).toContain("omniroute/omni-code");
+
+  const cap = accountLimit(
+    "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+    ["opencode/muse-ember-1.1-free", "opencode/hy4-flash-free", "openrouter/recursive/flint-v1.1:free"],
+    new Date(),
+    "opencode/muse-ember-1.1-free",
+    "provider.go-active",
+    4304000,
+  );
+  expect(cap).not.toBeNull();
+  expect(cap.models).toEqual(["opencode/muse-ember-1.1-free", "opencode/hy4-flash-free"]);
+  expect(cap.seconds).toBe(4304);
+});

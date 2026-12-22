@@ -55,7 +55,7 @@ def public_scores(old, now):
     return result
 
 
-NON_CHAT_RE = re.compile(r"(?i)(content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen)")
+NON_CHAT_RE = re.compile(r"(?i)(content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen|omni-image|imagen|flux|veo|seedance)")
 
 
 def classify(model, meta=None, local_models=(), non_free_models=None):

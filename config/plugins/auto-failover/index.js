@@ -75,12 +75,14 @@ function ladders() {
   }
 }
 
+export const NON_CHAT_MODEL = /(?:^|\/)(?:omni-image|.*(?:image-gen|imagen|flux|veo|seedance|whisper|tts|embed|rerank|moderation|guard).*)$/i;
+
 export function fallbackChain(chain, cfg) {
   if (!Array.isArray(chain)) return [];
   const free = [], paid = [];
   const freeOnly = { ...cfg, routingProfile: "free-only" };
   for (const m of new Set(chain)) {
-    if (!allowed(m, "fallback", cfg)) continue;
+    if (NON_CHAT_MODEL.test(m) || !allowed(m, "fallback", cfg)) continue;
     (allowed(m, "fallback", freeOnly) ? free : paid).push(m);
   }
   return [...free, ...paid];
@@ -298,8 +300,15 @@ function resetSeconds(msg) {
 // Out of it -> 429 free_limit_reached; an account without a verified card -> 402 card_required ("Verify with a
 // payment method", 2026-12-02); a Free account has no credits to spill onto. Every explabs route is out alike.
 export const EXPLABS_ACCOUNT = /free_limit_reached|card_required|free_tier_requires_payment|verify with a payment method|insufficient[_ ](credits|balance)/i;
-export function accountLimit(errMsg, models = allKnownModels(), now = new Date(), current = "", errType = "") {
+export function accountLimit(errMsg, models = allKnownModels(), now = new Date(), current = "", errType = "", retryAfterMs = 0) {
   const msg = String(errMsg || "");
+  if (freeAccountCapped(current, errType, msg)) {
+    const secs = Number.isFinite(retryAfterMs) && retryAfterMs > 0
+      ? Math.min(5400, Math.max(300, Math.ceil(retryAfterMs / 1000)))
+      : 1800;
+    return { what: "OpenCode free tier cap", seconds: secs,
+      models: models.filter((m) => /^opencode\/[^/]+-free$/.test(m)) };
+  }
   if (String(current).startsWith("openai/") && (errType === "provider.chatgpt-limit" || CHATGPT_LIMIT.test(msg))) {
     return { what: "ChatGPT subscription usage limit", seconds: 1800,
       models: models.filter((m) => m.startsWith("openai/")) };
@@ -540,14 +549,14 @@ export default {
         // not put in cooldown; the user is told once per provider, and this session moves on.
         const isMissingKey = status === 401 && MISSING_KEY.test(errMsg);
         if (isMissingKey) missingKeyNotice(String(event.model?.providerID || event.providerID || "provider"), errMsg);
-        const isModelUnavailable = status === 404 || MODEL_UNAVAILABLE.test(errText);
+        const isModelUnavailable = status === 404 || MODEL_UNAVAILABLE.test(errText) || /no compatible targets for chat/i.test(errText);
         const isQuota = status === 429 || errType === "provider.rate-limit" || errType === "provider.quota" ||
           errType === "provider.chatgpt-limit" ||
-          /rate limit|quota|too many|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|out of credits/i.test(errText) ||
+          /rate limit|quota|too many|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|out of credits|credentials for model .+ are cooling down/i.test(errText) ||
           (currentModel.startsWith("explabs/") && EXPLABS_ACCOUNT.test(errText)); // its 402s are account-wide, not a bad request
         const isBlocked = status === 403 || (currentModel.startsWith("opencode-go/") && [401,402].includes(status)) ||
           /abusive traffic|not available.*network|forbidden/i.test(errText);
-        const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped/i.test(errText);
+        const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped|no compatible targets for chat/i.test(errText);
         const isInternal = status >= 500 || errType === "provider.invalid-output" || /internal|failed with http/i.test(errText) || isComboIssue;
         // "SSE read timed out": the provider stopped streaming mid-answer and chunkTimeout (opencode.json
         // providers.*.settings) aborted it (2026-11-18: one NVIDIA step stalled 332 s before that was set).
@@ -617,7 +626,7 @@ export default {
         if (!shouldFailover) return;
 
         // the free-tier cap is account-wide, not a property of this model
-        const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType);
+        const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType, event.error?.retryAfterMs || 0);
         if (acct) {
           coolAll(acct.models, "account limit", acct.seconds);
           log(`${acct.what} is out for every model (${acct.models.length} routes) for ${Math.round(acct.seconds / 60)} min; skipping them all`);
