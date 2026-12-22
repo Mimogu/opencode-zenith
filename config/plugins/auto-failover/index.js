@@ -5,7 +5,8 @@ import os from "os";
 import { execFile, execFileSync } from "child_process";
 
 import { fileURLToPath } from "url";
-import { strongModel, isStrong } from "../context-engine/strong-model.mjs";
+import { strongModel, isStrong, isPinned } from "../context-engine/strong-model.mjs";
+import { balancedTarget } from "../../lib/balanced.mjs";
 import { tighten, MEDIA_LIMIT } from "../context-engine/media.mjs";
 
 // config dir = two levels above this file (plugins/auto-failover/index.js)
@@ -429,16 +430,29 @@ export default {
       } catch (e) { log(`stall guard skipped: ${e.message}`); }
     });
 
+    let goPausedUntil = 0;
     const paidReturn = new Map(); // sessionID -> { preferred, at } for auto-failback when a paid model recovers
     api.session.hook("experimental.model.resolve", async (ev) => {
-      if (process.env.OPENCODE_NO_FAILOVER === "1" || ev.kind === "title" || !ev.model) return;
+      if (!ev.model) return;
+      const cur = `${ev.model.providerID}/${ev.model.id}`;
+      if (["local", "vision"].includes(ev.agent) && cur.startsWith("omniroute/")) {
+        const cfg = loadZenithConfig();
+        if (!allowed(cur,"background",cfg)) {
+          const free = chainFor("build").filter(m => allowed(m,"background",cfg));
+          const cooldown = cooldownState();
+          const backup = free.find(m => !(cooldown[m]?.cooldown_until > Date.now()/1000)) ?? free[0];
+          // Never leave an excluded pin in place, even when no free route remains.
+          ev.model = toModelObj(backup ?? "zenith-blocked/no-authorized-free-model");
+          return;
+        }
+      }
+      if (process.env.OPENCODE_NO_FAILOVER === "1" || ev.kind === "title") return;
       try {
-        const cur = `${ev.model.providerID}/${ev.model.id}`;
         // Auto-failback: if a paid session temporarily dropped to the free ladder, return to the
         // preferred paid model (or highest-ranked available paid model) once its cooldown expires.
         // Guard: only on fresh primary turns (never mid-tool-loop or during compaction/subagents).
         const ret = paidReturn.get(ev.sessionID);
-        if (ret && ev.kind === "primary" && !(ev.step > 1)) {
+        if (ret && ev.kind === "primary" && !(ev.step > 1) && !isPinned(ev.sessionID)) {
           const cfg = loadZenithConfig();
           if (isPaidModel(cur, cfg)) {
             paidReturn.delete(ev.sessionID);
@@ -456,6 +470,13 @@ export default {
               log(`${ev.sessionID} paid failback: ${cur} -> ${target}`);
               return;
             }
+          }
+        }
+        if (ev.agent === "balanced" && ev.kind === "primary") {
+          const target = balancedTarget(ev, cur, loadZenithConfig(), cooldownState(), goPausedUntil, isPinned);
+          if (target) {
+            ev.model = toModelObj(target);
+            return;
           }
         }
         if (!BIG_INPUT_AVOID.has(cur)) return;
@@ -484,6 +505,10 @@ export default {
         const errMsg = event.error?.message || "";
         const errBody = typeof event.error?.response?.body === "string" ? event.error.response.body : "";
         const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
+        if (currentModel.startsWith("opencode-go/") || event.agent === "balanced") {
+          // A retry may identify the original free model rather than its request override.
+          goPausedUntil = Date.now() + 180000;
+        }
 
         // Guard against in-flight retry loops (e.g. auto-compaction) that ignore switchModel and
         // keep retrying the exact same failed model until OpenCode's max retry limit aborts.
@@ -520,7 +545,8 @@ export default {
           errType === "provider.chatgpt-limit" ||
           /rate limit|quota|too many|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|out of credits/i.test(errText) ||
           (currentModel.startsWith("explabs/") && EXPLABS_ACCOUNT.test(errText)); // its 402s are account-wide, not a bad request
-        const isBlocked = status === 403 || /abusive traffic|not available.*network|forbidden/i.test(errText);
+        const isBlocked = status === 403 || (currentModel.startsWith("opencode-go/") && [401,402].includes(status)) ||
+          /abusive traffic|not available.*network|forbidden/i.test(errText);
         const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped/i.test(errText);
         const isInternal = status >= 500 || errType === "provider.invalid-output" || /internal|failed with http/i.test(errText) || isComboIssue;
         // "SSE read timed out": the provider stopped streaming mid-answer and chunkTimeout (opencode.json
@@ -720,6 +746,7 @@ export default {
 
         const currentModel = parseModel(last.model);
         if (!currentModel) return;
+        if (currentModel.startsWith("opencode-go/") || last.agent === "balanced") goPausedUntil = Date.now()+180000;
         const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType);
         if (acct) {
           coolAll(acct.models, "account limit", acct.seconds);

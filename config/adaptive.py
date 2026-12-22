@@ -58,27 +58,44 @@ def public_scores(old, now):
 NON_CHAT_RE = re.compile(r"(?i)(content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen)")
 
 
-def classify(model, meta, local_models):
+def classify(model, meta=None, local_models=(), non_free_models=None):
     """One automatic free/paid decision per catalog model.
 
-    A lab budget is not evidence that a model is free. These labels are
-    advisory: the runtime checks the routing policy separately.
-    Everything else is paid (ranked when a public score exists, tail otherwise).
+    Free means positive evidence only: an operator local model, an
+    omniroute/* route (the trusted default) or a *-free/:free suffix, or
+    models.dev pricing both inputs at an explicit zero. Declared or budgeted
+    providers are not evidence of free, and a missing or one-sided price is
+    unknown, not zero — both are paid. An exact nonFreeModels entry wins
+    over every other evidence, variants included. These labels are
+    advisory: the runtime checks the routing policy separately
+    (oclib.route_allowed). With no non_free_models argument the on-disk
+    routing policy supplies the exceptions, as before.
     """
-    if "/" not in model or NON_CHAT_RE.search(model):
+    if not isinstance(model, str):
         return "skip"
-    if model in local_models or oclib.is_free(model):
+    base = model.partition("#")[0]
+    if "/" not in base or NON_CHAT_RE.search(model):
+        return "skip"
+    if non_free_models is None:
+        non_free_models = oclib.routing_policy().get("nonFreeModels", [])
+    nonfree_set = set(non_free_models or ())
+    if model in nonfree_set or base in nonfree_set:
+        return "paid"
+    if oclib.is_free(model, {"localModels": list(local_models or ()), "nonFreeModels": sorted(nonfree_set)}):
         return "free"
-    entry = (meta or {}).get(model) or {}
-    if entry.get("cost_input") == 0 and entry.get("cost_output") == 0:
+    entry = (meta or {}).get(model) or (meta or {}).get(base) or {}
+    costs = (entry.get("cost_input"), entry.get("cost_output"))
+    if all(type(c) in (int, float) and c == 0 for c in costs):
         return "free"
     return "paid"
 
 
 def rank_catalog(catalog, sources, policy, meta=None):
     ranked, unknown, free = [], [], []
+    policy = policy or {}
     for model in sorted(set(catalog)):
-        cls = classify(model, meta, policy.get("localModels", []))
+        cls = classify(model, meta, local_models=policy.get("localModels", []),
+                       non_free_models=policy.get("nonFreeModels", []) + policy.get("paidModels", []))
         if cls == "skip":
             continue
         if cls == "free":
@@ -149,10 +166,12 @@ def refresh():
         meta = {}
     ranked, unknown, detected_free = rank_catalog(catalog, sources, policy, meta)
     free = set(detected_free)
+    # Only observe actual Go work; no subscription benchmarks.
+    monitored = free | {m for m in policy.get("goModels", []) if m in catalog}
     try:
         db = sqlite3.connect(f"file:{oclib.OPENCODE_DB}?mode=ro", uri=True, timeout=2)
         try:
-            observed = observations(db, now, free)
+            observed = observations(db, now, monitored)
         finally:
             db.close()
     except sqlite3.Error as exc:
@@ -161,7 +180,7 @@ def refresh():
     oclib.atomic_write_json(FILE, dict(at=now, sources=sources, ranked=ranked, unknown=unknown,
                                        free=detected_free, observed=observed))
     print(f"catalog {len(catalog)}, free {len(detected_free)}, ranked {len(ranked)}, "
-          f"unranked {len(unknown)}, observed free {len(observed)}")
+          f"unranked {len(unknown)}, observed {len(observed)}")
 
 
 if __name__ == "__main__":

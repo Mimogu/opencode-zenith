@@ -1845,9 +1845,10 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 
 ## Agent inventory
 
-22 enabled definitions and one retired alias. `explorer` replaces `explore`.
+23 enabled definitions and one retired alias. `explorer` replaces `explore`.
 
 - [`architect`](../config/agents/architect.md): subagent
+- [`balanced`](../config/agents/balanced.md): primary
 - [`browser`](../config/agents/browser.md): subagent
 - [`build-error-resolver`](../config/agents/build-error-resolver.md): subagent
 - [`build`](../config/agents/build.md): primary

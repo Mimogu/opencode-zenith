@@ -384,6 +384,6 @@ verification. `OPENCODE_CACHE_DIAG=1` enables local component change labels, not
 
 ## Release checks
 
-The bundle has 27 commands, 22 enabled agent definitions and one retired alias. See the [agent list](docs/skills-catalog.md#agent-inventory) and [audit](docs/audit-report.md).
+The bundle has 27 commands, 23 enabled agent definitions and one retired alias. See the [agent list](docs/skills-catalog.md#agent-inventory) and [audit](docs/audit-report.md).
 Run `python3 scripts/audit.py` with PyYAML installed. On Linux, `scripts/smoke-linux.sh` needs Bubblewrap, `script`, curl and an existing CLI binary (set `ZENITH_TEST_CLI` if needed). It tests a disposable home, not your current service.
 `zenith-cache-test` compares recorded Astra reuse before and after a local marker. Its specific 2,944-token counter is not a universal cache-miss detector. The daily lab uses public leaderboard metadata and local aggregate timings; benchmark calls require background permission and may consume free quota.

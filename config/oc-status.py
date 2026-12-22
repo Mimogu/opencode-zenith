@@ -10,7 +10,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oclib
+import oclib  # noqa: E402
+import subscription
 
 
 def sh(cmd: list[str]) -> str:
@@ -55,6 +56,7 @@ def main() -> int:
 
     policy = oclib.routing_policy()
     print(f"\nrouting    {policy.get('routingProfile', 'invalid: blocked')}")
+    print(f"go         {subscription.describe(policy, subscription.refresh(policy))}")
     print("category   allowed lead                          eligible / listed -> cross-provider fallback")
     print("-" * 78)
     for cat in oclib.CATEGORIES:
@@ -106,7 +108,7 @@ def memory_status() -> None:
     print("\nmemory")
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        q = lambda sql: con.execute(sql).fetchone()[0]
+        q = lambda sql: con.execute(sql).fetchone()[0]  # noqa: E731
         active = "superseded_by IS NULL AND deleted = 0"
         auto = q(f"SELECT count(*) FROM facts WHERE {active} AND origin = 'auto-extracted'")
         print(f"  facts      {q(f'SELECT count(*) FROM facts WHERE {active}')} active ({auto} auto-extracted), "

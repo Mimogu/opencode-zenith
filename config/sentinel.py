@@ -30,7 +30,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oclib
+import oclib  # noqa: E402
 
 POLL_SECONDS = 60
 MEMORY_INDEX_SECONDS = 600
@@ -185,7 +185,7 @@ def check_strong(st: State, cfg: dict, ledger: dict, now: float) -> None:
         if expired:
             st.strong_probe_at = now
             said = gateway_says(expired[0])
-            if said.startswith("answered:") and re.search(r"\bOK\b", said, re.IGNORECASE):
+            if said.startswith("answered:") and re.search(r"\bOK\b", said, re.I):
                 oclib.ledger_record(expired[0], True)
                 ledger = {k: v for k, v in ledger.items() if k != expired[0]}
                 oclib.log("sentinel", f"strong probe: {expired[0]} {said[:60]}; cleared from the ledger")
@@ -308,6 +308,7 @@ def apply(effective: dict[str, str], ladders: dict, cfg: dict, st: State, now: f
 
 
 def run_loop() -> None:
+    import subscription
     write_pid()
     oclib.log("sentinel", f"started (pid {os.getpid()}) — ladder: {oclib.LADDERS_PATH}")
     st = State()
@@ -316,6 +317,7 @@ def run_loop() -> None:
         while True:
             try:
                 tick(st)
+                subscription.refresh(oclib.routing_policy())
                 oclib.autocommit_models("sentinel")
                 if time.time() - last_index >= MEMORY_INDEX_SECONDS:
                     last_index = time.time()

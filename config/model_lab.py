@@ -36,8 +36,12 @@ Usage:
   ./model_lab.py --model X               full suite for one model
   ./model_lab.py --budget 25             spend more of today's allowance
   ./model_lab.py --no-apply              measure only
-  ./model_lab.py --enable-paid           persist: also bench paid opencode models
   ./model_lab.py --enable-omniroute      persist: also bench gateway models
+
+Automatic rounds bench free models only, and every model (explicit --model
+included) must pass the routing policy's background gate: paid and
+nonFreeModels models are rejected. There is no persisted switch that
+re-enables paid benchmarking (--enable-paid/--include-paid are ignored).
 """
 
 from __future__ import annotations
@@ -54,8 +58,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import lab_tasks
-import oclib
+import oclib  # noqa: E402
+import lab_tasks  # noqa: E402
 
 # --------------------------------------------------------------------- suite
 
@@ -371,34 +375,69 @@ def declared_nvidia() -> list[str]:
     return declared("nvidia")
 
 
+def _listed(model: str, entries) -> bool:
+    entries = entries or []
+    return model in entries or model.partition("#")[0] in entries
+
+
+def _snap_free() -> list[str]:
+    try:
+        snap = oclib.load_json(os.path.join(oclib.STATE_DIR, "adaptive.json"), {}) or {}
+        return list(snap.get("free", []) or [])
+    except Exception:
+        return []
+
+
+def _auto_benchable(model: str, policy: dict) -> bool:
+    """The one lab gate: a model may be benched only if the routing policy
+    allows it in the background. That already denies every paid model (any
+    profile, custom included) and every exact nonFreeModels entry, variants
+    included. Declared/budgeted providers and snapshot lists are proposals
+    for candidates(), never evidence of free on their own."""
+    if not isinstance(model, str) or "/" not in model:
+        return False
+    if oclib.explicit_nonfree(model, policy) or _listed(model, policy.get("paidModels", [])):
+        return False
+    return oclib.is_free(model, policy) and oclib.route_allowed(model, "background", policy)
+
+
+def _meta_free(model: str, meta) -> bool:
+    entry = (meta or {}).get(model) or (meta or {}).get(model.partition("#")[0]) or {}
+    costs = (entry.get("cost_input"), entry.get("cost_output"))
+    return all(type(c) in (int, float) and c == 0 for c in costs)
+
+
 def candidates(args) -> list[str]:
     """Every model the daily round may bench, grouped later by provider:
     free OpenCode models, free OpenRouter models, and the OmniRoute models
     declared in opencode.json. Each provider is spent from its own budget."""
     all_models = oclib.list_models()
-    explicit = list(args.model or [])
+    explicit = list(getattr(args, "model", None) or [])
     if explicit:
-        return dedupe(explicit)
+        policy = oclib.routing_policy()
+        return dedupe([m for m in explicit if _auto_benchable(m, policy)])
 
     ladders = oclib.load_ladders()
     settings = ladders.get("settings") or {}
-    if args.enable_paid:
-        settings["test_paid"] = True
-    if args.enable_omniroute:
+    # --enable-paid/--include-paid and any persisted test_paid setting are
+    # deliberately ignored: paid models never bench, --model included (the
+    # background gate in main() rejects them).
+    if getattr(args, "enable_omniroute", False):
         settings["test_omniroute"] = True
         settings["providers"] = dedupe(list(settings.get("providers") or DEFAULT_PROVIDERS) + ["omniroute"])
-    if args.enable_paid or args.enable_omniroute:
         ladders["settings"] = settings
         oclib.save_ladders(ladders)
     providers = set(lab_settings(ladders)["providers"])
-    if args.include_omniroute or args.all_free:
+    if getattr(args, "include_omniroute", False) or getattr(args, "all_free", False):
         providers |= {"omniroute", "openrouter"}
+    policy = oclib.routing_policy()
+    snap_free = _snap_free()
 
     pool: list[str] = []
     # models the harness already trusts first, in ladder order
     for cat in oclib.CATEGORIES:
         pool += [m for m in ladders["categories"].get(cat, []) if provider(m) in providers]
-    free = oclib.free_models(all_models)
+    free = [m for m in all_models if oclib.is_free(m, policy)]
     if "opencode" in providers:
         pool += [m for m in free if m.startswith("opencode/")]
     if "openrouter" in providers:
@@ -407,21 +446,18 @@ def candidates(args) -> list[str]:
     # opencode.json, since their live lists include guards, embedders and paid models
     for prov in sorted(providers - {"opencode", "openrouter"}):
         pool += declared(prov)
-    if args.include_paid or settings.get("test_paid"):
-        pool += [m for m in all_models if m.startswith("opencode/") and not oclib.is_free(m)]
-    else:
-        # Paid-ranking models are scored from public results only; never bench them.
-        paid = {m for ch in (ladders.get("paid", {}).get("categories", {})).values() for m in ch}
-        pool = [m for m in pool if m not in paid]
     # Automatically detected free routes of enabled providers join the bench pool.
-    try:
-        snap = oclib.load_json(os.path.join(oclib.STATE_DIR, "adaptive.json"), {}) or {}
-        pool += [m for m in snap.get("free", []) if provider(m) in providers]
-    except Exception:
-        pass
+    pool += [m for m in snap_free if provider(m) in providers]
 
+    # Paid-ranking models are scored from public results only; never bench them.
+    # The free-only gate runs last so no source above (ladder, declared block
+    # or stale snapshot) can re-add a paid or nonFreeModels model.
+    paid_ranked = {m.partition("#")[0] for ch in (ladders.get("paid", {}).get("categories", {})).values() for m in ch}
     live = set(all_models)
-    return dedupe([m for m in pool if m in live and m not in NON_CHAT and not NON_CHAT_RE.search(m)])
+    return dedupe([m for m in pool
+                   if provider(m) in providers and m in live and m not in NON_CHAT
+                   and not NON_CHAT_RE.search(m) and m.partition("#")[0] not in paid_ranked
+                   and _auto_benchable(m, policy)])
 
 
 def dedupe(items):
@@ -601,7 +637,7 @@ SPEED_WEIGHT = {"build": 0.3, "plan": 0.3, "explore": 0.3, "review": 0.3, "quick
 
 
 def paid_section(ranked, unknown, at):
-    order = [r["model"] for r in (ranked or [])]
+    order = [r["model"] for r in (ranked or []) if not NON_CHAT_RE.search(r["model"])]
     seen = set(order)
     order += [m for m in (unknown or []) if m not in seen and not NON_CHAT_RE.search(m)]
     return {"categories": {cat: list(order) for cat in oclib.CATEGORIES},
@@ -626,7 +662,29 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
     Unmeasured models keep their previous relative order behind the measured ones."""
     ladders = oclib.load_ladders()
     previous = {cat: list(chain) for cat, chain in ladders["categories"].items()}
-    bias = lab_settings(ladders)["provider_bias"]
+    settings = lab_settings(ladders)
+    bias = settings["provider_bias"]
+    policy = oclib.routing_policy()
+    paid_known = {m.partition("#")[0] for m in
+                  [r["model"] for r in (paid_ranked or [])] + list(unknown or [])}
+
+    def known_paid(model: str) -> bool:
+        """Known-paid evidence only: an exact nonFreeModels entry, a paidModels
+        listing for a non-free route, membership of the paid ranking, or a
+        priced (> 0) meta entry. Unknown-price ladder models are kept; they
+        are never benched or synced automatically (candidates/sync gates)."""
+        if oclib.explicit_nonfree(model, policy):
+            return True
+        if _listed(model, policy.get("paidModels", [])):
+            return True
+        if oclib.is_free(model, policy):
+            return False
+        if model.partition("#")[0] in paid_known:
+            return True
+        entry = (meta or {}).get(model) or (meta or {}).get(model.partition("#")[0]) or {}
+        return any(type(entry.get(k)) in (int, float) and entry.get(k) > 0
+                   for k in ("cost_input", "cost_output"))
+
     live = set(oclib.list_models()) or set(catalog or ()) | models_alive
     known = (catalog if catalog is not None else models_alive) | {m for c in previous.values() for m in c}
 
@@ -639,7 +697,7 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
         prior = {m: i for i, m in enumerate(previous.get(cat, []))}
         ranked = []
         for model, per_cat in scores.items():
-            if model not in models_alive or model not in live:
+            if model not in models_alive or model not in live or known_paid(model):
                 continue
             base = per_cat.get(cat, 0.0)
             if model in steps:
@@ -656,13 +714,18 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
         chain = [m for _, m in ranked]
         seen = set(chain)
         # unmeasured but still-live models keep their old order behind the measured ones
-        chain += [m for m in previous.get(cat, []) if m not in seen and m not in scores and m in live]
+        chain += [m for m in previous.get(cat, []) if m not in seen and m not in scores and m in live
+                  and not known_paid(m)]
         seen = set(chain)
         chain += sorted(m for m in known if m not in seen and m not in scores and m in live
-                        and m.startswith("opencode/") and oclib.is_free(m))
+                        and m.startswith("opencode/") and oclib.is_free(m, policy) and not known_paid(m))
         seen = set(chain)
-        # automatically detected free routes (zero-cost meta / declared lab routes) sort in too
-        chain += [m for m in (free_detected or []) if m not in seen and m in live]
+        # Automatically detected routes are proposals only, never permission to run.
+        # re-validated against the current policy so a stale snapshot cannot re-add a
+        # model just listed in nonFreeModels (or in the paid ranking)
+        chain += [m for m in (free_detected or []) if m not in seen and m in live
+                  and not NON_CHAT_RE.search(m) and not known_paid(m)
+                  and (_auto_benchable(m, policy) or _meta_free(m, meta))]
         ladders["categories"][cat] = chain
 
     ladders["scores"] = {
@@ -698,12 +761,16 @@ def run_round(con, plans: dict[str, list[str]], budget: int, prov: str) -> tuple
                 if spent >= budget:
                     return spent, quota_hit
 
+                if not _auto_benchable(model, oclib.routing_policy()):
+                    break
                 res = run_task(model, task, workdir)
 
                 # retry one transient provider failure before writing anything
                 if res.get("error_kind") in ("empty", "rate_limit"):
                     oclib.log("model_lab", f"{model:52} {task:12} {res['error_kind']} — retrying once")
                     time.sleep(5)
+                    if not _auto_benchable(model, oclib.routing_policy()):
+                        break
                     res = run_task(model, task, workdir)
 
                 kind = res.get("error_kind") or ""
@@ -746,10 +813,11 @@ def main() -> int:
     ap.add_argument("--all-free", action="store_true")
     ap.add_argument("--include-omniroute", action="store_true")
     ap.add_argument("--enable-paid", action="store_true",
-                    help="persist test_paid=true so every daily run also benches paid opencode models")
+                    help="accepted for compatibility and ignored: paid models are rejected by the background gate, --model included")
     ap.add_argument("--enable-omniroute", action="store_true",
                     help="persist omniroute in settings.providers")
-    ap.add_argument("--include-paid", action="store_true")
+    ap.add_argument("--include-paid", action="store_true",
+                    help="accepted for compatibility and ignored: paid models are rejected by the background gate, --model included")
     ap.add_argument("--model", action="append")
     ap.add_argument("--provider", action="append",
                     help="only bench these providers this run (opencode, openrouter, omniroute, nvidia, explabs)")
@@ -761,6 +829,8 @@ def main() -> int:
     args = ap.parse_args()
 
     policy = oclib.routing_policy()
+    # No bypass, not even for --model: paid and nonFreeModels models are
+    # rejected by the background gate (see oclib.route_allowed).
     pool = [m for m in candidates(args) if oclib.route_allowed(m, "background", policy)]
     if args.provider:
         pool = [m for m in pool if provider(m) in set(args.provider)]
