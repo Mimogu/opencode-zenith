@@ -253,3 +253,33 @@ test("auto-failover hooks switch away from openai/gpt-6.3-astra on provider.chat
     if (!hadCfg) fs.rmSync(cfgPath, { force: true });
   }
 });
+
+test("provider.go-active skips all opencode/*-free models and paidFallback walks paid ladder before free", async () => {
+  const { freeAccountCapped, paidFallback, accountLimit } = await import("../plugins/auto-failover/index.js");
+  expect(freeAccountCapped("opencode/muse-ember-1.1-free", "provider.go-active", "OpenCode Go is active. Switch to an OpenCode Go model to keep going.")).toBe(true);
+  expect(freeAccountCapped("opencode/mimo-v2.6-flash-free", "provider.rate-limit", "FreeLimitGoActiveError")).toBe(true);
+  expect(freeAccountCapped("opencode-go/kimi-k3.1-pro", "provider.go-active", "OpenCode Go is active.")).toBe(false);
+
+  const policy = {
+    version: 1,
+    routingProfile: "maximum-quality",
+    providers: ["opencode", "opencode-go", "openai", "openrouter"],
+    localModels: [],
+    nonFreeModels: [],
+    paidModels: ["openai/gpt-6.3-astra", "opencode-go/kimi-k3.1-pro", "opencode-go/deepseek-v4-pro"],
+    paidActions: ["fallback"],
+  };
+  // Paid -> next paid in priority order
+  expect(paidFallback("openai/gpt-6.3-astra", {}, () => false, policy)).toBe("opencode-go/kimi-k3.1-pro");
+  // Cooling paid skipped -> next paid
+  expect(paidFallback("openai/gpt-6.3-astra", {}, (m) => m === "opencode-go/kimi-k3.1-pro", policy)).toBe("opencode-go/deepseek-v4-pro");
+  // All paid cooling -> null (caller drops to free ladder)
+  expect(paidFallback("openai/gpt-6.3-astra", {}, () => true, policy)).toBeNull();
+  // Subscription-saver never allows paid fallback
+  expect(paidFallback("openai/gpt-6.3-astra", {}, () => false, { ...policy, routingProfile: "subscription-saver", paidActions: [] })).toBeNull();
+
+  // OpenCode Go quota cools all opencode-go/* routes together
+  const goHit = accountLimit("Rate limit exceeded", ["opencode-go/kimi-k3.1-pro", "opencode-go/glm-5.4", "openai/gpt-6.3-astra"], new Date(), "opencode-go/kimi-k3.1-pro", "provider.rate-limit");
+  expect(goHit).not.toBeNull();
+  expect(goHit.models).toEqual(["opencode-go/kimi-k3.1-pro", "opencode-go/glm-5.4"]);
+});

@@ -1,5 +1,5 @@
 import fs from "fs";
-import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { allowed, isFreeModel, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import path from "path";
 import os from "os";
 import { execFile, execFileSync } from "child_process";
@@ -96,6 +96,16 @@ export function paidNeighbor(cur, data, isCooling = () => false, policy = loadZe
   const chain = data?.paid?.categories?.build || [];
   return chain.find((m) => m !== cur && allowed(m, "fallback", policy) &&
     m.split("/")[0] === prov && !isCooling(m)) || null;
+}
+
+/** Ordered paid-ladder fallback: tries user's authorized paidModels first (in order),
+ *  then ranked paid.categories models. Only used when failing over FROM a paid model
+ *  (or returning a paid session from temporary free fallback once cooldown expires). */
+export function paidFallback(cur, data, isCooling = () => false, policy = loadZenithConfig(), category = "build") {
+  const ranked = data?.paid?.categories?.[category] || data?.paid?.categories?.build || [];
+  const candidates = [...new Set([...(policy?.paidModels || []), ...ranked])];
+  return candidates.find((m) => m !== cur && isPaidModel(m, policy) &&
+    allowed(m, "fallback", policy) && !isCooling(m)) || null;
 }
 
 function cooldownState() {
@@ -247,14 +257,26 @@ import oclib
 for m in json.loads(sys.argv[2]):
     oclib.ledger_record(m, False, sys.argv[3], int(sys.argv[4]))
 `;
-function allKnownModels() {
-  const cats = ladders().categories || {};
+function allKnownModels(extra = []) {
+  const data = ladders();
+  const cats = data.categories || {};
+  const paidCats = data.paid?.categories || {};
+  const cfg = loadZenithConfig();
   let declared = [];
   try {
     const provs = JSON.parse(fs.readFileSync(path.join(DIR, "opencode.json"), "utf-8")).providers || {};
-    for (const p of ["omniroute", "explabs"]) declared.push(...Object.keys(provs[p]?.models || {}).map((m) => `${p}/${m}`));
+    for (const p of ["omniroute", "explabs", "openai", "opencode-go"]) {
+      declared.push(...Object.keys(provs[p]?.models || {}).map((m) => `${p}/${m}`));
+    }
   } catch {}
-  return [...new Set([...Object.values(cats).flat().filter(Boolean), ...declared])];
+  return [...new Set([
+    ...Object.values(cats).flat(),
+    ...Object.values(paidCats).flat(),
+    ...(cfg.paidModels || []),
+    ...(cfg.goModels || []),
+    ...declared,
+    ...extra,
+  ].filter(Boolean))];
 }
 function resetSeconds(msg) {
   const m = String(msg).match(/reset(?:s)? (?:after|in) (?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?/i);
@@ -270,6 +292,11 @@ export function accountLimit(errMsg, models = allKnownModels(), now = new Date()
   if (String(current).startsWith("openai/") && (errType === "provider.chatgpt-limit" || CHATGPT_LIMIT.test(msg))) {
     return { what: "ChatGPT subscription usage limit", seconds: 1800,
       models: models.filter((m) => m.startsWith("openai/")) };
+  }
+  if (String(current).startsWith("opencode-go/") &&
+      (errType === "provider.rate-limit" || errType === "provider.quota" || /rate limit|quota|usage limit|limit reached|limit_exceeded/i.test(msg))) {
+    return { what: "OpenCode Go usage limit", seconds: 1800,
+      models: models.filter((m) => m.startsWith("opencode-go/")) };
   }
   if (String(current).startsWith("explabs/") && EXPLABS_ACCOUNT.test(msg)) {
     const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1) / 1000;
@@ -305,8 +332,8 @@ function coolAll(models, why, seconds) {
 
 export function freeAccountCapped(model, type, message) {
   return /^opencode\/[^/]+-free$/.test(model) &&
-    (type === "provider.free-limit" ||
-      /free usage limit|free (?:tier|messages?) (?:quota |limit )?(?:reached|exhausted|exceeded)/i.test(message));
+    (type === "provider.free-limit" || type === "provider.go-active" ||
+      /free usage limit|FreeLimitGoActiveError|OpenCode Go is active|free (?:tier|messages?) (?:quota |limit )?(?:reached|exhausted|exceeded)/i.test(message));
 }
 
 
@@ -392,10 +419,32 @@ export default {
       } catch (e) { log(`stall guard skipped: ${e.message}`); }
     });
 
+    const paidReturn = new Map(); // sessionID -> { preferred, at } for auto-failback when a paid model recovers
     api.session.hook("experimental.model.resolve", async (ev) => {
       if (process.env.OPENCODE_NO_FAILOVER === "1" || ev.kind === "title" || !ev.model) return;
       try {
         const cur = `${ev.model.providerID}/${ev.model.id}`;
+        // Auto-failback: if a paid session temporarily dropped to the free ladder, return to the
+        // preferred paid model (or highest-ranked available paid model) once its cooldown expires.
+        const ret = paidReturn.get(ev.sessionID);
+        if (ret) {
+          const cfg = loadZenithConfig();
+          if (isPaidModel(cur, cfg)) {
+            paidReturn.delete(ev.sessionID);
+          } else if (isFreeModel(cur, cfg)) {
+            const st = cooldownState();
+            const isCooling = (m) => Number(st[m]?.cooldown_until) > Date.now() / 1000;
+            const target = (ret.preferred && allowed(ret.preferred, "fallback", cfg) && !isCooling(ret.preferred))
+              ? ret.preferred
+              : paidFallback("", ladders(), isCooling, cfg, categoryFor(ev.agent, cur));
+            if (target) {
+              paidReturn.delete(ev.sessionID);
+              ev.model = toModelObj(target);
+              log(`${ev.sessionID} paid failback: ${cur} -> ${target}`);
+              return;
+            }
+          }
+        }
         if (!BIG_INPUT_AVOID.has(cur)) return;
         const messages = await api.session.context({ sessionID: ev.sessionID });
         const user = (messages || []).findLast((m) => m?.type === "user");
@@ -435,7 +484,7 @@ export default {
         // The free-tier allowance is account-wide: if every model in the chain is
         // free, we cannot fail over. If gateway/non-free fallbacks exist, jump to them.
         // A bare 429 isn't evidence of an account-wide outage.
-        const isFreeCap = freeAccountCapped(currentModel, errType, errMsg);
+        const isFreeCap = freeAccountCapped(currentModel, errType, errText);
         if (isFreeCap) {
           const category = categoryFor(event.agent, currentModel);
           const chain = chainFor(category).length ? chainFor(category) : chainFor("build");
@@ -529,7 +578,7 @@ export default {
         if (!shouldFailover) return;
 
         // the free-tier cap is account-wide, not a property of this model
-        const acct = accountLimit(errText, allKnownModels(), new Date(), currentModel, errType);
+        const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType);
         if (acct) {
           coolAll(acct.models, "account limit", acct.seconds);
           log(`${acct.what} is out for every model (${acct.models.length} routes) for ${Math.round(acct.seconds / 60)} min; skipping them all`);
@@ -538,23 +587,34 @@ export default {
           // a safety rejection is about this prompt, not the model serving everyone else: no ledger entry
           recordFailure(currentModel, `provider failure: status ${Number(status) || 0}`);
         }
-        // a strong model (own-machine / research / escalation turns) falls back to the next strong
-        // route, not to whatever weak model follows it in the ladder (2026-11-06: Sonnet 429 ->
-        // nemotron-super-vl at 60-94 s/step, then agnes-3.0-flash)
-        // safety rejection: stay in the category ladder and skip the routes that reject this
-        // class of request — the strong tier would hop Claude route to Claude route and stop
-        let next = isContentRejected ? nextSafetyModel(currentModel, event.agent)
-          : isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
-        // Strong-route shortcuts must not jump the queue into paid models.
-        if (!allowed(next, "fallback", { ...loadZenithConfig(), routingProfile: "free-only" })) next = null;
-        if (next && cooldownState()[next]?.cooldown_until > Date.now() / 1000) next = null;
-        if (next) log(`strong model ${currentModel} failed: next strong route ${next}`);
+        const policy = loadZenithConfig();
+        const cat = categoryFor(event.agent, currentModel);
+        const stNow = cooldownState();
+        const isCooling = (m) => Number(stNow[m]?.cooldown_until) > Date.now() / 1000;
+        const onPaid = isPaidModel(currentModel, policy);
+
+        // 1. When failing over FROM a paid model, stay on the paid ladder first (authorized non-cooling
+        //    paid models in priority order). Free models never fail over UP into paid models.
+        let next = null;
+        if (onPaid && !isContentRejected) {
+          next = paidFallback(currentModel, ladders(), isCooling, policy, cat);
+          if (next) log(`paid model ${currentModel} failed: next paid ladder route ${next}`);
+        }
+        // 2. Otherwise (or if the entire paid ladder is exhausted/cooling), try strong free routes
+        //    or safety-safe free routes, then the free category ladder.
+        if (!next) {
+          next = isContentRejected ? nextSafetyModel(currentModel, event.agent)
+            : isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
+          // Strong-route shortcuts must not jump the queue into paid models.
+          if (!allowed(next, "fallback", { ...policy, routingProfile: "free-only" })) next = null;
+          if (next && isCooling(next)) next = null;
+          if (next) log(`strong model ${currentModel} failed: next strong route ${next}`);
+        }
         if (!next && isStrong(currentModel) && !isContentRejected) {
           // no strong route left: the best usable model of the category (its head is fast), not the
           // weak models that sit below the strong route in the ladder
-          const st = cooldownState();
-          const chain = chainFor(categoryFor(event.agent, currentModel));
-          next = chain.find((m) => m !== currentModel && !isStrong(m) && !(st[m]?.cooldown_until > Date.now() / 1000)
+          const chain = chainFor(cat);
+          next = chain.find((m) => m !== currentModel && !isStrong(m) && !isCooling(m)
             && !(isFreeCap && m.startsWith("opencode/") && /-free$/.test(m))) || null;
           if (next) log(`no strong route left after ${currentModel}: ladder head ${next}`);
         }
@@ -563,13 +623,17 @@ export default {
           return;
         }
         next ||= nextModel(currentModel, event.agent, isFreeCap);
-        if (!next && !isFreeCap) {
-          const inFreeChain = chainFor(categoryFor(event.agent, currentModel)).includes(currentModel);
-          if (!inFreeChain) {
-            const st2 = cooldownState();
-            const pn = paidNeighbor(currentModel, ladders(), (m) => Number(st2[m]?.cooldown_until) > Date.now() / 1000);
-            if (pn) { next = pn; log(`user-picked ${currentModel} failed: staying on paid tier -> ${pn}`); }
+        if (!next && !isFreeCap && onPaid) {
+          const pn = paidNeighbor(currentModel, ladders(), isCooling, policy);
+          if (pn) { next = pn; log(`user-picked ${currentModel} failed: staying on paid tier -> ${pn}`); }
+        }
+        // Remember to auto-failback when a paid session temporarily drops to the free ladder.
+        if (onPaid && next && isFreeModel(next, policy)) {
+          if (!paidReturn.has(event.sessionID)) {
+            paidReturn.set(event.sessionID, { preferred: currentModel, at: Date.now() });
+            if (paidReturn.size > 300) paidReturn.delete(paidReturn.keys().next().value);
           }
+          log(`${event.sessionID} paid ladder exhausted; using free ${next} until a paid model recovers`);
         }
         if (!next) {
           // everything is resting: wait for the first reset if it is close, instead of stopping the
@@ -640,7 +704,7 @@ export default {
 
         const currentModel = parseModel(last.model);
         if (!currentModel) return;
-        const acct = accountLimit(errText, allKnownModels(), new Date(), currentModel, errType);
+        const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType);
         if (acct) {
           coolAll(acct.models, "account limit", acct.seconds);
           log(`${acct.what} reached (idle); cooling ${acct.models.length} route(s) for ${Math.round(acct.seconds / 60)} min`);
@@ -649,13 +713,24 @@ export default {
         }
 
         const agent = last.agent || "build";
-        let next = isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
-        if (!allowed(next, "fallback", { ...loadZenithConfig(), routingProfile: "free-only" })) next = null;
-        if (next && cooldownState()[next]?.cooldown_until > Date.now() / 1000) next = null;
-        if (!next) next = nextModel(currentModel, agent, false);
+        const policy = loadZenithConfig();
+        const cat = categoryFor(agent, currentModel);
+        const stIdle = cooldownState();
+        const isCoolingIdle = (m) => Number(stIdle[m]?.cooldown_until) > Date.now() / 1000;
+        const onPaidIdle = isPaidModel(currentModel, policy);
+        let next = onPaidIdle ? paidFallback(currentModel, ladders(), isCoolingIdle, policy, cat) : null;
+        if (!next) {
+          next = isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
+          if (!allowed(next, "fallback", { ...policy, routingProfile: "free-only" })) next = null;
+          if (next && isCoolingIdle(next)) next = null;
+        }
+        if (!next) next = nextModel(currentModel, agent, freeAccountCapped(currentModel, errType, errText));
         if (!next || next === currentModel) {
           log(`idle failover: no available fallback after ${currentModel}`);
           return;
+        }
+        if (onPaidIdle && isFreeModel(next, policy) && !paidReturn.has(ev.sessionID)) {
+          paidReturn.set(ev.sessionID, { preferred: currentModel, at: Date.now() });
         }
 
         log(`idle failing over ${currentModel} -> ${next} (${errType || "limit"})`);
