@@ -165,8 +165,8 @@ test("content-safety rejections fail over within the attempt, skipping Claude ro
   ];
   const saver = {version: 1, routingProfile: "subscription-saver", providers: ["opencode"],
     localModels: [], paidModels: [], paidActions: []};
-  expect(nextSafetyModel(chain[1], "build", chain, saver)).toBe(chain[0]);
-  expect(nextSafetyModel(chain[1], "build", chain.slice(1), saver)).toBeNull();
+  expect(nextSafetyModel(chain[1], "build", chain, saver, {})).toBe(chain[0]);
+  expect(nextSafetyModel(chain[1], "build", chain.slice(1), saver, {})).toBeNull();
 });
 
 test("ChatGPT subscription usage limit and Model is unavailable are detected and trigger account cooldown", async () => {

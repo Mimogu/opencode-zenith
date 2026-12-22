@@ -83,6 +83,7 @@ def main() -> int:
         reply = R._chat(PROMPT.format(name=sid, desc=desc[:1500]), timeout=90, max_tokens=1200)
         m = re.search(r"\{[\s\S]*\}", reply or "")
         try:
+            assert m is not None
             ex = [str(x).strip() for x in json.loads(m.group(0))["examples"] if 8 <= len(str(x).strip()) <= 300][:6]
         except Exception:  # truncated JSON: keep the complete quoted examples
             ex = [x for x in re.findall(r'"((?:[^"\\]|\\.){8,300})"\s*[,\]]', reply or "") if x != "examples"][:6]

@@ -98,6 +98,8 @@ function envKey(name) {
 // then NVIDIA direct with its own quota
 const LEARN_MODELS = [
   { url: "http://127.0.0.1:20128/v1/chat/completions", key: "OMNIROUTE_API_KEY", model: "omni-review" },
+  { url: "http://127.0.0.1:20128/v1/chat/completions", key: "OMNIROUTE_API_KEY", model: "auto/best-reasoning" },
+  { url: "http://127.0.0.1:20128/v1/chat/completions", key: "OMNIROUTE_API_KEY", model: "auto/best-fast" },
   { url: "https://integrate.api.nvidia.com/v1/chat/completions", key: "NVIDIA_API_KEY", model: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
 ];
 async function learnChat(prompt) {

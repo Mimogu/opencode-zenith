@@ -193,6 +193,7 @@ def evaluate(model: str, docs) -> dict:
         facts = [x for x in keep if x[1].startswith("F")][:4]
         eps = [x for x in keep if not x[1].startswith("F")][:2]
         return facts + eps
+    assert best is not None
     thr = best["thr"]
     gaps = []
     for gap in [x / 100 for x in range(2, 21)]:

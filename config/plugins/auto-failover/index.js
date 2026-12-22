@@ -213,10 +213,10 @@ export function isSafetyProne(model) { return SAFETY_PRONE.test(String(model || 
 
 /** Next usable model for a safety-rejected request: the category chain in order, safety-prone
  *  routes skipped, cooling routes skipped. Falls back to any non-prone route in the chain. */
-export function nextSafetyModel(currentModel, agent, chainArg, policy = loadZenithConfig()) {
+export function nextSafetyModel(currentModel, agent, chainArg, policy = loadZenithConfig(), stateArg) {
   const chain = fallbackChain(chainArg ?? ladders().categories?.[categoryFor(agent, currentModel)], policy);
   if (!chain.length) return null;
-  const state = cooldownState();
+  const state = stateArg ?? cooldownState();
   const now = Date.now() / 1000;
   const usable = (m) => m !== currentModel && !isSafetyProne(m) && !(state[m]?.cooldown_until > now);
   const idx = chain.indexOf(currentModel);

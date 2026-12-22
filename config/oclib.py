@@ -583,6 +583,7 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
         cmd += ["-f", f]
     cmd.append(prompt)
     t0 = time.time()
+    latency = 0.0
     try:
         # `opencode run` reads a non-TTY stdin to EOF before starting; an inherited
         # open pipe/socket (any non-systemd caller) hangs it until the timeout

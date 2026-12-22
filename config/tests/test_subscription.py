@@ -2,6 +2,7 @@
 import unittest
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import subscription
@@ -9,8 +10,8 @@ import subscription
 
 class MeterTest(unittest.TestCase):
     def setUp(self):
-        self.data = {"go": {k: {"limited": False, "percent": 12, "resetsAt": 1000000}
-                            for k in ("rolling", "weekly", "monthly")}}
+        self.data: dict[str, Any] = {"go": {k: {"limited": False, "percent": 12, "resetsAt": 1000000}
+                             for k in ("rolling", "weekly", "monthly")}}
         self.data["workspace"] = {"id": "sample"}
         self.catalog = [{"providerID": "opencode-go", "id": "hy4-flash", "enabled": True, "type": "chat"},
                         {"providerID": "opencode", "id": "hy4-flash", "enabled": True, "type": "chat"}]
@@ -51,7 +52,7 @@ class MeterTest(unittest.TestCase):
                     {"routingProfile": "maximum-quality", "paidModels": ["opencode-go/kimi-k3.1-pro"]},
                     lambda p: fresh_data if p.endswith("limits") else self.catalog,
                 )
-                self.assertIsNotNone(res)
+                assert res is not None
                 self.assertEqual(res["models"], ["opencode-go/hy4-flash"])
             finally:
                 subscription.STATE = orig

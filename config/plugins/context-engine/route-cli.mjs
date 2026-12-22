@@ -33,7 +33,7 @@ for (const s of sk.scored.slice(0, 6)) {
   console.log(`  ${mark} ${s.id.padEnd(28)} sem=${s.sem.toFixed(3)} ${s.why}`);
 }
 for (const f of mem.facts) console.log(`  fact   #${f.id} ${f.title.slice(0, 50)} cos=${(f.cos ?? 0).toFixed(3)}`);
-for (const e of mem.episodes) console.log(`  past   ${e.title?.slice(0, 50)} cos=${e.cos.toFixed(3)}`);
+for (const e of mem.episodes) console.log(`  past   ${e.title?.slice(0, 50)} cos=${(e.cos ?? 0).toFixed(3)}`);
 if (process.env.SHOW) {
   const blocks = [formatRecall(mem), saveHint(prompt), sk.inject.length ? injectedNote(sk.inject.map((i) => i.id)) : "",
     ...sk.inject.map((i) => i.content.slice(0, 600) + (i.content.length > 600 ? "\n…" : "")), hintBlock(sk.hint)].filter(Boolean);

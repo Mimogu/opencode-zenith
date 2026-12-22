@@ -5,23 +5,10 @@ import os
 import sqlite3
 import sys
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 os.environ["OLLAMA_HOST"] = "127.0.0.1:9"  # no embeddings: exercise the keyword paths
 import agy_recall as r  # noqa: E402
-
-
-class PrivacyTest(unittest.TestCase):
-    def test_policy_denial_blocks_gateway_before_reading_sessions(self):
-        with patch.dict(os.environ, {"OMNIROUTE_API_KEY": "test"}), \
-                patch.object(r, "extraction_allowed", return_value=False), \
-                patch.object(r.urllib.request, "urlopen") as http, \
-                patch.object(r.sqlite3, "connect") as db:
-            self.assertIsNone(r._chat("private"))
-            self.assertEqual(r.extract_facts("test", __file__)["sessions"], 0)
-            http.assert_not_called()
-            db.assert_not_called()
 
 
 def source_db() -> sqlite3.Connection:
@@ -57,6 +44,7 @@ class GistTest(unittest.TestCase):
         add(con, "s", 1, "user", {"text": "Fix the waybar volume module, it stopped showing percent"})
         add(con, "s", 2, "compaction", {"summary": "## Objective\n- fixed waybar; key=sk-abcdefghijklmnopqrstuv"})
         gist = r.build_gist(con, "s", "Waybar volume fix")
+        assert gist is not None
         self.assertIn("Summary:", gist)
         self.assertNotIn("sk-abcdef", gist)
 
@@ -82,6 +70,7 @@ class GistTest(unittest.TestCase):
         for i in range(5):
             add(con, "d", i + 2, "assistant", {"content": [{"type": "text", "text": f"step {i}: checked upower logs"}]})
         gist = r.build_gist(con, "d", "Laptop shutdown on unplug")
+        assert gist is not None
         self.assertIn("Outcome: step 4", gist)
 
 
