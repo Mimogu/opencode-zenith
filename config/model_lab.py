@@ -682,8 +682,8 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
         if model.partition("#")[0] in paid_known:
             return True
         entry = (meta or {}).get(model) or (meta or {}).get(model.partition("#")[0]) or {}
-        return any(type(entry.get(k)) in (int, float) and entry.get(k) > 0
-                   for k in ("cost_input", "cost_output"))
+        return any(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+                   for v in (entry.get("cost_input"), entry.get("cost_output")))
 
     live = set(oclib.list_models()) or set(catalog or ()) | models_alive
     known = (catalog if catalog is not None else models_alive) | {m for c in previous.values() for m in c}

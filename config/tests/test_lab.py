@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time as real_time
 import unittest
+from unittest.mock import patch
 
 CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CFG)
@@ -127,7 +128,11 @@ class MainLoopTest(unittest.TestCase):
         self.models = ["opencode/glm-5.3-flash-free", "opencode/deepseek-v4.1-flash-free"]
         self._candidates = model_lab.candidates
         self.addCleanup(setattr, oclib, "routing_policy", oclib.routing_policy)
-        oclib.routing_policy = lambda: {"version": 1, "routingProfile": "subscription-saver", "providers": ["opencode"], "localModels": [], "paidModels": [], "paidActions": []}
+        oclib.routing_policy = lambda: {
+            "version": 1, "routingProfile": "subscription-saver",
+            "providers": ["opencode", "omniroute", "openrouter"],
+            "localModels": [], "nonFreeModels": [], "paidModels": [], "paidActions": [],
+        }
         self._run_task = model_lab.run_task
         model_lab.candidates = lambda args: self.models
         self._argv = sys.argv
@@ -168,6 +173,42 @@ class MainLoopTest(unittest.TestCase):
         res = read_results()
         self.assertTrue(res["quota_hit"])
         self.assertEqual(self.rows(), 0)
+
+    def test_automatic_round_never_runs_a_paid_model(self):
+        paid, free = "openai/paid-model", "opencode/beam-free"
+        seen = []
+
+        def record(model, task, workdir):
+            seen.append(model)
+            return fake_ok(model, task, workdir)
+
+        model_lab.run_task = record
+        model_lab.candidates = lambda args: [paid, free]
+        sys.argv = ["model_lab.py", "--budget", "6", "--no-apply"]
+        self.assertEqual(model_lab.main(), 0)
+        self.assertTrue(seen)
+        self.assertEqual(set(seen), {free})
+
+    def test_explicit_paid_and_nonfree_models_are_rejected(self):
+        # --model gets no bypass of the background gate
+        seen = []
+
+        def record(model, task, workdir):
+            seen.append(model)
+            return fake_ok(model, task, workdir)
+
+        model_lab.run_task = record
+        policy = {"version": 1, "routingProfile": "custom",
+                  "providers": ["opencode", "omniroute", "openai"],
+                  "localModels": [], "nonFreeModels": ["omniroute/blocked"],
+                  "paidModels": ["openai/paid-model"],
+                  "paidActions": ["subagent", "fallback", "background"]}
+        with patch.object(oclib, "routing_policy", return_value=policy):
+            for named in ("openai/paid-model", "omniroute/blocked"):
+                model_lab.candidates = lambda args, m=named: [m]
+                sys.argv = ["model_lab.py", "--model", named, "--no-apply"]
+                self.assertEqual(model_lab.main(), 1, named)
+        self.assertEqual(seen, [])
 
     def test_transient_empty_is_retried_once(self):
         calls = {"n": 0}
@@ -242,23 +283,31 @@ class TierTest(unittest.TestCase):
         lad = oclib.load_ladders()
         lad["settings"]["providers"] = providers
         oclib.save_ladders(lad)
-        original, original_decl = oclib.list_models, model_lab.declared
+        original, original_decl, original_pol = oclib.list_models, model_lab.declared, oclib.routing_policy
         oclib.list_models = lambda: fake
         model_lab.declared = lambda prov: {"omniroute": ["omniroute/omni-code", "omniroute/omni-image"]}.get(prov, [])
+        oclib.routing_policy = lambda: {
+            "version": 1, "routingProfile": "subscription-saver",
+            "providers": list(providers), "localModels": [], "nonFreeModels": [],
+            "paidModels": [], "paidActions": [],
+        }
         try:
             args = argparse.Namespace(model=None, enable_paid=False, enable_omniroute=False,
                                       include_omniroute=False, all_free=False, include_paid=False)
             return model_lab.candidates(args)
         finally:
-            oclib.list_models, model_lab.declared = original, original_decl
+            oclib.list_models, model_lab.declared, oclib.routing_policy = original, original_decl, original_pol
 
     def test_candidates_cover_every_enabled_provider(self):
         pool = self._pool(["opencode", "openrouter", "omniroute"])
         self.assertCountEqual(pool, ["opencode/glm-5.3-flash-free", "opencode/beam-free",
                                      "omniroute/omni-code", "openrouter/nvidia/nemotron-3.5-super-vl:free"])
 
-    def test_nvidia_pool_is_the_declared_models_only(self):
-        # OpenCode lists every NIM model for the key; only declared ones are benched
+    def test_nvidia_declared_alone_does_not_bench(self):
+        # OpenCode lists every NIM model for the key and only declared ones
+        # are proposed, but declaration alone is not free evidence: with no
+        # free route (localModels / zero-cost meta) the background gate
+        # keeps every nvidia/* model out of the automatic pool
         fake = ["opencode/beam-free", "nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/meta/llama-guard-4-12b"]
         lad = oclib.load_ladders()
         lad["settings"]["providers"] = ["opencode", "nvidia"]
@@ -272,10 +321,11 @@ class TierTest(unittest.TestCase):
             pool = model_lab.candidates(args)
         finally:
             oclib.list_models, model_lab.declared = original, original_decl
-        self.assertCountEqual([m for m in pool if m.startswith("nvidia/")], ["nvidia/nvidia/nemotron-3-ultra-550b-a55b"])
+        self.assertEqual([m for m in pool if m.startswith("nvidia/")], [])
 
-    def test_any_declared_provider_is_benched(self):
-        # explabs (and any later direct API) needs only a providers block plus settings.providers
+    def test_any_declared_provider_alone_does_not_bench(self):
+        # explabs (and any later direct API) proposing declared models is not
+        # enough: without free evidence the background gate rejects them
         fake = ["opencode/beam-free", "explabs/gpt-6-luna", "explabs/some-paid-model"]
         lad = oclib.load_ladders()
         lad["settings"]["providers"] = ["opencode", "explabs"]
@@ -289,11 +339,67 @@ class TierTest(unittest.TestCase):
             pool = model_lab.candidates(args)
         finally:
             oclib.list_models, model_lab.declared = original, original_decl
-        self.assertCountEqual([m for m in pool if m.startswith("explabs/")], ["explabs/gpt-6-luna"])
+        self.assertEqual([m for m in pool if m.startswith("explabs/")], [])
 
     def test_candidates_respect_provider_setting(self):
         self.assertCountEqual(self._pool(["opencode"]),
                               ["opencode/glm-5.3-flash-free", "opencode/beam-free"])
+
+    def test_explicit_candidates_return_named_except_nonfree(self):
+        original = oclib.list_models
+        oclib.list_models = lambda: []
+        policy = {"version": 1, "routingProfile": "custom",
+                  "providers": ["opencode", "omniroute"], "localModels": [],
+                  "nonFreeModels": ["omniroute/blocked"],
+                  "paidModels": [], "paidActions": []}
+        try:
+            args = argparse.Namespace(model=["opencode/beam-free"], enable_paid=False,
+                                      enable_omniroute=False, include_omniroute=False,
+                                      all_free=False, include_paid=False)
+            with patch.object(oclib, "routing_policy", return_value=policy):
+                self.assertEqual(model_lab.candidates(args), ["opencode/beam-free"])
+                args.model = ["omniroute/blocked"]
+                self.assertEqual(model_lab.candidates(args), [])
+        finally:
+            oclib.list_models = original
+
+    def test_candidates_exclude_paid_nonfree_and_declared_alone_even_custom(self):
+        fake = ["opencode/beam-free", "newprov/paid-model", "newprov/free-model",
+                "omniroute/omni-code", "omniroute/blocked", "omniroute/blocked#high"]
+        lad = oclib.load_ladders()
+        lad["settings"]["providers"] = ["opencode", "omniroute", "newprov"]
+        lad["settings"]["test_paid"] = True
+        oclib.save_ladders(lad)
+        policy = {"version": 1, "routingProfile": "custom",
+                  "providers": ["opencode", "omniroute", "newprov"],
+                  "localModels": [], "nonFreeModels": ["omniroute/blocked"],
+                  "paidModels": ["newprov/paid-model"],
+                  "paidActions": ["subagent", "fallback", "background"]}
+        snap = os.path.join(oclib.STATE_DIR, "adaptive.json")
+        self.addCleanup(lambda: os.path.exists(snap) and os.remove(snap))
+        with open(snap, "w", encoding="utf-8") as f:
+            json.dump({"free": ["omniroute/blocked", "newprov/paid-model"]}, f)
+        original, original_decl = oclib.list_models, model_lab.declared
+        oclib.list_models = lambda: fake
+        model_lab.declared = lambda prov: {
+            "omniroute": ["omniroute/omni-code", "omniroute/blocked", "omniroute/blocked#high"],
+            "newprov": ["newprov/paid-model", "newprov/free-model"],
+        }.get(prov, [])
+        try:
+            args = argparse.Namespace(model=None, enable_paid=True, enable_omniroute=False,
+                                      include_omniroute=False, all_free=False, include_paid=True)
+            with patch.object(oclib, "routing_policy", return_value=policy):
+                pool = model_lab.candidates(args)
+        finally:
+            oclib.list_models, model_lab.declared = original, original_decl
+        self.assertNotIn("newprov/paid-model", pool)
+        self.assertNotIn("omniroute/blocked", pool)
+        self.assertNotIn("omniroute/blocked#high", pool)
+        self.assertIn("omniroute/omni-code", pool)
+        # declared/budgeted alone is not free evidence, and the snapshot
+        # cannot re-add the paid/nonfree entries above
+        self.assertNotIn("newprov/free-model", pool)
+        self.assertIn("opencode/beam-free", pool)
 
     def test_unified_ranking_with_provider_bias(self):
         free_a, free_b = "opencode/glm-5.3-flash-free", "opencode/beam-free"

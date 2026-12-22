@@ -233,8 +233,8 @@ class StrongAlertTest(unittest.TestCase):
         sentinel.strong_routes = lambda cfg: ["omniroute/agy/claude-sonnet-4-6", GW]
         original = oclib.routing_policy
         self.addCleanup(setattr, oclib, "routing_policy", original)
-        oclib.routing_policy = lambda: {"version": 1, "routingProfile": "custom", "providers": ["omniroute"],
-            "localModels": [], "paidModels": sentinel.strong_routes({}), "paidActions": ["background"]}
+        oclib.routing_policy = lambda: {"version": 1, "routingProfile": "subscription-saver", "providers": ["omniroute"],
+            "localModels": [], "nonFreeModels": [], "paidModels": [], "paidActions": []}
         oclib.log = lambda name, msg: self.logs.append(msg)
 
     def test_alert_after_threshold_once_then_back(self):

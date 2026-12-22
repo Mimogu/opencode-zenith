@@ -25,9 +25,8 @@ import subprocess
 import sys
 import time
 import urllib.parse
-from collections.abc import Callable
-from datetime import UTC, datetime
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Callable
 
 if sys.platform == "win32":
     import msvcrt
@@ -290,35 +289,54 @@ def routing_policy() -> dict:
     return {}
 
 
+def _listed(model: str, entries) -> bool:
+    """Exact-id listing, honouring #variants: an entry naming the base id
+    covers every variant, an entry naming one variant covers only that one."""
+    entries = entries or []
+    return model in entries or model.partition("#")[0] in entries
+
+
+def explicit_nonfree(model: str, policy: dict | None = None) -> bool:
+    pol = policy if policy is not None else routing_policy()
+    return isinstance(model, str) and _listed(model, pol.get("nonFreeModels", []))
+
+
 def route_allowed(model: str, action: str, policy: dict) -> bool:
-    model = model.partition("#")[0]
-    if type(policy.get("version")) is not int or policy["version"] != 1 or "/" not in model:
+    if not isinstance(model, str):
         return False
-    provider = model.partition("/")[0]
-    non_free = policy.get("nonFreeModels", [])
-    free = model not in non_free and (
-        model in policy.get("localModels", []) or provider == "omniroute"
-        or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model))
-    )
-    if free:
+    base = model.partition("#")[0]
+    if type(policy.get("version")) is not int or policy["version"] != 1 or "/" not in base:
+        return False
+    provider = base.partition("/")[0]
+    if is_free(model, policy):
         providers = policy.get("providers", [])
         return provider in providers or (action in ("fallback", "subagent") and (
-            model in policy.get("localModels", []) or (policy.get("routingProfile") == "subscription-saver"
+            _listed(model, policy.get("localModels", [])) or (policy.get("routingProfile") == "subscription-saver"
             and "opencode" in providers and provider == "openrouter")))
+    # Paid models never run automatically: no background probes/benches and no
+    # global default, whatever the profile (custom included). They stay
+    # available only as an in-session fallback/subagent rescue the user
+    # authorized, and as explicit manual choices (which bypass this gate).
+    if action in ("background", "default"):
+        return False
     if provider not in policy.get("providers", []):
         return False
     actions = {"balanced": ("subagent",), "maximum-quality": ("subagent", "fallback"),
-               "custom": ("subagent", "fallback", "background")}
+               "custom": ("subagent", "fallback")}
     return (action in actions.get(policy["routingProfile"], ()) and action in policy.get("paidActions", [])
-            and model in policy.get("paidModels", []))
+            and _listed(model, policy.get("paidModels", [])))
 
 
 def is_free(model: str, policy: dict | None = None) -> bool:
-    model = model.partition("#")[0]
-    non_free = (policy if policy is not None else routing_policy()).get("nonFreeModels", [])
-    if model in non_free:
+    if not isinstance(model, str):
         return False
-    return model.startswith("omniroute/") or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", model))
+    pol = policy if policy is not None else routing_policy()
+    base = model.partition("#")[0]
+    if ("/" not in base or base.startswith("opencode-go/") or
+            _listed(model, pol.get("nonFreeModels", [])) or _listed(model, pol.get("paidModels", []))):
+        return False
+    return (_listed(model, pol.get("localModels", [])) or base.startswith("omniroute/")
+            or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", base)))
 
 
 def free_models(models: list[str] | None = None) -> list[str]:
@@ -344,7 +362,8 @@ def sync_agents(ladders: dict | None = None) -> int:
         chain = ladders["categories"].get(cat) or []
         if not chain:
             continue
-        lead = next((m for m in chain if route_allowed(m, "subagent", policy)), None)
+        # agent pins are automatic sync: free models only, even under custom
+        lead = next((m for m in chain if is_free(m, policy) and route_allowed(m, "subagent", policy)), None)
         if not lead:
             continue
         with open(path, "r", encoding="utf-8") as f:
@@ -367,9 +386,11 @@ def sync_config_models(ladders: dict | None = None) -> None:
         # Permission to retry one session must not authorize future sessions.
         for field, category, action in (("model", "build", "default"), ("small_model", "quick", "background")):
             chain = ladders["categories"].get(category, [])
-            if field == "model" and cfg.get(field) and cfg[field] not in chain:
+            if (field == "model" and cfg.get(field) and cfg[field] not in chain
+                    and not explicit_nonfree(cfg[field], policy)):
                 continue
-            choice = next((m for m in chain if route_allowed(m, action, policy)), None)
+            # global defaults are automatic sync: free models only, even under custom
+            choice = next((m for m in chain if is_free(m, policy) and route_allowed(m, action, policy)), None)
             if choice:
                 cfg[field] = choice
 
@@ -535,6 +556,10 @@ def evict_idle_locations(idle_s: float = 1800) -> list[str]:
 def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
               agent: str = "build", files: list[str] | None = None) -> dict:
     """Run one headless OpenCode turn. Returns text, session id, usage, timing."""
+    if not route_allowed(model, "background", routing_policy()):
+        return {"ok": False, "text": "", "session": "", "latency": 0,
+                "usage": {"input": 0, "output": 0, "reasoning": 0, "cost": 0.0},
+                "error": "blocked by free-only maintenance policy", "error_kind": "blocked"}
     env = dict(os.environ)
     env["OPENCODE_NO_FAILOVER"] = "1"  # benchmark the raw model, not the ladder
     env["OPENCODE_NO_SKILL_ROUTER"] = "1"  # and without skill hints that change its workload
@@ -650,7 +675,7 @@ def free_limit_since(since: float) -> bool:
             return True
         try:
             ts = datetime.strptime(m.group(1)[:19], "%Y-%m-%dT%H:%M:%S") \
-                .replace(tzinfo=UTC).timestamp()
+                .replace(tzinfo=timezone.utc).timestamp()
         except Exception:
             return True
         return ts >= since - 1
@@ -695,8 +720,9 @@ def fetch_model_meta(timeout: int = 25) -> dict:
             meta[f"{provider}/{mid}"] = {
                 "context": limits.get("context") or 0,
                 "output": limits.get("output") or 0,
-                "cost_input": cost.get("input", 0),
-                "cost_output": cost.get("output", 0),
+                # a missing price is unknown, not zero: only an explicit 0 is free
+                "cost_input": cost.get("input") if isinstance(cost, dict) else None,
+                "cost_output": cost.get("output") if isinstance(cost, dict) else None,
                 "reasoning": bool(m.get("reasoning")),
                 "tool_call": bool(m.get("tool_call")),
                 "attachment": bool(m.get("attachment")),
