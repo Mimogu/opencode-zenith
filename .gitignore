@@ -41,6 +41,8 @@ backups/
 .env
 .env.*
 state/
+config/state/
+docs/audit-report.md
 .ruff_cache/
 *.sqlite3
 /config/opencode.json

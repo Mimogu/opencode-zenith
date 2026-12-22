@@ -320,7 +320,7 @@ bun ~/.config/opencode/plugins/context-engine/route-cli.mjs "your prompt"  # Dry
 ```
 
 ### Full Verification Suite (Repository)
-The bundle ships **27 commands**, **24 agent definitions** (23 active + 1 retired alias `explore`), and **213 skills** (see [agent inventory](docs/skills-catalog.md#agent-inventory) and [audit report](docs/audit-report.md)):
+The bundle ships **27 commands**, **24 agent definitions** (23 active + 1 retired alias `explore`), and **213 skills** (see [agent inventory](docs/skills-catalog.md#agent-inventory)):
 
 ```bash
 # Static repo audit (JSON/YAML/frontmatter + internal markdown links)

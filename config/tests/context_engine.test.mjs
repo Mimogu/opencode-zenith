@@ -459,8 +459,8 @@ test("model-switch handoff injects concrete recent state only on model change an
   const msgs = [
     { role: "user", content: [{ type: "text", text: "Render duel01 in Kling at 1080p" }] },
     { role: "assistant", content: [
-      { type: "tool-call", name: "read", input: { filePath: "/home/mimogu/Videos/Breakwater/STATUS.md" } },
-      { type: "tool-call", name: "edit", input: { filePath: "/home/mimogu/Videos/Seven/render_kling.py" } },
+      { type: "tool-call", name: "read", input: { filePath: "/home/user/Videos/Breakwater/STATUS.md" } },
+      { type: "tool-call", name: "edit", input: { filePath: "/home/user/Videos/Seven/render_kling.py" } },
       { type: "tool-call", name: "shell", input: { command: "python3 render_kling.py --draft 480p" } },
     ] },
     { role: "user", content: [{ type: "text", text: "it feels too AI rather than 2D focused" }] },
