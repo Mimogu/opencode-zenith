@@ -8,9 +8,9 @@
 
 [![OpenCode](https://img.shields.io/badge/OpenCode-%E2%89%A5%202.6.1-0ea5e9?style=for-the-badge)](https://opencode.ai)
 [![Skills](https://img.shields.io/badge/Skills-213%20(8%20Core%20%2B%20205%20Vault)-8b5cf6?style=for-the-badge)](docs/skills-catalog.md)
-[![Commands](https://img.shields.io/badge/Slash%20Commands-27-10b981?style=for-the-badge)](#everyday-commands--cheat-sheet)
+[![Commands](https://img.shields.io/badge/Slash%20Commands-27-10b981?style=for-the-badge)](#-everyday-commands--cheat-sheet)
 [![Agents](https://img.shields.io/badge/Agents-24%20(23%20Active)-f59e0b?style=for-the-badge)](docs/skills-catalog.md#agent-inventory)
-[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-64748b?style=for-the-badge)](#how-to-install)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-64748b?style=for-the-badge)](#-how-to-install)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge)](LICENSE)
 
 Created & Maintained by **[Mimogu](https://github.com/Mimogu)**
