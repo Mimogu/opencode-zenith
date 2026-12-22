@@ -646,6 +646,12 @@ export default {
           const toCool = missingKeyModels(currentModel, allKnownModels([currentModel]));
           if (toCool.length) coolAll(toCool, "missing key", 600);
         }
+        // If the local OmniRoute gateway itself refuses connections, skip remaining omniroute/*
+        // routes for 30 s so failover jumps to direct providers instead of burning 10+ retries.
+        if (isConnRefused && currentModel.startsWith("omniroute/") && attempt >= 1) {
+          const omniModels = allKnownModels([currentModel]).filter((m) => m.startsWith("omniroute/"));
+          if (omniModels.length) coolAll(omniModels, "gateway unreachable", 30);
+        }
         if (isModelUnavailable && attempt >= 1) {
           coolAll([currentModel], "model unavailable", 21600);
         }

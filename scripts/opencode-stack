@@ -61,6 +61,7 @@ clients() { # prints pids of active OpenCode clients (CLI or desktop app)
                 continue ;;
         esac
         exe=$(readlink "$d/exe" 2>/dev/null) || continue
+        exe="${exe% (deleted)}"
         case "$exe" in
             */opencode-cli|*/opencode)
                 ;;
