@@ -453,3 +453,38 @@ test("manual mode: skills named as @id are loaded, others never (2026-11-24 @god
   expect(ids("make a poster")).toEqual([]);
   expect(ids("@docx again", new Set(["docx"]))).toEqual([]);
 });
+
+test("model-switch handoff injects concrete recent state only on model change and stays cache-stable per turn", async () => {
+  const { ModelHandoffTracker, buildModelSwitchHandoff } = await import("../plugins/context-engine/handoff.mjs");
+  const msgs = [
+    { role: "user", content: [{ type: "text", text: "Render duel01 in Kling at 1080p" }] },
+    { role: "assistant", content: [
+      { type: "tool-call", name: "read", input: { filePath: "/home/mimogu/Videos/Breakwater/STATUS.md" } },
+      { type: "tool-call", name: "edit", input: { filePath: "/home/mimogu/Videos/Seven/render_kling.py" } },
+      { type: "tool-call", name: "shell", input: { command: "python3 render_kling.py --draft 480p" } },
+    ] },
+    { role: "user", content: [{ type: "text", text: "it feels too AI rather than 2D focused" }] },
+  ];
+
+  // Same model: no handoff overhead
+  expect(buildModelSwitchHandoff(msgs, "openai/gpt-6.3-astra", "openai/gpt-6.3-astra")).toBe("");
+
+  const tracker = new ModelHandoffTracker();
+  // First turn on initial model: no handoff
+  expect(tracker.forRequest("s1", "u1", "openai/gpt-6.3-astra", msgs)).toBe("");
+  // Failover to another model on u2: handoff includes files, handoff docs, commands, and user critique
+  const brief = tracker.forRequest("s1", "u2", "omniroute/auto/best-reasoning", msgs);
+  expect(brief).toContain("Model Handoff (openai/gpt-6.3-astra -> omniroute/auto/best-reasoning)");
+  expect(brief).toContain("STATUS.md");
+  expect(brief).toContain("render_kling.py");
+  expect(brief).toContain("--draft 480p");
+  expect(brief).toContain("it feels too AI rather than 2D focused");
+  expect(brief).toContain("Do NOT guess root causes");
+  // Second step of the SAME turn on the new model: byte-identical brief (cache-stable)
+  expect(tracker.forRequest("s1", "u2", "omniroute/auto/best-reasoning", msgs)).toBe(brief);
+  // Next turn still on the same model: zero overhead again
+  expect(tracker.forRequest("s1", "u3", "omniroute/auto/best-reasoning", msgs)).toBe("");
+  // Failback to paid model on u4: fresh handoff injected again
+  const back = tracker.forRequest("s1", "u4", "openai/gpt-6.3-astra", msgs);
+  expect(back).toContain("Model Handoff (omniroute/auto/best-reasoning -> openai/gpt-6.3-astra)");
+});

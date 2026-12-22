@@ -43,6 +43,7 @@ import { addProgressNotes, REPLY_NOTE, CANCEL_REQUEST, CANCEL_REPLY_NOTE } from 
 import { AnswerCheck } from "./answercheck.mjs";
 import { begin as gateBegin, tryClaim, markDone } from "./nudge-gate.mjs";
 import { strongModel, isStrong, isPinned, toModel, modelString } from "./strong-model.mjs";
+import { ModelHandoffTracker } from "./handoff.mjs";
 import { appsIn } from "./apps.mjs";
 import { Vision } from "./vision.mjs";
 import { Browsers, browserSheet, browserServers } from "./browsers.mjs";
@@ -479,6 +480,7 @@ export default {
     }
 
     const secretGuard = new SecretGuard([path.join(DIR, "free-models.env"), path.join(os.homedir(), ".config", "opencode", "free-models.env")]);
+    const handoffTracker = new ModelHandoffTracker();
     api.session.hook("context", async (ev) => {
       try {
         pruneTools(ev);
@@ -519,8 +521,13 @@ export default {
         // prompt, attached to the current user message — never into the system prefix.
         // Pushing it into ev.system made the first changed block the cache divergence
         // point on every turn whose decision differed (drops to ~2,944/~7,552 tokens).
-        if (d.blocks?.length && Array.isArray(ev.messages)) {
-          ev.messages = appendToUser(ev.messages, id, `<system-reminder>\n${d.blocks.join("\n\n")}\n</system-reminder>`);
+        const handoff = process.env.OPENCODE_NO_HANDOFF === "1"
+          ? ""
+          : handoffTracker.forRequest(ev.sessionID, id, modelString(ev.model), ev.messages);
+        if (handoff) log(`${ev.sessionID} model-handoff injected for ${modelString(ev.model)}`);
+        const tailBlocks = [...(d.blocks || []), ...(handoff ? [handoff] : [])];
+        if (tailBlocks.length && Array.isArray(ev.messages)) {
+          ev.messages = appendToUser(ev.messages, id, `<system-reminder>\n${tailBlocks.join("\n\n")}\n</system-reminder>`);
         }
         if (doPrune && Array.isArray(ev.messages)) {
           // Phase 7: context budget management - check before pruning
