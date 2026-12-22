@@ -80,3 +80,15 @@ Keyword-indexed counts from the private logs (no content reproduced here):
 2. Provider-side cache availability, exact token charges and cache-drop causality cannot be established from local aggregate telemetry alone.
 3. The 66 personal live-only skills are intentionally not published to the public repository; they were not audited for redistribution.
 4. The retired `lemo-opuscar` skill is preserved on disk outside the vault index, not deleted.
+
+
+## 2026-12-22 Hardening & Verification Addendum
+
+- **Auto-failover & failback hardening (`0ebd8ca`, `961c9cd`):** Fixed cross-provider `ev.model` mutation in `experimental.model.resolve` (preventing `SessionRunnerModel.ModelUnavailableError`), scoped OmniRoute upstream `401` cooldowns via `missingKeyModels()`, extended `experimental.idle` to recover from `provider.no-route`, refreshed `state/subscription.json` under `maximum-quality`, excluded non-chat models (`NON_CHAT_RE`) from default config sync, blocked `nonFreeModels` on `background` actions under `custom`, added `LEARN_MODELS` OmniRoute fallbacks, fixed `route-cli.mjs` episode cosine formatting, and isolated `nextSafetyModel` unit tests from live cooldown state.
+- **Deterministic model-switch handoff (`4946c11`):** Added `plugins/context-engine/handoff.mjs` to inject a deterministic handoff brief on mid-session model switches.
+- **Updated checks:**
+  - `pyright`: 0 errors, 0 warnings.
+  - Python unit suites: all passing.
+  - Node skill-router tests: 19/19 passing.
+  - Bun harness suites: 229/229 passing (0 failures).
+  - `scripts/audit.py`: 0 errors across 213 skills, 27 commands, 24 agents, and all internal documentation links.

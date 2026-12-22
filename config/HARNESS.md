@@ -402,3 +402,14 @@ yay -Syu opencode-desktop-bin     # or: sudo pacman -Syu
 - `opencode-benchmark.service` has drop-in `stack.conf` (`Wants=` the three units), and the watcher keeps the stack up while the bench runs.
 - Manual: `opencode-stack up | down | status`. If `oc-status.py` shows the services inactive while no OpenCode is open, that is expected.
 - Shell sidebar (added 2026-11-13): the end4-pC AI sidebar's OmniRoute models (`omni-code`, `omni-review`, `omni-quick`, `omni-explore` in `~/.config/illogical-impulse/config.json` `ai.extraModels`) source `~/.config/hypr/custom/scripts/omniroute-sidebar.sh` before each request. It starts only `omniroute.service` if it is down and touches `/run/user/$UID/omniroute-sidebar.lease`; while that lease is younger than 10 min (`OPENCODE_STACK_SIDEBAR_LEASE`), an idle watcher keeps omniroute and stops only sentinel, camofox and the background server.
+
+
+### Resilience, Failback & Hygiene Hardening (2026-12-22)
+
+- **Cross-provider paid failback (`plugins/auto-failover/index.js`):** OpenCode's `experimental.model.resolve` cannot swap `providerID` across providers (doing so throws `SessionRunnerModel.ModelUnavailableError` before the retry loop). Paid failback now mutates `ev.model` only when `sameProvider(cur, target)` holds; cross-provider failback schedules `api.session.switchModel(...)` and also runs cleanly on `experimental.idle` turn boundaries.
+- **Scoped OmniRoute 401 cooldowns (`missingKeyModels`):** When `OMNIROUTE_API_KEY` is set, a `401` on a specific gateway upstream (`omniroute/<upstream>/<model>`) cools only `omniroute/<upstream>/*` instead of cooling all `omniroute/*` routes.
+- **Idle `provider.no-route` recovery:** `experimental.idle` now recovers from `provider.no-route` / `ModelUnavailableError` in addition to `provider.chatgpt-limit`, `provider.quota`, and `provider.go-active`.
+- **Non-chat model exclusion (`NON_CHAT_MODEL` / `NON_CHAT_RE`):** Non-chat models such as `omniroute/omni-image` are excluded from chat failover chains and replaced by `oclib.sync_config_models` if ever left as `opencode.json["model"]`.
+- **Go meter refresh under `maximum-quality` (`subscription.py`):** Refreshes `state/subscription.json` whenever `routingProfile != "free-only"` and Go models are configured (keeping `goMeterExhausted()` accurate outside `balanced` mode).
+- **Context-engine resilience & diagnostics:** Added deterministic model-switch handoff briefs (`handoff.mjs`), OmniRoute fallbacks (`auto/best-reasoning`, `auto/best-fast`) to `LEARN_MODELS` when `omni-review` returns HTTP 503, and guarded undefined episode cosines in `route-cli.mjs`.
+- **Test isolation & type safety:** `nextSafetyModel()` accepts an optional `stateArg` so `tests/failover.test.mjs` never flakes on live `.cooldown_state.json`; `zenith-config.mjs` blocks `nonFreeModels` for `background` actions even under `custom`; `pyright` reports 0 errors.
