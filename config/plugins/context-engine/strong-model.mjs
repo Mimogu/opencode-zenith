@@ -79,7 +79,6 @@ function declaredModels(provider = "omniroute", configDir) {
 const STANDBY_MIN = 0.7;
 const DEFAULT_STANDBY = [
   "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-  "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
 ];
 export function standbyModels(configDir) {
   const declared = declaredModels("nvidia", configDir);

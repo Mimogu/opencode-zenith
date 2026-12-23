@@ -339,9 +339,6 @@
         "chunkTimeout": 45000
       },
       "models": {
-        "nvidia/nemotron-3-ultra-550b-a55b": {
-          "name": "Nemotron 3 Ultra 550B (NVIDIA NIM free)"
-        },
         "nvidia/nemotron-3.5-super-vl-120b-a12b": {
           "name": "Nemotron 3.5 Super VL 120B (NVIDIA NIM free)",
           "limit": {

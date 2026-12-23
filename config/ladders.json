@@ -8,7 +8,6 @@
       "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
       "explabs/gpt-6-luna",
-      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
       "opencode/nemotron-3.5-lightning-free",
       "opencode/flint-v1.1-free",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -38,7 +37,6 @@
       "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
       "explabs/gpt-6-luna",
-      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
       "opencode/nemotron-3.5-lightning-free",
       "opencode/deepseek-v4.1-flash-free",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
@@ -68,7 +66,6 @@
       "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
       "explabs/gpt-6-luna",
-      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
       "opencode/flint-v1.1-free",
       "opencode/nemotron-3.5-lightning-free",
       "opencode/deepseek-v4.1-flash-free",
@@ -98,7 +95,6 @@
       "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
       "explabs/gpt-6-luna",
-      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
       "opencode/nemotron-3.5-lightning-free",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
       "opencode/deepseek-v4.1-flash-free",
@@ -126,7 +122,6 @@
       "omniroute/gemini/gemini-2.5-flash",
       "opencode/muse-ember-1.1-free",
       "explabs/gpt-6-luna",
-      "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
       "opencode/nemotron-3.5-super-vl-free",
       "opencode/nemotron-3.5-lightning-free",
       "opencode/deepseek-v4.1-flash-free",
@@ -274,19 +269,6 @@
       "tokens": 17575,
       "cost": 0.0,
       "runs": 1
-    },
-    "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {
-      "per_category": {
-        "build": 86.4,
-        "plan": 86.4,
-        "explore": 86.4,
-        "review": 86.4,
-        "quick": 86.4
-      },
-      "latency": 29.4,
-      "tokens": 52328,
-      "cost": 0.0,
-      "runs": 5
     },
     "openrouter/recursive/flint-v1.0:free": {
       "per_category": {
@@ -1066,15 +1048,6 @@
       "reasoning": true,
       "tool_call": true,
       "attachment": true
-    },
-    "nvidia/nvidia/nemotron-3-ultra-550b-a55b": {
-      "context": 1000000,
-      "output": 65536,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
     },
     "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b": {
       "context": 1048576,

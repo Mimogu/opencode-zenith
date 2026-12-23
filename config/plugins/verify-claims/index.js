@@ -507,7 +507,7 @@ const DIRECT = {
   nvidia: { url: "https://integrate.api.nvidia.com/v1/chat/completions", env: "NVIDIA_API_KEY" },
   groq: { url: "https://api.groq.com/openai/v1/chat/completions", env: "GROQ_API_KEY" },
 };
-const DIRECT_FALLBACK = ["nvidia:nvidia/nemotron-3-ultra-550b-a55b", "nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b"];
+const DIRECT_FALLBACK = ["nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b"];
 function envKey(name) {
   if (process.env[name]) return process.env[name];
   try {
