@@ -454,13 +454,16 @@ test("manual mode: skills named as @id are loaded, others never (2026-11-24 @god
   expect(ids("@docx again", new Set(["docx"]))).toEqual([]);
 });
 
-test("model-switch handoff injects concrete recent state only on model change and stays cache-stable per turn", async () => {
-  const { ModelHandoffTracker, buildModelSwitchHandoff } = await import("../plugins/context-engine/handoff.mjs");
+test("model-switch handoff injects seamless single-model continuity and sanitizes foreign reasoning", async () => {
+  const { ModelHandoffTracker, buildModelSwitchHandoff, sanitizeForeignReasoning } = await import("../plugins/context-engine/handoff.mjs");
   const msgs = [
     { role: "user", content: [{ type: "text", text: "Render duel01 in Kling at 1080p" }] },
-    { role: "assistant", content: [
+    { role: "assistant", model: { providerID: "openai", id: "gpt-6.3-astra" }, content: [
+      { type: "reasoning", text: "internal foreign reasoning", signature: "sig_openai_123" },
+      { type: "text", text: "I updated render_kling.py and started a 480p draft check." },
       { type: "tool-call", name: "read", input: { filePath: "/home/user/Videos/Breakwater/STATUS.md" } },
       { type: "tool-call", name: "edit", input: { filePath: "/home/user/Videos/Seven/render_kling.py" } },
+      { type: "tool-call", name: "todowrite", input: { todos: [{ content: "Verify 1080p render output", status: "in_progress" }, { content: "Read spec", status: "completed" }] } },
       { type: "tool-call", name: "shell", input: { command: "python3 render_kling.py --draft 480p" } },
     ] },
     { role: "user", content: [{ type: "text", text: "it feels too AI rather than 2D focused" }] },
@@ -472,9 +475,14 @@ test("model-switch handoff injects concrete recent state only on model change an
   const tracker = new ModelHandoffTracker();
   // First turn on initial model: no handoff
   expect(tracker.forRequest("s1", "u1", "openai/gpt-6.3-astra", msgs)).toBe("");
-  // Failover to another model on u2: handoff includes files, handoff docs, commands, and user critique
+  // Failover to another model on u2: seamless continuity brief includes persona lock, last reply, todos, files, commands, and user critique
   const brief = tracker.forRequest("s1", "u2", "omniroute/auto/best-reasoning", msgs);
-  expect(brief).toContain("Model Handoff (openai/gpt-6.3-astra -> omniroute/auto/best-reasoning)");
+  expect(brief).toContain("Session Continuity Brief (openai/gpt-6.3-astra -> omniroute/auto/best-reasoning)");
+  expect(brief).toContain("SEAMLESS CONTINUITY");
+  expect(brief).toContain("NEVER mention model switches");
+  expect(brief).toContain("I updated render_kling.py and started a 480p draft check.");
+  expect(brief).toContain("[in_progress] Verify 1080p render output");
+  expect(brief).not.toContain("Read spec");
   expect(brief).toContain("STATUS.md");
   expect(brief).toContain("render_kling.py");
   expect(brief).toContain("--draft 480p");
@@ -482,9 +490,24 @@ test("model-switch handoff injects concrete recent state only on model change an
   expect(brief).toContain("Do NOT guess root causes");
   // Second step of the SAME turn on the new model: byte-identical brief (cache-stable)
   expect(tracker.forRequest("s1", "u2", "omniroute/auto/best-reasoning", msgs)).toBe(brief);
+  expect(tracker.hasSwitched("s1")).toBe(true);
   // Next turn still on the same model: zero overhead again
   expect(tracker.forRequest("s1", "u3", "omniroute/auto/best-reasoning", msgs)).toBe("");
   // Failback to paid model on u4: fresh handoff injected again
   const back = tracker.forRequest("s1", "u4", "openai/gpt-6.3-astra", msgs);
-  expect(back).toContain("Model Handoff (omniroute/auto/best-reasoning -> openai/gpt-6.3-astra)");
+  expect(back).toContain("Session Continuity Brief (omniroute/auto/best-reasoning -> openai/gpt-6.3-astra)");
+
+  // Cold restart: fresh tracker infers prior model from assistant message history
+  const coldTracker = new ModelHandoffTracker();
+  const coldBrief = coldTracker.forRequest("s_restarted", "u5", "opencode-go/kimi-k3.1-pro", msgs);
+  expect(coldBrief).toContain("Session Continuity Brief (openai/gpt-6.3-astra -> opencode-go/kimi-k3.1-pro)");
+
+  // Foreign reasoning sanitizer strips cross-provider reasoning blocks while preserving text/tools
+  const sanitized = sanitizeForeignReasoning(msgs, "omniroute/auto/best-reasoning", false);
+  expect(sanitized[1].content.some((p) => p.type === "reasoning")).toBe(false);
+  expect(sanitized[1].content.some((p) => p.type === "text")).toBe(true);
+  expect(sanitized[1].content.some((p) => p.type === "tool-call")).toBe(true);
+  // Same-provider messages keep their reasoning untouched
+  const sameProv = sanitizeForeignReasoning(msgs, "openai/gpt-6.3-astra", false);
+  expect(sameProv).toBe(msgs);
 });

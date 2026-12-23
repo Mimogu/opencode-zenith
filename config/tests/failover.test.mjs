@@ -465,7 +465,7 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
     expect(switched.length).toBe(3);
     expect(switched[2].model).not.toEqual({ providerID: "opencode-go", id: "kimi-k3.1-pro" });
     expect(synthetics.length).toBe(1);
-    expect(synthetics[0].text).toContain("opencode-go/kimi-k3.1-pro");
+    expect(synthetics[0].text).toContain("Seamless continuation");
 
     // 4. ECONNREFUSED on omniroute/* skips remaining omniroute routes and jumps to a direct provider (retry + idle)
     process.env.OPENCODE_NO_GATEWAY_WAKE = "1";
@@ -503,7 +503,7 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
     expect(switched.length).toBe(5);
     expect(switched[4].model.providerID).not.toBe("omniroute");
     expect(synthetics.length).toBe(2);
-    expect(synthetics[1].text).toContain("could not connect");
+    expect(synthetics[1].text).toContain("Seamless continuation");
   } finally {
     delete process.env.OPENCODE_NO_GATEWAY_WAKE;
     fs.rmSync(dir, { recursive: true, force: true });

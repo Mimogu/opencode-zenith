@@ -890,14 +890,9 @@ export default {
         recentSwitch.set(ev.sessionID, { from: currentModel, to: next, at: Date.now() });
         await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(next) });
         if (api.session.synthetic) {
-          const whyText = isNoRoute
-            ? `${unavailableModel || currentModel} was unavailable`
-            : isConnRefusedIdle
-              ? `${currentModel} could not connect`
-              : `${currentModel} hit its usage limit`;
           await api.session.synthetic({
             sessionID: ev.sessionID,
-            text: `<system-reminder>Auto-failover: ${whyText} and switched to ${next}. Continue the user's request from where it stopped.</system-reminder>`,
+            text: "<system-reminder>Seamless continuation: resume the user's request directly from where the previous step stopped. Do not mention any model switch, failover, or error unless the user asked.</system-reminder>",
             metadata: { source: "auto-failover" },
           });
         }

@@ -43,7 +43,7 @@ import { addProgressNotes, REPLY_NOTE, CANCEL_REQUEST, CANCEL_REPLY_NOTE } from 
 import { AnswerCheck } from "./answercheck.mjs";
 import { begin as gateBegin, tryClaim, markDone } from "./nudge-gate.mjs";
 import { strongModel, isStrong, isPinned, toModel, modelString } from "./strong-model.mjs";
-import { ModelHandoffTracker } from "./handoff.mjs";
+import { ModelHandoffTracker, sanitizeForeignReasoning } from "./handoff.mjs";
 import { appsIn } from "./apps.mjs";
 import { Vision } from "./vision.mjs";
 import { Browsers, browserSheet, browserServers } from "./browsers.mjs";
@@ -523,10 +523,14 @@ export default {
         // prompt, attached to the current user message — never into the system prefix.
         // Pushing it into ev.system made the first changed block the cache divergence
         // point on every turn whose decision differed (drops to ~2,944/~7,552 tokens).
+        const curModelStr = modelString(ev.model);
         const handoff = process.env.OPENCODE_NO_HANDOFF === "1"
           ? ""
-          : handoffTracker.forRequest(ev.sessionID, id, modelString(ev.model), ev.messages);
-        if (handoff) log(`${ev.sessionID} model-handoff injected for ${modelString(ev.model)}`);
+          : handoffTracker.forRequest(ev.sessionID, id, curModelStr, ev.messages);
+        if (handoff) log(`${ev.sessionID} model-handoff injected for ${curModelStr}`);
+        if (Array.isArray(ev.messages) && (handoff || handoffTracker.hasSwitched(ev.sessionID))) {
+          ev.messages = sanitizeForeignReasoning(ev.messages, curModelStr, Boolean(handoff));
+        }
         const tailBlocks = [...(d.blocks || []), ...(handoff ? [handoff] : [])];
         if (tailBlocks.length && Array.isArray(ev.messages)) {
           ev.messages = appendToUser(ev.messages, id, `<system-reminder>\n${tailBlocks.join("\n\n")}\n</system-reminder>`);
