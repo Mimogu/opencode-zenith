@@ -17,17 +17,19 @@ export function loadZenithConfig(filename = file) {
     if (cfg?.version === 1 && Object.hasOwn(profiles, cfg.routingProfile) &&
         ["providers", "localModels", "paidModels", "paidActions"].every(k =>
           Array.isArray(cfg[k]) && cfg[k].every(v => typeof v === "string")) &&
-        optList("nonFreeModels") && optList("strongModels") && optList("weakModels")) {
-      return { nonFreeModels: [], strongModels: [], weakModels: [], ...cfg };
+        optList("nonFreeModels") && optList("strongModels") && optList("weakModels") && optList("excludedModels")) {
+      return { nonFreeModels: [], strongModels: [], weakModels: [], excludedModels: [], ...cfg };
     }
   } catch {}
-  return { routingProfile: "free-only", providers: [], localModels: [], paidModels: [], paidActions: [], nonFreeModels: [], strongModels: [], weakModels: [] };
+  return { routingProfile: "free-only", providers: [], localModels: [], paidModels: [], paidActions: [], nonFreeModels: [], strongModels: [], weakModels: [], excludedModels: [] };
 }
 
 export function isFreeModel(model, cfg = loadZenithConfig()) {
   if (typeof model !== "string" || !model.includes("/")) return false;
   const id = model.split("#")[0];
   const provider = id.split("/")[0];
+  const excluded = Array.isArray(cfg?.excludedModels) ? cfg.excludedModels : [];
+  if (excluded.includes(id) || excluded.includes(model)) return false;
   const nonFree = Array.isArray(cfg?.nonFreeModels) ? cfg.nonFreeModels : [];
   if (provider === "opencode-go" || nonFree.includes(id) || nonFree.includes(model) ||
       cfg.paidModels?.includes(id) || cfg.paidModels?.includes(model)) return false;
@@ -47,6 +49,8 @@ export function allowed(model, action, cfg = loadZenithConfig()) {
   if (cfg?.version !== 1 || typeof model !== "string" || !model.includes("/")) return false;
   const id = model.split("#")[0];
   const provider = id.split("/")[0];
+  const excluded = Array.isArray(cfg?.excludedModels) ? cfg.excludedModels : [];
+  if (excluded.includes(id) || excluded.includes(model)) return false;
   const nonFree = Array.isArray(cfg?.nonFreeModels) ? cfg.nonFreeModels : [];
   if (action === "background" && (nonFree.includes(id) || nonFree.includes(model))) return false;
   if (isFreeModel(model, cfg)) return cfg.providers.includes(provider) ||

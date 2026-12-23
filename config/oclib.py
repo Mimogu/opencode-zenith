@@ -308,6 +308,8 @@ def route_allowed(model: str, action: str, policy: dict) -> bool:
     base = model.partition("#")[0]
     if type(policy.get("version")) is not int or policy["version"] != 1 or "/" not in base:
         return False
+    if _listed(model, policy.get("excludedModels", [])):
+        return False
     provider = base.partition("/")[0]
     if is_free(model, policy):
         providers = policy.get("providers", [])
