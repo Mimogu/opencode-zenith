@@ -465,7 +465,46 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
     expect(switched[2].model).not.toEqual({ providerID: "opencode-go", id: "kimi-k3.1-pro" });
     expect(synthetics.length).toBe(1);
     expect(synthetics[0].text).toContain("opencode-go/kimi-k3.1-pro");
+
+    // 4. ECONNREFUSED on omniroute/* skips remaining omniroute routes and jumps to a direct provider (retry + idle)
+    process.env.OPENCODE_NO_GATEWAY_WAKE = "1";
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), JSON.stringify({}));
+    const connDec = { retry: false, delay: 999 };
+    await hooks.get("retry")({
+      sessionID: "ses_econnrefused_retry",
+      agent: "build",
+      attempt: 1,
+      model: { providerID: "omniroute", id: "omni-explore" },
+      error: { type: "provider.transport", status: 0, message: "ECONNREFUSED: Unable to connect. Is the computer able to access the url?" },
+      decision: connDec,
+    });
+    expect(switched.length).toBe(4);
+    expect(switched[3].model.providerID).not.toBe("omniroute");
+    expect(connDec.retry).toBe(true);
+
+    // Idle safety net also recovers from ECONNREFUSED
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), JSON.stringify({}));
+    ctxMessages = [
+      { type: "user", id: "u2", text: "continue" },
+      {
+        type: "assistant",
+        id: "a_connrefused",
+        agent: "build",
+        finish: "error",
+        model: { providerID: "omniroute", id: "sambanova/Meta-Llama-3.3-70B-Instruct" },
+        error: {
+          type: "provider.transport",
+          message: "ECONNREFUSED: Unable to connect. Is the computer able to access the url?",
+        },
+      },
+    ];
+    await hooks.get("experimental.idle")({ sessionID: "ses_econnrefused_idle" });
+    expect(switched.length).toBe(5);
+    expect(switched[4].model.providerID).not.toBe("omniroute");
+    expect(synthetics.length).toBe(2);
+    expect(synthetics[1].text).toContain("could not connect");
   } finally {
+    delete process.env.OPENCODE_NO_GATEWAY_WAKE;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

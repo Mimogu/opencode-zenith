@@ -272,6 +272,18 @@ function missingKeyNotice(provider, errMsg) {
   } catch {}
 }
 
+let lastGatewayWake = 0;
+function wakeOmniRoute() {
+  if (process.platform !== "linux" || process.env.OPENCODE_NO_GATEWAY_WAKE === "1") return;
+  const now = Date.now();
+  if (now - lastGatewayWake < 60_000) return;
+  lastGatewayWake = now;
+  log("OmniRoute refused connection; attempting background restart via systemctl --user start omniroute.service");
+  try {
+    execFile("systemctl", ["--user", "start", "omniroute.service"], { timeout: 15000 }, () => {});
+  } catch {}
+}
+
 function recordFailure(model, err) {
   try {
     execFile(PYTHON, [COOLDOWN_SCRIPT, "fail", model, String(err || "Request failed").slice(0, 120)],
@@ -647,10 +659,12 @@ export default {
           if (toCool.length) coolAll(toCool, "missing key", 600);
         }
         // If the local OmniRoute gateway itself refuses connections, skip remaining omniroute/*
-        // routes for 30 s so failover jumps to direct providers instead of burning 10+ retries.
+        // routes for 30 s so failover jumps to direct providers instead of burning 10+ retries,
+        // and attempt to wake omniroute.service in the background.
         if (isConnRefused && currentModel.startsWith("omniroute/") && attempt >= 1) {
           const omniModels = allKnownModels([currentModel]).filter((m) => m.startsWith("omniroute/"));
           if (omniModels.length) coolAll(omniModels, "gateway unreachable", 30);
+          wakeOmniRoute();
         }
         if (isModelUnavailable && attempt >= 1) {
           coolAll([currentModel], "model unavailable", 21600);
@@ -814,7 +828,8 @@ export default {
           errType === "provider.go-active" || CHATGPT_LIMIT.test(errText) ||
           /FreeLimitGoActiveError|OpenCode Go is active/i.test(errText);
         const isNoRoute = errType === "provider.no-route" || MODEL_UNAVAILABLE.test(errText);
-        if (!isLimit && !isNoRoute) return;
+        const isConnRefusedIdle = /connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport";
+        if (!isLimit && !isNoRoute && !isConnRefusedIdle) return;
         const errKey = `${ev.sessionID}:${last.id || last.time?.created || ""}`;
         if (handledIdleErrors.has(errKey)) return;
         handledIdleErrors.add(errKey);
@@ -835,6 +850,11 @@ export default {
           const targetToCool = unavailableModel || currentModel;
           coolAll([targetToCool], "model unavailable", 1800);
           log(`model unavailable (idle): ${targetToCool}; cooling 30 min`);
+        } else if (isConnRefusedIdle && currentModel.startsWith("omniroute/")) {
+          const omniModels = allKnownModels([currentModel]).filter((m) => m.startsWith("omniroute/"));
+          if (omniModels.length) coolAll(omniModels, "gateway unreachable", 30);
+          wakeOmniRoute();
+          log(`gateway unreachable (idle): cooling ${omniModels.length} omniroute route(s) for 30 s`);
         } else {
           recordFailure(currentModel, `provider limit (idle): ${errType || "limit"}`);
         }
@@ -863,14 +883,18 @@ export default {
           paidReturn.set(ev.sessionID, { preferred: currentModel, at: Date.now() });
         }
 
-        const reasonLabel = isNoRoute ? (errType || "provider.no-route") : (errType || "limit");
+        const reasonLabel = isNoRoute ? (errType || "provider.no-route")
+          : isConnRefusedIdle ? (errType || "provider.transport")
+          : (errType || "limit");
         log(`idle failing over ${currentModel} -> ${next} (${reasonLabel})`);
         recentSwitch.set(ev.sessionID, { from: currentModel, to: next, at: Date.now() });
         await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(next) });
         if (api.session.synthetic) {
           const whyText = isNoRoute
             ? `${unavailableModel || currentModel} was unavailable`
-            : `${currentModel} hit its usage limit`;
+            : isConnRefusedIdle
+              ? `${currentModel} could not connect`
+              : `${currentModel} hit its usage limit`;
           await api.session.synthetic({
             sessionID: ev.sessionID,
             text: `<system-reminder>Auto-failover: ${whyText} and switched to ${next}. Continue the user's request from where it stopped.</system-reminder>`,
