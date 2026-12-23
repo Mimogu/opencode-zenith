@@ -372,6 +372,7 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
     for (const folder of ["plugins/auto-failover", "plugins/context-engine", "lib", "state"])
       fs.mkdirSync(path.join(dir, folder), { recursive: true });
     for (const file of [
+      "oclib.py",
       "plugins/auto-failover/index.js",
       "plugins/context-engine/strong-model.mjs",
       "plugins/context-engine/media.mjs",
