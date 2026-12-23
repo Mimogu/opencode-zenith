@@ -1,11 +1,19 @@
 """No provider access: simulate the local service across allowance changes."""
-import unittest
+import base64
+import importlib.util
+import io
+import json
 import sys
+import tempfile
+import unittest
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import subscription
+CFG_DIR = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CFG_DIR))
+import oclib  # noqa: E402
+import subscription  # noqa: E402
 
 
 class MeterTest(unittest.TestCase):
@@ -56,6 +64,62 @@ class MeterTest(unittest.TestCase):
                 self.assertEqual(res["models"], ["opencode-go/hy4-flash"])
             finally:
                 subscription.STATE = orig
+
+    def test_service_api_request_omits_directory_and_uses_basic_auth(self):
+        captured: dict[str, Any] = {}
+
+        class FakeResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return json.dumps({"data": {"ok": True}}).encode("utf-8")
+
+        def fake_urlopen(req, timeout=5):
+            captured["url"] = req.full_url
+            captured["method"] = req.get_method()
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            return FakeResp()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc_path = Path(tmp) / "service.json"
+            svc_path.write_text(json.dumps({"url": "http://127.0.0.1:49123", "password": "secret-pw"}), encoding="utf-8")
+            with patch.object(oclib, "CONFIG_DIR", tmp), \
+                    patch.object(oclib, "STATE_DIR", tmp), \
+                    patch("urllib.request.urlopen", side_effect=fake_urlopen), \
+                    patch.object(oclib.subprocess, "run", side_effect=AssertionError("CLI must not spawn")):
+                out = subscription.service("/api/experimental/usage/limits")
+
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(captured["url"], "http://127.0.0.1:49123/api/experimental/usage/limits")
+        self.assertNotIn("directory", captured["url"].lower())
+        self.assertNotIn("x-opencode-directory", captured["headers"])
+        expected_auth = "Basic " + base64.b64encode(b"opencode:secret-pw").decode("ascii")
+        self.assertEqual(captured["headers"].get("authorization"), expected_auth)
+
+    def test_oc_status_is_strictly_read_only(self):
+        spec = importlib.util.spec_from_file_location("oc_status_mod", str(CFG_DIR / "oc-status.py"))
+        assert spec and spec.loader
+        oc_status = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(oc_status)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sub_state = str(Path(tmp) / "subscription.json")
+            oclib.atomic_write_json(sub_state, {"checked": 100, "models": [], "meters": []})
+            buf = io.StringIO()
+            with patch.object(subscription, "STATE", sub_state), \
+                    patch.object(subscription, "refresh", side_effect=AssertionError("oc-status must not call refresh()")), \
+                    patch.object(oc_status, "sh", return_value=""), \
+                    patch.object(oc_status, "memory_status", return_value=None), \
+                    patch.object(oclib, "package_version_info", return_value={"installed": "2.6.7", "behind": False}), \
+                    patch("urllib.request.urlopen", side_effect=OSError("offline")), \
+                    patch("sys.stdout", buf):
+                rc = oc_status.main()
+        self.assertEqual(rc, 0)
+        self.assertIn("go ", buf.getvalue())
 
 
 if __name__ == "__main__":

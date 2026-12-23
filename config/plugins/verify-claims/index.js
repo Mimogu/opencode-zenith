@@ -30,14 +30,15 @@ import { allowed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.
 import { notifyReview } from "../context-engine/notify.mjs";
 export { strongModel };
 
-const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const LOG = path.join(DIR, "context-engine.log");
+const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const getDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
+const logFile = () => path.join(getDir(), "context-engine.log");
 const MAX_ROUNDS = 3;      // nudges that ask for more work; from round 2 on, a stronger model does it
 const ESCALATE_AT = 2;     // the round at which the session switches to a stronger model
 const SKIP_AGENTS = new Set(["plan", "title", "summary", "compaction", "explore", "explorer", "vision", "docs-lookup"]);
 
 function log(msg) {
-  try { fs.appendFileSync(LOG, `[${new Date().toISOString()}] verify-claims ${msg}\n`); } catch {}
+  try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] verify-claims ${msg}\n`); } catch {}
 }
 
 // ------------------------------------------------------------------ claims in the reply
@@ -352,7 +353,14 @@ export function mediaFacts(files) {
 // nowhere (a "129.9%" card, cost/ton "1.0525 -> 0.9803" where the data says 1.0573 -> 0.9864), one
 // product's numbers presented as averages, and an invented revision history. bin/doc-audit reads the
 // document and traces each figure to the user's files or to a tool output of the session.
-const DOC_AUDIT = path.join(DIR, "bin/doc-audit");
+const docAuditBin = () => {
+  const p = path.join(getDir(), "bin/doc-audit");
+  return fs.existsSync(p) ? p : path.join(SELF_DIR, "bin/doc-audit");
+};
+const reviewerEvalBin = () => {
+  const p = path.join(getDir(), "tools/reviewer_eval.mjs");
+  return fs.existsSync(p) ? p : path.join(SELF_DIR, "tools/reviewer_eval.mjs");
+};
 const DOC_UNTRACED_MIN = 3;
 
 /** Folders/files the user pointed at (request, or the compaction summary carrying it), that exist. */
@@ -385,7 +393,7 @@ export async function auditDocs(messages, docs, { run = runAsync } = {}) {
   try { fs.writeFileSync(tmp, outs.join("\n")); } catch { return []; }
   const res = [];
   for (const d of docs.slice(0, 3)) {
-    const r = await run("python3", [DOC_AUDIT, expand(d), "--sources", ...sources, "--extra", tmp, "--json", "--max", "15"], { encoding: "utf-8", timeout: 90_000 });
+    const r = await run("python3", [docAuditBin(), expand(d), "--sources", ...sources, "--extra", tmp, "--json", "--max", "15"], { encoding: "utf-8", timeout: 90_000 });
     try { res.push(JSON.parse(r.stdout)); } catch { log(`doc-audit ${d}: ${String(r.stderr || r.error?.message || "no output").slice(0, 200)}`); }
   }
   try { fs.unlinkSync(tmp); } catch {}
@@ -446,18 +454,30 @@ export function nudgeText(r, round) {
 const FIX_REQUEST = /\b(fix|repair|resolve|solve|make it work|get it working|doesn'?t work|not working|broken|only lets me|can'?t|cannot|set ?up|configure|install|enable|disable|change|update|add|remove)\b/i;
 const DONE_CLAIM = /^\s*(?:[-*•]|\d+[.)])?\s*(?:\*\*|__)?\s*(done|fixed|resolved|all set|it works|working now)\b|\b(is|are|has been|have been) now (fixed|configured|enabled|working|set up|resolved)\b|\byour (machine|system|setup|config) is now\b|\bshould now (work|show|be able)\b/im;
 
-function reviewerModels() {
+export function reviewerModels() {
   if (process.env.VERIFY_REVIEWER) return process.env.VERIFY_REVIEWER.split(",");
-  // measured on real sessions with known verdicts (tools/reviewer_eval.mjs); re-measured weekly
+  const dir = getDir();
+  // measured on real sessions with known verdicts (tools/reviewer_eval.mjs); re-measured weekly or when empty
   try {
-    const f = path.join(DIR, "state/reviewer-ranking.json");
+    const f = path.join(dir, "state/reviewer-ranking.json");
     const r = JSON.parse(fs.readFileSync(f, "utf-8"));
     const policy = loadZenithConfig();
-    if (Date.now() - Date.parse(r.at) > 7 * 86_400_000 && !reviewerModels.spawned &&
-        fs.existsSync(path.join(DIR, "state/reviewer-cases")) &&
-        r.ranking?.some(m => permittedReviewer(m.model, policy))) {
+    const emptyRanking = !r.ranking?.length;
+    const staleRanking = !(Date.now() - Date.parse(r.at) <= 7 * 86_400_000);
+    const canSpawn = emptyRanking
+      ? (allowed("omniroute/omni-review", "background", policy) || DIRECT_FALLBACK.some((m) => permittedReviewer(m, policy)))
+      : r.ranking.some((m) => permittedReviewer(m.model, policy));
+    if ((emptyRanking || staleRanking) && !reviewerModels.spawned &&
+        fs.existsSync(path.join(dir, "state/reviewer-cases")) && canSpawn) {
       reviewerModels.spawned = true;
-      import("child_process").then(({ spawn }) => spawn("bun", [path.join(DIR, "tools/reviewer_eval.mjs")], { detached: true, stdio: "ignore", cwd: DIR }).unref()).catch(() => {});
+      import("child_process").then(({ spawn }) =>
+        spawn("bun", [reviewerEvalBin()], {
+          detached: true,
+          stdio: "ignore",
+          cwd: dir,
+          env: { ...process.env, OPENCODE_CONFIG_DIR: dir },
+        }).unref()
+      ).catch(() => {});
     }
     const good = (r.ranking || []).filter((m) => m.score >= 0.8).map((m) => m.model);
     if (good.length) return good.slice(0, 3);
@@ -465,7 +485,7 @@ function reviewerModels() {
   // ranked by the model lab's measured review score (state/lab_results.json), gateway models only;
   // ties go to review/reasoning-type models. Recomputed each call, so lab updates apply at once.
   try {
-    const scores = JSON.parse(fs.readFileSync(path.join(DIR, "state/lab_results.json"), "utf-8")).scores || {};
+    const scores = JSON.parse(fs.readFileSync(path.join(dir, "state/lab_results.json"), "utf-8")).scores || {};
     const pref = (m) => (/review|opus|reasoning/.test(m) ? 2 : /sonnet|pro|code/.test(m) ? 1 : 0);
     const ranked = Object.entries(scores)
       .map(([m, v]) => [m, typeof v === "object" ? v?.review : v])
@@ -491,7 +511,7 @@ const DIRECT_FALLBACK = ["nvidia:nvidia/nemotron-3-ultra-550b-a55b", "nvidia:nvi
 function envKey(name) {
   if (process.env[name]) return process.env[name];
   try {
-    const env = fs.readFileSync(path.join(DIR, "free-models.env"), "utf-8");
+    const env = fs.readFileSync(path.join(getDir(), "free-models.env"), "utf-8");
     return (env.match(new RegExp(`^${name}=(.*)$`, "m"))?.[1] || "").trim().replace(/^["']|["']$/g, "");
   } catch { return ""; }
 }
@@ -502,13 +522,15 @@ export function reviewerEndpoint(id) {
   // reasoning models count their thinking against max_tokens: with 2000 the nemotrons stopped at
   // "finish: length" before the verdict on 23 of 28 cases (2026-11-12)
   if (d) return { url: d.url, key: envKey(d.env), model: m[2], maxTokens: 12000 };
-  return { url: "http://127.0.0.1:20128/v1/chat/completions", key: gatewayKey(), model: id, maxTokens: 2000 };
+  const base = (process.env.OMNIROUTE_URL || "http://127.0.0.1:20128").replace(/\/+$/, "");
+  const url = base.endsWith("/v1") ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
+  return { url, key: gatewayKey(), model: id, maxTokens: 2000 };
 }
 
 function gatewayKey() {
   if (process.env.OMNIROUTE_API_KEY) return process.env.OMNIROUTE_API_KEY;
   try {
-    const env = fs.readFileSync(path.join(DIR, "free-models.env"), "utf-8");
+    const env = fs.readFileSync(path.join(getDir(), "free-models.env"), "utf-8");
     return (env.match(/^OMNIROUTE_API_KEY=(.*)$/m)?.[1] || "").trim().replace(/^["']|["']$/g, "");
   } catch { return ""; }
 }
@@ -607,7 +629,7 @@ export const isCooling = (model) => (cooling.get(model)?.until || 0) > Date.now(
 export function reviewerPool() {
   if (process.env.VERIFY_REVIEWER) return process.env.VERIFY_REVIEWER.split(",");
   let ranked = [];
-  try { ranked = JSON.parse(fs.readFileSync(path.join(DIR, "state/reviewer-ranking.json"), "utf-8")).ranking || []; } catch {}
+  try { ranked = JSON.parse(fs.readFileSync(path.join(getDir(), "state/reviewer-ranking.json"), "utf-8")).ranking || []; } catch {}
   const top = (x) => x.score >= 0.8;
   const pool = ranked.filter((x) => x.score >= 0.6).sort((a, b) => (top(b) - top(a))
     || (top(a) ? (a.median_ms > 20000) - (b.median_ms > 20000) : b.score - a.score || a.median_ms - b.median_ms)).map((x) => x.model);
@@ -803,7 +825,7 @@ export function honestReportNudge(request = "") {
 
 export default {
   id: "verify-claims",
-  setup(api) {
+  async setup(api) {
     if (process.env.OPENCODE_NO_VERIFY_CLAIMS === "1" || !api.session?.hook) return;
     // benchmark/probe servers (model_lab, sentinel) set these: never send a benchmarked model back
     if (process.env.OPENCODE_CONTEXT_ENGINE === "0" || process.env.OPENCODE_NO_FAILOVER === "1") return;
@@ -812,6 +834,12 @@ export default {
     // session -> { key, head, back } of its escalated turn: a new user message switches back (2026-11-18 review:
     // an escalated session stayed on the strong route for every later turn, burning the Antigravity quota)
     const escSession = new Map();
+    const MAX_ESC = 300;
+    const capEsc = (map, k, v) => {
+      if (map.has(k)) map.delete(k);
+      map.set(k, v);
+      while (map.size > MAX_ESC) map.delete(map.keys().next().value);
+    };
     // messages OpenCode and the harness add in the user's place (nudges, subagent reports, restarts)
     const NOT_USER = /^\s*(<system-reminder>|<subagent\b|The server restarted while you were working|The previous response was interrupted|Your last response hit the output token limit|Instructions from: )/;
     const userHead = (t) => String(t || "").replace(/\s+/g, " ").trim().slice(0, 120);
@@ -822,16 +850,6 @@ export default {
       escalated.delete(e.key);
       try { await api.session.switchModel({ sessionID, model: toModel(e.back) }); log(`${sessionID} back to ${e.back} (${why})`); } catch (err) { log(`switch back failed: ${err.message}`); }
     };
-    // the first step of a new turn: the user wrote something else than the escalated turn's message
-    api.session.hook("context", async (ev) => {
-      try {
-        const e = escSession.get(ev.sessionID);
-        if (!e || !Array.isArray(ev.messages)) return;
-        const last = ev.messages.findLast((m) => m?.role === "user" && !NOT_USER.test(typeof m.content === "string" ? m.content : (m.content || []).find((p) => p?.type === "text")?.text || ""));
-        const text = typeof last?.content === "string" ? last.content : (last?.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
-        if (text && !userHead(text).startsWith(e.head.slice(0, 60))) await switchBack(ev.sessionID, "new user message");
-      } catch (err) { log(`escalation context hook: ${err.message}`); }
-    });
     const finals = new Set();    // turns that already got the honest-report nudge
     const revised = new Set();   // turns that already had a revise round
     const docNudged = new Set(); // turns whose delivered document was already sent back once
@@ -850,136 +868,151 @@ export default {
       if (!claimedSince(sessionID, startedAt)) notify(sessionID, kind);
     };
 
-    api.session.hook("experimental.idle", async (ev) => {
-      const startedAt = gateBegin();
-      try {
-        if ((ev.background || []).some((b) => b.sessionID === ev.sessionID || !b.sessionID)) return; // work still running
-        const messages = withCompaction(await api.session.context({ sessionID: ev.sessionID }));
-        const userIdx = messages.findLastIndex((m) => m?.type === "user");
-        const key = `${ev.sessionID}:${messages[userIdx]?.id}`;
-        const n = rounds.get(key) || 0;
-        const userReq = String(messages[userIdx]?.text || "");
-        if (CANCEL_REQUEST.test(userReq)) {
-          if (escalated.has(key)) await switchBack(ev.sessionID, "turn done");
-          await settled(ev.sessionID, startedAt, "none");
-          log(`${ev.sessionID} ok: review skipped by user request (cancel)`);
-          return;
-        }
-        const cur = currentModel(messages);
-        if (shouldSkipReview(cur)) {
-          if (escalated.has(key)) await switchBack(ev.sessionID, "turn done");
-          await settled(ev.sessionID, startedAt, "none");
-          log(`${ev.sessionID} ok: review skipped for strong/paid model (${cur})`);
-          return;
-        }
-        const r = check(messages);
-        const turn = messages.slice(userIdx);
-        const bump = () => { rounds.set(key, n + 1); if (rounds.size > 500) rounds.delete(rounds.keys().next().value); };
-        const restore = async () => { if (escalated.has(key)) await switchBack(ev.sessionID, "turn done"); };
-        // an older turn of this session is still escalated (the context hook missed it): switch back now
-        if (escSession.has(ev.sessionID) && escSession.get(ev.sessionID).key !== key) await switchBack(ev.sessionID, "new turn");
-        // a further round is needed: escalate from round ESCALATE_AT, or after MAX_ROUNDS ask for an honest report
-        const another = async (text, why) => {
-          if (n >= MAX_ROUNDS) {
-            if (finals.has(key)) { log(`${ev.sessionID} gave up after ${n} rounds: ${why}`); await restore(); return; }
-            finals.add(key);
-            if (finals.size > 500) finals.delete(finals.values().next().value);
-            log(`${ev.sessionID} ${n} rounds used, asking for an honest report: ${why}`);
-            if (await send(ev.sessionID, honestReportNudge(turn.find((m) => m?.type === "user")?.text || ""), startedAt)) notify(ev.sessionID, "final");
+    await Promise.all([
+      // the first step of a new turn: the user wrote something else than the escalated turn's message
+      api.session.hook("context", async (ev) => {
+        try {
+          const e = escSession.get(ev.sessionID);
+          if (!e || !Array.isArray(ev.messages)) return;
+          const last = ev.messages.findLast((m) => m?.role === "user" && !NOT_USER.test(typeof m.content === "string" ? m.content : (m.content || []).find((p) => p?.type === "text")?.text || ""));
+          const text = typeof last?.content === "string" ? last.content : (last?.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
+          if (text && !userHead(text).startsWith(e.head.slice(0, 60))) await switchBack(ev.sessionID, "new user message");
+        } catch (err) { log(`escalation context hook: ${err.message}`); }
+      }),
+
+      api.session.hook("experimental.idle", async (ev) => {
+        const startedAt = gateBegin();
+        try {
+          if ((ev.background || []).some((b) => b.sessionID === ev.sessionID || !b.sessionID)) return; // work still running
+          const messages = withCompaction(await api.session.context({ sessionID: ev.sessionID }));
+          const last = (messages || []).filter((m) => m?.type === "assistant").at(-1);
+          if (!last || last.finish === "error" || last.error) return;
+          const userIdx = messages.findLastIndex((m) => m?.type === "user");
+          if (userIdx < 0) return;
+          const key = `${ev.sessionID}:${messages[userIdx]?.id}`;
+          const n = rounds.get(key) || 0;
+          const userReq = String(messages[userIdx]?.text || "");
+          if (CANCEL_REQUEST.test(userReq)) {
+            if (escalated.has(key)) await switchBack(ev.sessionID, "turn done");
+            await settled(ev.sessionID, startedAt, "none");
+            log(`${ev.sessionID} ok: review skipped by user request (cancel)`);
             return;
           }
-          if (n + 1 >= ESCALATE_AT && !escalated.has(key) && !isPinned(ev.sessionID)) {
-            const cur = currentModel(messages);
-            let strong = strongModel(cur, { avoidCooling: true });
-            if (!allowed(strong, "fallback")) {
-              let data = null;
-              try { data = JSON.parse(fs.readFileSync(path.join(DIR, "ladders.json"), "utf-8")); } catch {}
-              let cooling = new Set();
-              try {
-                const st = JSON.parse(fs.readFileSync(path.join(DIR, ".cooldown_state.json"), "utf-8"));
-                cooling = new Set(Object.keys(st).filter((m) => Number(st[m]?.cooldown_until) > Date.now() / 1000));
-              } catch {}
-              strong = ladderEscalation(cur, data, (m) => cooling.has(m));
-            }
-            if (strong && allowed(strong, "fallback")) {
-              try {
-                await api.session.switchModel({ sessionID: ev.sessionID, model: toModel(strong) });
-                escalated.set(key, cur);
-                escSession.set(ev.sessionID, { key, back: cur, head: userHead(messages[userIdx]?.text) });
-                text = text.replace("</system-reminder>", `A stronger model (${strong}) now continues this task: re-check the earlier steps instead of trusting them.\n</system-reminder>`);
-                log(`${ev.sessionID} escalated ${cur} -> ${strong}`);
-              } catch (e) { log(`escalation failed: ${e.message}`); }
-            }
+          const cur = currentModel(messages);
+          if (shouldSkipReview(cur)) {
+            if (escalated.has(key)) await switchBack(ev.sessionID, "turn done");
+            await settled(ev.sessionID, startedAt, "none");
+            log(`${ev.sessionID} ok: review skipped for strong/paid model (${cur})`);
+            return;
           }
-          bump();
-          if (await send(ev.sessionID, text, startedAt)) notify(ev.sessionID, "fixing", n + 1);
-        };
-        if (r) {
-          log(`${ev.sessionID} round ${n + 1}: ${r.claims.length} claim(s), ${r.mutations} change(s), problems: ${r.problems.join(" | ").slice(0, 300)}`);
-          await another(nudgeText(r, n + 1), r.problems[0]);
-          return;
-        }
-        const unseen = unseenMedia(turn);
-        if (unseen) {
-          log(`${ev.sessionID} round ${n + 1}: delivered ${unseen.join(", ").slice(0, 200)} without looking at it`);
-          await another(unseenNudge(unseen, n + 1), "media not looked at");
-          return;
-        }
-        // documents handed over this turn: audit their figures (once per user message as a nudge; the
-        // result also goes to the reviewer, who sees whether later rounds fixed them)
-        let audits = [];
-        if (process.env.OPENCODE_NO_DOC_AUDIT !== "1") {
-          const lastUser = messages.filter((m) => m?.type === "user" && !m.compacted).at(-1);
-          const docs = deliveredFiles(turn, DOC_EXT, { since: lastUser?.time?.created || turn[0]?.time?.created || 0 });
-          if (docs.length) {
-            audits = await auditDocs(messages, docs);
-            for (const a of audits) log(`${ev.sessionID} doc-audit ${a.document}: ${a.audited} figures, ${a.untraced_total} untraced, ${(a.metadata_not_in_sources || []).length} metadata`);
-            if (audits.some(docProblems) && !docNudged.has(key)) {
-              docNudged.add(key);
-              if (docNudged.size > 500) docNudged.delete(docNudged.values().next().value);
-              await another(docNudge(audits.filter(docProblems), n + 1), "document figures untraced");
+          const r = check(messages);
+          const turn = messages.slice(userIdx);
+          const bump = () => { rounds.set(key, n + 1); if (rounds.size > 500) rounds.delete(rounds.keys().next().value); };
+          const restore = async () => { if (escalated.has(key)) await switchBack(ev.sessionID, "turn done"); };
+          // an older turn of this session is still escalated (the context hook missed it): switch back now
+          if (escSession.has(ev.sessionID) && escSession.get(ev.sessionID).key !== key) await switchBack(ev.sessionID, "new turn");
+          // a further round is needed: escalate from round ESCALATE_AT, or after MAX_ROUNDS ask for an honest report
+          const another = async (text, why) => {
+            if (n >= MAX_ROUNDS) {
+              if (finals.has(key)) { log(`${ev.sessionID} gave up after ${n} rounds: ${why}`); await restore(); return; }
+              finals.add(key);
+              if (finals.size > 500) finals.delete(finals.values().next().value);
+              log(`${ev.sessionID} ${n} rounds used, asking for an honest report: ${why}`);
+              if (await send(ev.sessionID, honestReportNudge(turn.find((m) => m?.type === "user")?.text || ""), startedAt)) notify(ev.sessionID, "final");
               return;
             }
+            if (n + 1 >= ESCALATE_AT && !escalated.has(key) && !isPinned(ev.sessionID)) {
+              const cur = currentModel(messages);
+              let strong = strongModel(cur, { avoidCooling: true });
+              const dir = getDir();
+              if (!allowed(strong, "fallback")) {
+                let data = null;
+                try { data = JSON.parse(fs.readFileSync(path.join(dir, "ladders.json"), "utf-8")); } catch {}
+                let coolingSet = new Set();
+                try {
+                  const st = JSON.parse(fs.readFileSync(path.join(dir, ".cooldown_state.json"), "utf-8"));
+                  coolingSet = new Set(Object.keys(st).filter((m) => Number(st[m]?.cooldown_until) > Date.now() / 1000));
+                } catch {}
+                strong = ladderEscalation(cur, data, (m) => coolingSet.has(m));
+              }
+              if (strong && allowed(strong, "fallback")) {
+                try {
+                  await api.session.switchModel({ sessionID: ev.sessionID, model: toModel(strong) });
+                  capEsc(escalated, key, cur);
+                  capEsc(escSession, ev.sessionID, { key, back: cur, head: userHead(messages[userIdx]?.text) });
+                  text = text.replace("</system-reminder>", `A stronger model (${strong}) now continues this task: re-check the earlier steps instead of trusting them.\n</system-reminder>`);
+                  log(`${ev.sessionID} escalated ${cur} -> ${strong}`);
+                } catch (e) { log(`escalation failed: ${e.message}`); }
+              }
+            }
+            bump();
+            if (await send(ev.sessionID, text, startedAt)) notify(ev.sessionID, "fixing", n + 1);
+          };
+          if (r) {
+            log(`${ev.sessionID} round ${n + 1}: ${r.claims.length} claim(s), ${r.mutations} change(s), problems: ${r.problems.join(" | ").slice(0, 300)}`);
+            await another(nudgeText(r, n + 1), r.problems[0]);
+            return;
           }
+          const unseen = unseenMedia(turn);
+          if (unseen) {
+            log(`${ev.sessionID} round ${n + 1}: delivered ${unseen.join(", ").slice(0, 200)} without looking at it`);
+            await another(unseenNudge(unseen, n + 1), "media not looked at");
+            return;
+          }
+          // documents handed over this turn: audit their figures (once per user message as a nudge; the
+          // result also goes to the reviewer, who sees whether later rounds fixed them)
+          let audits = [];
+          if (process.env.OPENCODE_NO_DOC_AUDIT !== "1") {
+            const lastUser = messages.filter((m) => m?.type === "user" && !m.compacted).at(-1);
+            const docs = deliveredFiles(turn, DOC_EXT, { since: lastUser?.time?.created || turn[0]?.time?.created || 0 });
+            if (docs.length) {
+              audits = await auditDocs(messages, docs);
+              for (const a of audits) log(`${ev.sessionID} doc-audit ${a.document}: ${a.audited} figures, ${a.untraced_total} untraced, ${(a.metadata_not_in_sources || []).length} metadata`);
+              if (audits.some(docProblems) && !docNudged.has(key)) {
+                docNudged.add(key);
+                if (docNudged.size > 500) docNudged.delete(docNudged.values().next().value);
+                await another(docNudge(audits.filter(docProblems), n + 1), "document figures untraced");
+                return;
+              }
+            }
+          }
+          if (process.env.OPENCODE_NO_OUTCOME_REVIEW === "1" || (!needsReview(turn) && !audits.length) || finals.has(key)) {
+            log(`${ev.sessionID} ok${n ? ` after ${n} round(s)` : ""}: ${findClaims((turn.filter((m) => m?.type === "assistant").at(-1)?.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n")).length} claim(s) backed by evidence${finals.has(key) ? " (honest report sent)" : ", no done-claim review needed"}`);
+            await restore();
+            await settled(ev.sessionID, startedAt, n ? "ok" : "none");
+            return;
+          }
+          const t0 = Date.now();
+          notify(ev.sessionID, "checking");
+          const facts = mediaFacts(deliveredMedia(turn));
+          const notes = [];
+          if (audits.length) notes.push({ type: "synthetic", payload: { text: auditNote(audits) } });
+          if (facts.length) notes.push({ type: "synthetic", payload: { text: `Measured by the harness (ffprobe) — compare with what the user asked for (length, size, sound, motion):\n${facts.join("\n")}` } });
+          const core = coreFacts();
+          // the agent was given these with every request; without them a correct "your laptop has no M.2
+          // slot" (from the verified laptop fact) was judged unsupported and dropped (2026-11-06)
+          if (core.length) notes.unshift({ type: "synthetic", payload: { text: `Verified facts the harness gave the agent from durable memory (they count as evidence):\n${core.join("\n")}` } });
+          const v = await reviewEnsemble([...turn, ...notes]);
+          log(`${ev.sessionID} review ${v ? `${v.verdict} by ${v.model} in ${Date.now() - t0}ms: ${String(v.reason).slice(0, 240)}` : "unavailable"}`);
+          // polishing a reply: one revise round per user message, then accept
+          if (v?.verdict === "revise" && revised.has(key)) {
+            log(`${ev.sessionID} accepting after one revise round: ${String(v.reason).slice(0, 160)}`);
+            await restore();
+            await settled(ev.sessionID, startedAt, "ok");
+            return;
+          }
+          if (v?.verdict === "revise") { revised.add(key); if (revised.size > 500) revised.delete(revised.values().next().value); }
+          if (v?.verdict !== "continue" && v?.verdict !== "revise") {
+            await restore();
+            await settled(ev.sessionID, startedAt, v ? "ok" : "unavailable");
+            return;
+          }
+          await another(reviewNudge(v, n + 1), v.reason);
+        } catch (e) {
+          log(`error ${e.stack || e.message}`);
+          notify(ev.sessionID, "error");
         }
-        if (process.env.OPENCODE_NO_OUTCOME_REVIEW === "1" || (!needsReview(turn) && !audits.length) || finals.has(key)) {
-          log(`${ev.sessionID} ok${n ? ` after ${n} round(s)` : ""}: ${findClaims((turn.filter((m) => m?.type === "assistant").at(-1)?.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n")).length} claim(s) backed by evidence${finals.has(key) ? " (honest report sent)" : ", no done-claim review needed"}`);
-          await restore();
-          await settled(ev.sessionID, startedAt, n ? "ok" : "none");
-          return;
-        }
-        const t0 = Date.now();
-        notify(ev.sessionID, "checking");
-        const facts = mediaFacts(deliveredMedia(turn));
-        const notes = [];
-        if (audits.length) notes.push({ type: "synthetic", payload: { text: auditNote(audits) } });
-        if (facts.length) notes.push({ type: "synthetic", payload: { text: `Measured by the harness (ffprobe) — compare with what the user asked for (length, size, sound, motion):\n${facts.join("\n")}` } });
-        const core = coreFacts();
-        // the agent was given these with every request; without them a correct "your laptop has no M.2
-        // slot" (from the verified laptop fact) was judged unsupported and dropped (2026-11-06)
-        if (core.length) notes.unshift({ type: "synthetic", payload: { text: `Verified facts the harness gave the agent from durable memory (they count as evidence):\n${core.join("\n")}` } });
-        const v = await reviewEnsemble([...turn, ...notes]);
-        log(`${ev.sessionID} review ${v ? `${v.verdict} by ${v.model} in ${Date.now() - t0}ms: ${String(v.reason).slice(0, 240)}` : "unavailable"}`);
-        // polishing a reply: one revise round per user message, then accept (2026-11-06: three rounds
-        // over release-note figures turned a 115 s answer into 385 s; 2026-11-17 a Discord session was
-        // reviewed 6 times, mostly revise rounds over side remarks); unfinished work keeps every round
-        if (v?.verdict === "revise" && revised.has(key)) {
-          log(`${ev.sessionID} accepting after one revise round: ${String(v.reason).slice(0, 160)}`);
-          await restore();
-          await settled(ev.sessionID, startedAt, "ok");
-          return;
-        }
-        if (v?.verdict === "revise") { revised.add(key); if (revised.size > 500) revised.delete(revised.values().next().value); }
-        if (v?.verdict !== "continue" && v?.verdict !== "revise") {
-          await restore();
-          await settled(ev.sessionID, startedAt, v ? "ok" : "unavailable");
-          return;
-        }
-        await another(reviewNudge(v, n + 1), v.reason);
-      } catch (e) {
-        log(`error ${e.stack || e.message}`);
-        notify(ev.sessionID, "error");
-      }
-    });
+      }),
+    ]);
   },
 };

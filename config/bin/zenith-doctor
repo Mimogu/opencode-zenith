@@ -37,19 +37,34 @@ echo "-- MCP servers --"
 python3 - "${OPENCODE_CONFIG:-$CFG/opencode.json}" 2>/dev/null << 'PYEOF' || echo "  Could not read MCP config"
 import json, sys
 try:
-    d = json.load(open(sys.argv[1]))
+    with open(sys.argv[1], encoding="utf-8") as f:
+        d = json.load(f)
     mcp = d.get("mcp", {})
-    for name, s in mcp.get("servers", mcp).items():
-        print(f"  {name}: enabled={s.get('enabled')} type={s.get('type')}")
+    servers = mcp.get("servers", mcp) if isinstance(mcp, dict) else {}
+    for name, s in servers.items():
+        if not isinstance(s, dict):
+            continue
+        enabled = bool(s["enabled"]) if "enabled" in s else not bool(s.get("disabled", False))
+        print(f"  {name}: enabled={enabled} type={s.get('type')}")
 except Exception as e:
     print(f"  Error: {e}")
 PYEOF
 echo ""
 echo "-- Environment --"
-for v in OPENCODE_PRUNE_KEEP OPENCODE_PRUNE_CHUNK OPENCODE_NO_SKILL_ROUTER OPENCODE_DISABLE_CLAUDE_CODE_SKILLS NVIDIA_API_KEY OPENROUTER_API_KEY OMNIROUTE_API_KEY; do
+if [[ -r "$CFG/free-models.env" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$CFG/free-models.env" 2>/dev/null || true
+  set +a
+fi
+for v in OPENCODE_PRUNE_KEEP OPENCODE_PRUNE_CHUNK OPENCODE_NO_SKILL_ROUTER OPENCODE_NO_PLAYBOOKS OPENCODE_DISABLE_CLAUDE_CODE_SKILLS NVIDIA_API_KEY OPENROUTER_API_KEY OMNIROUTE_API_KEY EXPLABS_API_KEY; do
   val="${!v:-}"
   if [[ -n "$val" ]]; then
-    echo "  $v: *** (set)"
+    if [[ "$v" == *KEY* || "$v" == *TOKEN* || "$v" == *SECRET* ]]; then
+      echo "  $v: *** (set)"
+    else
+      echo "  $v: $val"
+    fi
   else
     echo "  $v: (not set)"
   fi

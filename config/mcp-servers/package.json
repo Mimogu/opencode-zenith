@@ -1,8 +1,0 @@
-{
-  "name": "opencode-mcp-servers",
-  "private": true,
-  "description": "Pinned MCP servers for ~/.config/opencode/opencode.json (bump only to releases at least two weeks old, then npm ci).",
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0"
-  }
-}

@@ -2,6 +2,7 @@
 description: Documentation specialist using Context7 MCP to fetch current library and API documentation with code examples.
 mode: subagent
 model: opencode/muse-ember-1.1-free
+steps: 16
 permissions:
   - action: shell
     resource: "*"

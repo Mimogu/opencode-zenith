@@ -15,6 +15,7 @@ opencode.json or ladders.json directly any more.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import os
@@ -24,8 +25,12 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -37,7 +42,8 @@ else:
 IS_WINDOWS = os.name == "nt"
 
 # the config dir is wherever this file lives (~/.config/opencode here; elsewhere on Windows)
-CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
+_INITIAL_CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_DIR = _INITIAL_CONFIG_DIR
 STATE_DIR = os.path.join(CONFIG_DIR, "state")
 AGENTS_DIR = os.path.join(CONFIG_DIR, "agents")
 LADDERS_PATH = os.path.join(CONFIG_DIR, "ladders.json")
@@ -45,7 +51,7 @@ CONFIG_PATH = os.path.join(CONFIG_DIR, "opencode.json")
 LEDGER_PATH = os.path.join(CONFIG_DIR, ".cooldown_state.json")
 LAB_DB = os.path.join(STATE_DIR, "model_lab.db")
 LAB_RESULTS = os.path.join(STATE_DIR, "lab_results.json")
-# OpenCode's own data dir. The Windows installer records the real locations
+# OpenCode's own data/state dirs. The Windows installer records the real locations
 # (from `opencode debug paths`) in paths.json; elsewhere the XDG default holds.
 _PATHS = {}
 try:
@@ -55,10 +61,21 @@ except Exception:
     pass
 DATA_DIR = _PATHS.get("data") or os.path.join(
     os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "opencode")
+OPENCODE_STATE_DIR = _PATHS.get("state") or os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "opencode")
 OPENCODE_DB = _PATHS.get("db") or os.path.join(DATA_DIR, "opencode.db")
 OPENCODE_LOG = os.path.join(_PATHS.get("log") or os.path.join(DATA_DIR, "log"), "opencode.log")
-OPENCODE_BIN = (shutil.which("opencode") or _PATHS.get("bin")
-                or os.path.expanduser("~/.local/bin/opencode"))
+
+
+def _resolve_opencode_bin() -> str:
+    for cand in ("/usr/share/opencode/opencode-cli", "/usr/lib/opencode-desktop/opencode-cli"):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return (shutil.which("opencode") or _PATHS.get("bin")
+            or os.path.expanduser("~/.local/bin/opencode"))
+
+
+OPENCODE_BIN = _resolve_opencode_bin()
 # how to launch OpenCode. On Windows npm installs a .cmd shim, and arguments
 # passed through cmd.exe get mangled (quotes, &, |), so the installer records
 # the real entry point in paths.json as "cmd" (e.g. ["node", ".../bin/opencode"]).
@@ -101,16 +118,30 @@ AGENT_ROLES = {
 
 # ---------------------------------------------------------------- json + locks
 
+_LOCK_STATE = threading.local()
+
+
 @contextlib.contextmanager
 def _locked(path: str):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    lock_path = path + ".lock"
+    lock_path = os.path.abspath(path + ".lock")
+    held: dict[str, int] = getattr(_LOCK_STATE, "held", None) or {}
+    _LOCK_STATE.held = held
+    if held.get(lock_path, 0) > 0:
+        held[lock_path] += 1
+        try:
+            yield
+        finally:
+            held[lock_path] -= 1
+        return
     with open(lock_path, "a+") as fh:
         if sys.platform != "win32":
             fcntl.flock(fh, fcntl.LOCK_EX)
+            held[lock_path] = 1
             try:
                 yield
             finally:
+                held.pop(lock_path, None)
                 fcntl.flock(fh, fcntl.LOCK_UN)
             return
         # Windows: lock one byte; LK_LOCK retries for ~10 s, so loop for longer waits
@@ -121,9 +152,11 @@ def _locked(path: str):
                 break
             except OSError:
                 time.sleep(0.2)
+        held[lock_path] = 1
         try:
             yield
         finally:
+            held.pop(lock_path, None)
             fh.seek(0)
             msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 
@@ -150,9 +183,13 @@ def atomic_write_json(path: str, data: Any) -> None:
 def update_config(mutator: Callable[[dict], None]) -> dict:
     """Read-modify-write opencode.json under a lock. Preserves every other key."""
     with _locked(CONFIG_PATH):
+        existed = os.path.exists(CONFIG_PATH)
         cfg = load_json(CONFIG_PATH, {}) or {}
+        before = json.dumps(cfg, sort_keys=True, ensure_ascii=False)
         mutator(cfg)
-        atomic_write_json(CONFIG_PATH, cfg)
+        after = json.dumps(cfg, sort_keys=True, ensure_ascii=False)
+        if not existed or after != before:
+            atomic_write_json(CONFIG_PATH, cfg)
         return cfg
 
 
@@ -161,69 +198,68 @@ def update_config(mutator: Callable[[dict], None]) -> dict:
 def default_ladders() -> dict:
     seeds = {
         "build": [
-            "opencode/flint-40b-free",
+            "opencode/muse-ember-1.1-free",
             "opencode/deepseek-v4.1-flash-free",
+            "opencode/flint-v1.1-free",
             "opencode/nemotron-3.5-super-vl-free",
-            "opencode/beam-free",
             "opencode/mimo-v2.6-flash-free",
             "opencode/nemotron-3.5-lightning-free",
-            "opencode/glm-5.3-flash-free",
             "openrouter/nvidia/nemotron-3.5-super-vl:free",
             "omniroute/omni-code",
-            "omniroute/auto/best-coding",
-            "omniroute/antigravity/claude-sonnet-4-6",
+            "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "omniroute/gemini/gemini-3-flash-preview",
+            "omniroute/gemini/gemini-2.5-flash",
         ],
         "plan": [
             "opencode/deepseek-v4.1-flash-free",
-            "opencode/flint-40b-free",
+            "opencode/muse-ember-1.1-free",
+            "opencode/flint-v1.1-free",
             "opencode/nemotron-3.5-super-vl-free",
-            "opencode/beam-free",
             "opencode/mimo-v2.6-flash-free",
             "opencode/nemotron-3.5-lightning-free",
-            "opencode/glm-5.3-flash-free",
             "openrouter/nvidia/nemotron-3.5-super-vl:free",
-            "omniroute/auto/best-reasoning",
             "omniroute/omni-review",
-            "omniroute/antigravity/claude-opus-4-6-thinking",
+            "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "omniroute/gemini/gemini-3-flash-preview",
+            "omniroute/gemini/gemini-2.5-flash",
         ],
         "explore": [
             "opencode/nemotron-3.5-super-vl-free",
-            "opencode/beam-free",
-            "opencode/flint-40b-free",
+            "opencode/muse-ember-1.1-free",
+            "opencode/flint-v1.1-free",
             "opencode/deepseek-v4.1-flash-free",
             "opencode/mimo-v2.6-flash-free",
-            "opencode/glm-5.3-flash-free",
             "opencode/nemotron-3.5-lightning-free",
             "openrouter/nvidia/nemotron-3.5-super-vl:free",
             "omniroute/omni-explore",
-            "omniroute/auto/fast",
-            "omniroute/agnes/agnes-3.0-flash",
+            "omniroute/gemini/gemini-3-flash-preview",
+            "omniroute/gemini/gemini-2.5-flash",
+            "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
         ],
         "review": [
             "opencode/deepseek-v4.1-flash-free",
-            "opencode/flint-40b-free",
+            "opencode/muse-ember-1.1-free",
+            "opencode/flint-v1.1-free",
             "opencode/nemotron-3.5-super-vl-free",
-            "opencode/beam-free",
             "opencode/mimo-v2.6-flash-free",
             "opencode/nemotron-3.5-lightning-free",
-            "opencode/glm-5.3-flash-free",
             "openrouter/nvidia/nemotron-3.5-super-vl:free",
             "omniroute/omni-review",
-            "omniroute/auto/best-reasoning",
-            "omniroute/antigravity/claude-opus-4-6-thinking",
+            "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "omniroute/gemini/gemini-3-flash-preview",
+            "omniroute/gemini/gemini-2.5-flash",
         ],
         "quick": [
             "opencode/mimo-v2.6-flash-free",
-            "opencode/beam-free",
-            "opencode/flint-40b-free",
-            "opencode/glm-5.3-flash-free",
-            "opencode/nemotron-3.5-super-vl-free",
+            "opencode/muse-ember-1.1-free",
+            "opencode/flint-v1.1-free",
             "opencode/nemotron-3.5-lightning-free",
+            "opencode/nemotron-3.5-super-vl-free",
             "opencode/deepseek-v4.1-flash-free",
             "openrouter/nvidia/nemotron-3.5-lightning:free",
             "omniroute/omni-quick",
-            "omniroute/auto/best-fast",
-            "omniroute/antigravity/gemini-3.5-flash-lite",
+            "omniroute/gemini/gemini-2.5-flash",
+            "omniroute/gemini/gemini-3-flash-preview",
         ],
     }
     return {
@@ -255,6 +291,15 @@ def save_ladders(data: dict) -> None:
         atomic_write_json(LADDERS_PATH, data)
 
 
+def update_ladders(mutator: Callable[[dict], None]) -> dict:
+    """Read-modify-write ladders.json atomically under LADDERS_PATH lock."""
+    with _locked(LADDERS_PATH):
+        data = load_ladders()
+        mutator(data)
+        save_ladders(data)
+        return data
+
+
 def ladder_head(category: str) -> str:
     chain = load_ladders()["categories"].get(category) or []
     return chain[0] if chain else "opencode/deepseek-v4.1-flash-free"
@@ -275,15 +320,19 @@ def list_models() -> list[str]:
 
 def routing_policy() -> dict:
     try:
-        with open(os.path.join(os.path.dirname(__file__), "zenith-config.json"), encoding="utf-8-sig") as f:
+        with open(os.path.join(CONFIG_DIR, "zenith-config.json"), encoding="utf-8-sig") as f:
             cfg = json.load(f)
         fields = ("providers", "localModels", "paidModels", "paidActions")
-        non_free = cfg.get("nonFreeModels")
-        non_free_ok = non_free is None or (isinstance(non_free, list) and all(isinstance(v, str) for v in non_free))
+        opt_fields = ("nonFreeModels", "strongModels", "weakModels", "excludedModels")
+        opt_ok = all(
+            cfg.get(k) is None or (isinstance(cfg.get(k), list) and all(isinstance(v, str) for v in cfg[k]))
+            for k in opt_fields
+        )
         if isinstance(cfg, dict) and type(cfg.get("version")) is int and cfg["version"] == 1 and all(
             isinstance(cfg.get(k), list) and all(isinstance(v, str) for v in cfg[k]) for k in fields
-        ) and non_free_ok and cfg.get("routingProfile") in ("free-only", "subscription-saver", "balanced", "maximum-quality", "custom"):
-            cfg.setdefault("nonFreeModels", [])
+        ) and opt_ok and cfg.get("routingProfile") in ("free-only", "subscription-saver", "balanced", "maximum-quality", "custom"):
+            for k in opt_fields:
+                cfg.setdefault(k, [])
             return cfg
     except (OSError, ValueError):
         pass
@@ -335,8 +384,10 @@ def is_free(model: str, policy: dict | None = None) -> bool:
         return False
     pol = policy if policy is not None else routing_policy()
     base = model.partition("#")[0]
-    if ("/" not in base or base.startswith("opencode-go/") or
-            _listed(model, pol.get("nonFreeModels", [])) or _listed(model, pol.get("paidModels", []))):
+    if ("/" not in base or base.startswith("opencode-go/")
+            or _listed(model, pol.get("excludedModels", []))
+            or _listed(model, pol.get("nonFreeModels", []))
+            or _listed(model, pol.get("paidModels", []))):
         return False
     return (_listed(model, pol.get("localModels", [])) or base.startswith("omniroute/")
             or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", base)))
@@ -356,6 +407,13 @@ NON_CHAT_RE = re.compile(r"(?i)(?:^|/)(?:omni-image|.*(?:content-safety|guard|em
 def sync_agents(ladders: dict | None = None) -> int:
     ladders = ladders or load_ladders()
     policy = routing_policy()
+    cfg = load_json(CONFIG_PATH, {}) or {}
+    ledger = load_ledger()
+    now = time.time()
+    build_chain = ladders["categories"].get("build") or []
+    build_lead = next((m for m in build_chain if is_free(m, policy) and route_allowed(m, "subagent", policy)), None)
+    cfg_model = cfg.get("model") if isinstance(cfg.get("model"), str) else None
+    avoid_review = {m for m in (build_lead, cfg_model) if m}
     changed = 0
     for filename, cat in AGENT_ROLES.items():
         if filename in PRIMARY_AGENTS:
@@ -367,7 +425,28 @@ def sync_agents(ladders: dict | None = None) -> int:
         if not chain:
             continue
         # agent pins are automatic sync: free models only, even under custom
-        lead = next((m for m in chain if is_free(m, policy) and route_allowed(m, "subagent", policy)), None)
+        eligible = [m for m in chain if is_free(m, policy) and route_allowed(m, "subagent", policy)]
+        lead = eligible[0] if eligible else None
+        if cat == "review" and lead and lead in avoid_review:
+            diverse = next(
+                (m for m in eligible
+                 if m not in avoid_review
+                 and not _listed(m, policy.get("excludedModels", []))
+                 and not _listed(m, policy.get("weakModels", []))
+                 and ledger_available(ledger, m, now)),
+                None,
+            )
+            if not diverse and build_lead:
+                diverse = next(
+                    (m for m in eligible
+                     if m != build_lead
+                     and not _listed(m, policy.get("excludedModels", []))
+                     and not _listed(m, policy.get("weakModels", []))
+                     and ledger_available(ledger, m, now)),
+                    None,
+                )
+            if diverse:
+                lead = diverse
         if not lead:
             continue
         with open(path, "r", encoding="utf-8") as f:
@@ -388,35 +467,87 @@ def sync_config_models(ladders: dict | None = None) -> None:
 
     def mutate(cfg: dict) -> None:
         # Permission to retry one session must not authorize future sessions.
-        for field, category, action in (("model", "build", "default"), ("small_model", "quick", "background")):
-            chain = ladders["categories"].get(category, [])
-            cur = cfg.get(field)
-            if (field == "model" and cur and cur not in chain
-                    and not explicit_nonfree(cur, policy)
-                    and not NON_CHAT_RE.search(str(cur))):
-                continue
+        build_chain = ladders["categories"].get("build", [])
+        cur = cfg.get("model")
+        if not (cur and cur not in build_chain
+                and not explicit_nonfree(cur, policy)
+                and not NON_CHAT_RE.search(str(cur))):
             # global defaults are automatic sync: free models only, even under custom
-            choice = next((m for m in chain if is_free(m, policy) and route_allowed(m, action, policy)), None)
+            choice = next((m for m in build_chain if is_free(m, policy) and route_allowed(m, "default", policy)), None)
             if choice:
-                cfg[field] = choice
+                cfg["model"] = choice
+
+        quick_chain = ladders["categories"].get("quick", [])
+        quick_choice = next((m for m in quick_chain if is_free(m, policy) and route_allowed(m, "background", policy)), None)
+        if quick_choice:
+            if "small_model" in cfg:
+                cfg["small_model"] = quick_choice
+            agents = cfg.get("agents")
+            title_agent = agents.get("title") if isinstance(agents, dict) else None
+            if isinstance(title_agent, dict) and "model" in title_agent:
+                title_agent["model"] = quick_choice
 
     update_config(mutate)
 
 
 # ------------------------------------------------------------------ ledger
 
+LEDGER_STALE_SECONDS = 86400
+
+
 def load_ledger() -> dict:
     return load_json(LEDGER_PATH, {}) or {}
 
 
-def ledger_available(model: str) -> bool:
-    info = load_ledger().get(model) or {}
-    return time.time() >= float(info.get("cooldown_until", 0) or 0)
+def _prune_ledger_dict(state: dict, now: float | None = None, max_age: float = LEDGER_STALE_SECONDS) -> int:
+    now_s = time.time() if now is None else now
+    stale = [
+        k for k, v in list(state.items())
+        if isinstance(v, dict)
+        and isinstance(v.get("cooldown_until"), (int, float))
+        and not isinstance(v.get("cooldown_until"), bool)
+        and float(v["cooldown_until"]) > 0
+        and (now_s - float(v["cooldown_until"])) > max_age
+    ]
+    for k in stale:
+        state.pop(k, None)
+    return len(stale)
+
+
+def ledger_prune(now: float | None = None, max_age: float = LEDGER_STALE_SECONDS) -> int:
+    """Purge cooldown entries that expired more than `max_age` seconds ago."""
+    if not os.path.exists(LEDGER_PATH):
+        return 0
+    with _locked(LEDGER_PATH):
+        state = load_json(LEDGER_PATH, {}) or {}
+        removed = _prune_ledger_dict(state, now=now, max_age=max_age)
+        if removed:
+            atomic_write_json(LEDGER_PATH, state)
+        return removed
+
+
+def ledger_available(ledger_or_model: dict | str, model: str | None = None,
+                     now: float | None = None) -> bool:
+    if isinstance(ledger_or_model, str):
+        ledger = load_ledger()
+        target = ledger_or_model
+    else:
+        ledger = ledger_or_model
+        target = model or ""
+    if target not in ledger:
+        return True
+    info = ledger.get(target)
+    if not isinstance(info, dict) or "cooldown_until" not in info:
+        return False
+    now_s = time.time() if now is None else now
+    return now_s >= float(info.get("cooldown_until") or 0)
 
 
 def ledger_record(model: str, ok: bool, error: str = "", retry_after: int | None = None) -> None:
     with _locked(LEDGER_PATH):
+        now = time.time()
         state = load_json(LEDGER_PATH, {}) or {}
+        _prune_ledger_dict(state, now=now)
         if ok:
             state.pop(model, None)
         else:
@@ -426,10 +557,10 @@ def ledger_record(model: str, ok: bool, error: str = "", retry_after: int | None
             if retry_after:
                 backoff = max(backoff, retry_after)
             m["backoff"] = backoff
-            m["cooldown_until"] = time.time() + backoff
+            m["cooldown_until"] = now + backoff
             m["status"] = "cooling_down"
             m["last_error"] = str(error)[:160]
-            m["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            m["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
             state[model] = m
         atomic_write_json(LEDGER_PATH, state)
 
@@ -514,22 +645,88 @@ def step_latency(since_s: float, min_steps: int = 6, until_s: float | None = Non
 _LOC_FIRST_SEEN: dict[str, float] = {}
 
 
+def service_api_request(method: str, path: str, timeout: float = 5) -> Any:
+    """Direct HTTP call to the local OpenCode service daemon WITHOUT sending an
+    x-opencode-directory / directory parameter (which would otherwise instantiate
+    a ~200 MB workspace location + MCP servers for $PWD on every poll)."""
+    candidates = [
+        os.path.join(CONFIG_DIR, "service.json"),
+        os.path.join(STATE_DIR, "service.json"),
+    ]
+    if CONFIG_DIR == _INITIAL_CONFIG_DIR or os.path.abspath(OPENCODE_STATE_DIR).startswith(os.path.abspath(CONFIG_DIR)):
+        candidates.append(os.path.join(OPENCODE_STATE_DIR, "service.json"))
+    info: dict[str, Any] = {}
+    for cand in candidates:
+        loaded = load_json(cand)
+        if isinstance(loaded, dict):
+            info.update(loaded)
+    if not info:
+        return None
+    pid = info.get("pid")
+    if isinstance(pid, int) and pid > 0 and os.path.isdir("/proc") and not os.path.exists(f"/proc/{pid}"):
+        return None
+    raw_url = info.get("url")
+    if isinstance(raw_url, str) and raw_url.strip():
+        base_url = raw_url.strip().rstrip("/")
+    elif info.get("port"):
+        host = str(info.get("hostname") or info.get("host") or "127.0.0.1").strip()
+        try:
+            base_url = f"http://{host}:{int(info['port'])}"
+        except (TypeError, ValueError):
+            return None
+    elif CONFIG_DIR == _INITIAL_CONFIG_DIR and OPENCODE_BIN:
+        try:
+            st = subprocess.run(
+                [OPENCODE_BIN, "service", "status"],
+                capture_output=True, text=True, timeout=2,
+            )
+            cand_url = (st.stdout or "").strip().splitlines()[0].strip() if st.returncode == 0 and (st.stdout or "").strip() else ""
+            if cand_url.startswith(("http://127.0.0.1:", "http://localhost:", "http://[::1]:")):
+                base_url = cand_url.rstrip("/")
+            else:
+                return None
+        except Exception:
+            return None
+    else:
+        return None
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        return None
+    rel = path if path.startswith("/") else "/" + path
+    headers: dict[str, str] = {"Accept": "application/json"}
+    if isinstance(info.get("password"), str) and info["password"]:
+        user = str(info.get("username") or "opencode")
+        creds = base64.b64encode(f"{user}:{info['password']}".encode("utf-8")).decode("ascii")
+        headers["Authorization"] = f"Basic {creds}"
+    elif isinstance(info.get("token"), str) and info["token"]:
+        headers["Authorization"] = f"Bearer {info['token']}"
+    req = urllib.request.Request(base_url + rel, headers=headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace").strip()
+            return json.loads(raw) if raw else {}
+    except Exception:
+        return None
+
+
 def evict_idle_locations(idle_s: float = 1800) -> list[str]:
     """Dispose OpenCode location instances (one per working directory, each with its own full set of
     MCP servers, ~200 MB) that have no running session and no session activity for `idle_s`. The
     service never disposes them: 2026-11-06 twenty benchmark folders held ~4 GB of MCP servers and
     the laptop ran out of memory. The next use of a folder starts its servers again."""
-    def api(*args: str) -> str:
+    def api(method: str, path: str) -> Any:
+        direct = service_api_request(method, path, timeout=5)
+        if direct is not None:
+            return direct
         try:
-            r = subprocess.run([*OPENCODE_CMD, "api", *args], capture_output=True, text=True, timeout=60,
-                               stdin=subprocess.DEVNULL)
-            return r.stdout if r.returncode == 0 else ""
+            r = subprocess.run([*OPENCODE_CMD, "api", method, path], capture_output=True, text=True,
+                               timeout=60, stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir(), **NO_WINDOW)
+            return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
         except Exception:
-            return ""
-    try:
-        locs = json.loads(api("GET", "/api/debug/location") or "[]")
-        active = json.loads(api("GET", "/api/session/active") or "{}")
-    except Exception:
+            return None
+    locs = api("GET", "/api/debug/location")
+    active = api("GET", "/api/session/active")
+    if locs is None or active is None:
         return []
     locs = locs.get("data", locs) if isinstance(locs, dict) else locs
     active_ids = set((active.get("data", active) or {}).keys()) if isinstance(active, dict) else set()
@@ -760,14 +957,14 @@ def refresh_memory_index() -> dict:
     """Embed new/changed facts and index finished sessions (agy_recall). Never raises."""
     try:
         import sys as _sys
-        config_lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+        config_lib = os.path.join(CONFIG_DIR, "lib")
         if os.path.isdir(config_lib) and config_lib not in _sys.path:
             _sys.path.insert(0, config_lib)
         lib = os.path.expanduser("~/.local/lib")
         if lib not in _sys.path:
             _sys.path.insert(1, lib)
         import agy_recall
-        bridge_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "claude_memory_bridge.py")
+        bridge_script = os.path.join(CONFIG_DIR, "tools", "claude_memory_bridge.py")
         if os.path.isfile(bridge_script):
             try:  # mirror Claude Code's memory files first, so this pass embeds them
                 subprocess.run([_sys.executable, bridge_script],

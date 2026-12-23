@@ -30,7 +30,8 @@ MAX_CONTENT = 700
 
 
 def parse(path: str) -> dict | None:
-    text = open(path, encoding="utf-8").read()
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
     m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?", text, re.S)
     if not m:
         return None
@@ -51,7 +52,7 @@ def policy(mem: dict) -> tuple[str, str] | None:
       domain: one of coding, documents, media, images, academic, web, gamedev, general
     """
     # memories about OpenCode itself: HARNESS.md is the accurate, current record of that
-    if "opencode" in mem["name"] or mem["type"] == "reference":
+    if "opencode" in mem["name"].lower() or mem["type"] == "reference":
         return None
     text = f"{mem['name']} {mem['description']}".lower()
     domain = ("gamedev" if re.search(r"game|godot|minecraft|mod|bastion|warframe", text) else
@@ -75,7 +76,8 @@ def to_fact(mem: dict) -> tuple[str, str]:
 def main() -> int:
     dry = "--dry-run" in sys.argv
     try:
-        state = json.load(open(STATE, encoding="utf-8"))
+        with open(STATE, encoding="utf-8") as f:
+            state = json.load(f)
     except Exception:
         state = {}
     eng = AGYMemoryEngine(DATA_DIR)
@@ -91,7 +93,8 @@ def main() -> int:
             continue
         origin, domain = decision
         title, content = to_fact(mem)
-        if is_secret(title + content) or VOLATILE_RE.search(title + " " + content):
+        combined = f"{title} {content}"
+        if is_secret(combined) or VOLATILE_RE.search(combined):
             report.append(f"skip {mem['name']}: secret-like or volatile text")
             continue
         key = mem["name"]
@@ -122,7 +125,10 @@ def main() -> int:
             eng.soft_delete_fact(state.pop(key)["id"], reason="claude memory removed or excluded")
     if not dry:
         os.makedirs(os.path.dirname(STATE), exist_ok=True)
-        json.dump(state, open(STATE, "w", encoding="utf-8"), indent=1, sort_keys=True)
+        tmp = f"{STATE}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=1, sort_keys=True)
+        os.replace(tmp, STATE)
     print("\n".join(report) or "claude memory bridge: nothing to do")
     return 0
 

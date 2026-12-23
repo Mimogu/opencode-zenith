@@ -1,4 +1,10 @@
 {
-  "include": ["config/*.py", "config/lib/*.py"],
-  "extraPaths": ["config", "config/lib"]
+  "include": [
+    "config/*.py",
+    "config/lib/*.py",
+    "config/tools/*.py",
+    "config/tests/*.py",
+    "config/vendor/*.py"
+  ],
+  "extraPaths": ["config", "config/lib", "config/tools"]
 }

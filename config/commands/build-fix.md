@@ -1,7 +1,7 @@
 ---
 description: Fix build and compiler errors surgically one error at a time
 agent: build-error-resolver
-subtask: true
+subagent: true
 ---
 
 # Build Fix Command

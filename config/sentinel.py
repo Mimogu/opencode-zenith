@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -57,8 +58,9 @@ STRONG_DOWN_ALERT_S = 1800
 STRONG_NAME = re.compile(r"\bclaude-(sonnet|opus)|^omniroute/omni-code$")
 GATEWAY = "http://127.0.0.1:20128/v1/chat/completions"
 # never let a probe write into the config dir
-PROBE_DIR = ("/var/tmp/pip-scratch/opencode" if os.path.isdir("/var/tmp/pip-scratch")
-             else os.path.join(__import__("tempfile").gettempdir(), "opencode-probe"))
+_PROBE_SUBDIR = f"opencode-{os.getuid()}" if hasattr(os, "getuid") else "opencode"
+PROBE_DIR = (f"/var/tmp/pip-scratch/{_PROBE_SUBDIR}" if os.path.isdir("/var/tmp/pip-scratch")
+             else os.path.join(tempfile.gettempdir(), _PROBE_SUBDIR))
 
 
 def is_opencode_free(model: str) -> bool:
@@ -91,14 +93,18 @@ class State:
         self.strong_down_since = 0.0
         self.strong_alerted = False
         self.strong_probe_at = 0.0
+        self.probe_failed_until: dict[str, float] = {}
 
 
-def usable(model: str, st: State, ledger: dict) -> bool:
-    """No ledger entry = healthy. An entry means it failed and has not been
-    re-verified since; a successful probe deletes it (oclib.ledger_record)."""
+def usable(model: str, st: State, ledger: dict, now: float | None = None) -> bool:
+    """True if `model` is not capped, has not just failed a probe, and its
+    cooldown in `ledger` (if any) has expired."""
     if st.capped and is_opencode_free(model):
         return False
-    return model not in ledger
+    now_s = time.time() if now is None else now
+    if st.probe_failed_until.get(model, 0.0) > now_s:
+        return False
+    return oclib.ledger_available(ledger, model, now_s)
 
 
 def backoff_over(model: str, ledger: dict, now: float) -> bool:
@@ -109,12 +115,12 @@ def pick(chain: list[str], st: State, ledger: dict, now: float | None = None, cu
     now = now or time.time()
     # Bounded session affinity: keep a working, fast default briefly (its prompt cache
     # stays warm) instead of flapping back the moment a higher route recovers.
-    if current in chain and usable(current, st, ledger) and st.slow_until.get(current, 0) <= now \
+    if current in chain and usable(current, st, ledger, now) and st.slow_until.get(current, 0) <= now \
             and 0 <= now - since < AFFINITY_S:
         return current
     for fast_only in (True, False):  # a slow model only when nothing else is usable
         for m in chain:
-            if usable(m, st, ledger) and not (fast_only and st.slow_until.get(m, 0) > now):
+            if usable(m, st, ledger, now) and not (fast_only and st.slow_until.get(m, 0) > now):
                 return m
     return ""  # keep existing defaults while all routes are unavailable
 
@@ -232,27 +238,27 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
     except Exception as exc:
         oclib.log("sentinel", f"strong check error: {exc!r}")
     mark_slow(st, now, oclib.step_latency(now - SLOW_WINDOW, SLOW_MIN_STEPS))
-    effective = {cat: pick(cats.get(cat) or [], st, ledger, now, st.last_effective.get(cat, ""), st.effective_since.get(cat, 0)) for cat in oclib.CATEGORIES}
 
-    # failback: probe the best-ranked models currently being skipped
+    # failback: probe the best-ranked models that still carry a ledger entry or account cap
     wanted: list[str] = []
     for cat in oclib.CATEGORIES:
         chain = cats.get(cat) or []
-        eff = effective.get(cat)
-        skipped = chain[:chain.index(eff)] if eff in chain else chain
-        for m in skipped:
-            if m not in wanted and not usable(m, st, ledger):
+        for m in chain:
+            if m not in ledger and not (st.capped and is_opencode_free(m)):
+                break
+            if m not in wanted:
                 wanted.append(m)
     probes = 0
     capped_probe_done = False
+    cleared: set[str] = set()
     for m in wanted:
         if probes >= MAX_PROBES:
             break
         if now - st.last_probe.get(m, 0) < PROBE_INTERVAL:
             continue
         capped_free = st.capped and is_opencode_free(m)
-        if usable(m, st, ledger) or not backoff_over(m, ledger, now):
-            continue  # still inside its backoff
+        if (not capped_free and m not in ledger) or not backoff_over(m, ledger, now):
+            continue  # already usable once cap lifted, or still inside its backoff
         if capped_free:
             if capped_probe_done or now - st.last_cap_probe < PROBE_INTERVAL:
                 continue  # the cap is account-wide: one probe answers for every free model
@@ -266,25 +272,54 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
             st.last_cap_probe = now
             oclib.log("sentinel", f"probe {m}: free tier still capped")
         elif res == "ok":
+            st.probe_failed_until.pop(m, None)
+            cleared.add(m)
             ledger.pop(m, None)
             if is_opencode_free(m) and st.capped:
                 st.capped = False
                 st.cap_cleared_at = now
+                for k, v in list(ledger.items()):
+                    if is_opencode_free(k) and isinstance(v, dict) and v.get("last_error") == "account limit":
+                        cleared.add(k)
+                        ledger.pop(k, None)
+                        st.probe_failed_until.pop(k, None)
+                        oclib.ledger_record(k, True)
                 oclib.log("sentinel", "OpenCode free allowance is back")
             oclib.log("sentinel", f"probe {m}: healthy")
         else:
+            st.probe_failed_until[m] = now + PROBE_INTERVAL
             oclib.log("sentinel", f"probe {m}: still failing")
     if probes:
         ledger = oclib.load_ledger()
-        effective = {cat: pick(cats.get(cat) or [], st, ledger, now, st.last_effective.get(cat, ""), st.effective_since.get(cat, 0)) for cat in oclib.CATEGORIES}
+        for k in cleared:
+            ledger.pop(k, None)
+    # Any model still carrying an unverified ledger entry stays deferred while a clean
+    # route exists; once probed or when only expired-cooldown routes remain, usable() decides.
+    unverified_ledger = {
+        k: ({**v, "cooldown_until": max(float(v.get("cooldown_until") or 0), now + 1)} if isinstance(v, dict) else v)
+        for k, v in ledger.items()
+    }
+    effective: dict[str, str] = {}
+    for cat in oclib.CATEGORIES:
+        chain = cats.get(cat) or []
+        cur = st.last_effective.get(cat, "")
+        since = st.effective_since.get(cat, 0)
+        chosen = pick(chain, st, unverified_ledger, now, cur, since)
+        if not chosen:
+            chosen = pick(chain, st, ledger, now, cur, since)
+        effective[cat] = chosen
 
     apply(effective, ladders, cfg, st, now)
     return effective
 
 
 def apply(effective: dict[str, str], ladders: dict, cfg: dict, st: State, now: float = 0) -> None:
-    need_sync = any(effective.get(cat) and cfg.get(field) != effective[cat]
-                    for field, cat in (("model", "build"), ("small_model", "quick")))
+    title_agent = ((cfg.get("agents") or {}).get("title") if isinstance(cfg.get("agents"), dict) else None)
+    need_model = bool(effective.get("build") and cfg.get("model") != effective["build"])
+    need_small = bool(effective.get("quick") and "small_model" in cfg and cfg.get("small_model") != effective["quick"])
+    need_title = bool(effective.get("quick") and isinstance(title_agent, dict) and "model" in title_agent
+                      and title_agent.get("model") != effective["quick"])
+    need_sync = need_model or need_small or need_title
     if effective == st.last_effective and not need_sync:
         return
     rotated = {
@@ -316,6 +351,7 @@ def run_loop() -> None:
     try:
         while True:
             try:
+                oclib.ledger_prune()
                 tick(st)
                 subscription.refresh(oclib.routing_policy())
                 oclib.autocommit_models("sentinel")

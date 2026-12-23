@@ -2,6 +2,7 @@
 description: "Use AFTER code is written or changed: independently reviews the diff against its requirements and reports every defect with file and line. Read-only, never fixes."
 mode: subagent
 model: opencode/muse-ember-1.1-free
+steps: 24
 permissions:
   - action: shell
     resource: "*"

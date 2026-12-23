@@ -5,6 +5,45 @@ permissions:
   - action: edit
     resource: "*"
     effect: deny
+  - action: shell
+    resource: "*"
+    effect: allow
+  - action: shell
+    resource: "rm *"
+    effect: ask
+  - action: shell
+    resource: "rm -*"
+    effect: ask
+  - action: shell
+    resource: "sudo *"
+    effect: ask
+  - action: shell
+    resource: "git push*"
+    effect: deny
+  - action: shell
+    resource: "git reset*"
+    effect: deny
+  - action: shell
+    resource: "git clean*"
+    effect: deny
+  - action: shell
+    resource: "git checkout -- *"
+    effect: deny
+  - action: shell
+    resource: "dd *"
+    effect: deny
+  - action: shell
+    resource: "dd of=*"
+    effect: deny
+  - action: shell
+    resource: "mkfs*"
+    effect: deny
+  - action: shell
+    resource: "fdisk *"
+    effect: deny
+  - action: shell
+    resource: "parted *"
+    effect: deny
 ---
 
 # Ultra-Fast Short-Form Query Agent

@@ -49,22 +49,37 @@ class FakeTime:
 # Isolated at import, not in setUpModule: a runner that skips module fixtures (loading one test case
 # directly) used to run against the real state/ — 2026-11-17 reset_db() deleted the real model_lab.db
 # and lab_results.json and filled the DB with 116 fake future-dated rows.
+_ORIG_OCLIB = {
+    k: getattr(oclib, k)
+    for k in ("STATE_DIR", "LAB_DB", "LAB_RESULTS", "LADDERS_PATH", "LEDGER_PATH", "CONFIG_DIR")
+}
 _TMP = tempfile.mkdtemp(prefix="labtest-")
-oclib.STATE_DIR = _TMP
-oclib.LAB_DB = os.path.join(_TMP, "lab.db")
-oclib.LAB_RESULTS = os.path.join(_TMP, "lab_results.json")
-oclib.LADDERS_PATH = os.path.join(_TMP, "ladders.json")
-oclib.LEDGER_PATH = os.path.join(_TMP, "ledger.json")
-oclib.CONFIG_DIR = _TMP  # oclib.log writes <CONFIG_DIR>/<name>.log; keep test rounds out of the real log
-shutil.copy(os.path.join(CFG, "ladders.json"), oclib.LADDERS_PATH)
+
+
+def _activate_tmp() -> None:
+    os.makedirs(_TMP, exist_ok=True)
+    oclib.STATE_DIR = _TMP
+    oclib.LAB_DB = os.path.join(_TMP, "lab.db")
+    oclib.LAB_RESULTS = os.path.join(_TMP, "lab_results.json")
+    oclib.LADDERS_PATH = os.path.join(_TMP, "ladders.json")
+    oclib.LEDGER_PATH = os.path.join(_TMP, "ledger.json")
+    oclib.CONFIG_DIR = _TMP  # oclib.log writes <CONFIG_DIR>/<name>.log; keep test rounds out of the real log
+    if not os.path.exists(oclib.LADDERS_PATH):
+        shutil.copy(os.path.join(CFG, "ladders.json"), oclib.LADDERS_PATH)
+
+
+_activate_tmp()
 
 
 def setUpModule() -> None:
+    _activate_tmp()
     model_lab.time = FakeTime(real_time.time())
 
 
 def tearDownModule() -> None:
     model_lab.time = _REAL_TIME
+    for k, v in _ORIG_OCLIB.items():
+        setattr(oclib, k, v)
     if _TMP:
         shutil.rmtree(_TMP, ignore_errors=True)
 
@@ -226,7 +241,7 @@ class MainLoopTest(unittest.TestCase):
         planned = sum(len(ts) for ts in read_results()["plans"].values())
         self.assertEqual(self.rows(), planned)
         self.assertEqual(calls["n"], planned + 1)  # exactly one retry for the one empty reply
-        self.assertTrue(model_lab.time.now >= real_time.time())
+        self.assertGreaterEqual(model_lab.time.time(), real_time.time())
 
 
 class ApplyLadderTest(unittest.TestCase):

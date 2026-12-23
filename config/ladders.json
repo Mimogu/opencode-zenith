@@ -3,6 +3,8 @@
   "updated": "2026-12-17T04:19:50+0200",
   "categories": {
     "build": [
+      "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "omniroute/gemini/gemini-3-flash-preview",
       "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
       "explabs/gpt-6-luna",
@@ -20,28 +22,19 @@
       "opencode/subq-savant-1.4-free",
       "openrouter/recursive/flint-v1.1:free",
       "opencode/hy4-flash-free",
-      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
       "nvidia/stepfun-ai/step-5-preview",
       "omniroute/omni-explore",
-      "openrouter/liquid/lfm-3-1.7b:free",
       "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/agnes/agnes-3.0-flash",
-      "omniroute/auto/best-fast",
-      "omniroute/antigravity/claude-sonnet-4-6",
       "omniroute/omni-quick",
-      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
       "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "omniroute/auto/best-reasoning",
-      "omniroute/antigravity/claude-opus-4-6-thinking",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
       "omniroute/omni-review",
       "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "omniroute/omni-code",
-      "omniroute/auto/fast",
-      "explabs/deepseek-v4.1-flash",
-      "omniroute/agy/claude-sonnet-4-6"
+      "explabs/deepseek-v4.1-flash"
     ],
     "plan": [
+      "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "omniroute/gemini/gemini-3-flash-preview",
       "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
       "explabs/gpt-6-luna",
@@ -58,29 +51,20 @@
       "nvidia/poolside/laguna-xs-2.1",
       "omniroute/omni-review",
       "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "omniroute/auto/best-reasoning",
       "opencode/iceman-free",
       "openrouter/nvidia/nemotron-3.5-lightning:free",
       "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
       "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
-      "omniroute/agnes/agnes-3.0-flash",
       "omniroute/omni-explore",
-      "openrouter/liquid/lfm-3-1.7b:free",
       "openrouter/recursive/flint-v1.1:free",
-      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
-      "omniroute/antigravity/claude-opus-4-6-thinking",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
-      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-      "omniroute/auto/best-fast",
       "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/antigravity/claude-sonnet-4-6",
       "explabs/deepseek-v4.1-flash",
-      "omniroute/auto/fast",
       "omniroute/omni-quick",
-      "omniroute/omni-code",
-      "omniroute/agy/claude-sonnet-4-6"
+      "omniroute/omni-code"
     ],
     "explore": [
+      "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "omniroute/gemini/gemini-2.5-flash",
       "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
       "explabs/gpt-6-luna",
@@ -97,29 +81,20 @@
       "openrouter/nvidia/nemotron-3.5-lightning:free",
       "openrouter/nvidia/nemotron-3.5-super-vl:free",
       "nvidia/stepfun-ai/step-5-preview",
-      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
       "omniroute/omni-review",
       "openrouter/recursive/flint-v1.1:free",
       "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "openrouter/liquid/lfm-3-1.7b:free",
       "omniroute/omni-explore",
-      "omniroute/auto/best-reasoning",
       "opencode/iceman-free",
       "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
       "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
       "explabs/deepseek-v4.1-flash",
-      "omniroute/auto/best-fast",
-      "omniroute/agnes/agnes-3.0-flash",
-      "omniroute/antigravity/claude-sonnet-4-6",
-      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
       "omniroute/omni-code",
-      "omniroute/omni-quick",
-      "omniroute/auto/fast",
-      "omniroute/antigravity/claude-opus-4-6-thinking",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
-      "omniroute/agy/claude-sonnet-4-6"
+      "omniroute/omni-quick"
     ],
     "review": [
+      "omniroute/gemini/gemini-3-flash-preview",
+      "omniroute/gemini/gemini-2.5-flash",
       "opencode/muse-ember-1.1-free",
       "opencode/nemotron-3.5-super-vl-free",
       "explabs/gpt-6-luna",
@@ -137,28 +112,18 @@
       "nvidia/stepfun-ai/step-5-preview",
       "openrouter/nvidia/nemotron-3.5-lightning:free",
       "openrouter/recursive/flint-v1.1:free",
-      "openrouter/liquid/lfm-3-1.7b:free",
       "omniroute/omni-explore",
       "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "omniroute/auto/best-fast",
       "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
-      "omniroute/auto/best-reasoning",
-      "omniroute/agnes/agnes-3.0-flash",
       "explabs/deepseek-v4.1-flash",
-      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
       "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/antigravity/claude-sonnet-4-6",
       "omniroute/omni-quick",
-      "omniroute/antigravity/claude-opus-4-6-thinking",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
-      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
       "omniroute/omni-review",
       "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "omniroute/auto/fast",
-      "omniroute/omni-code",
-      "omniroute/agy/claude-sonnet-4-6"
+      "omniroute/omni-code"
     ],
     "quick": [
+      "omniroute/gemini/gemini-2.5-flash",
       "opencode/muse-ember-1.1-free",
       "explabs/gpt-6-luna",
       "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
@@ -178,24 +143,13 @@
       "omniroute/omni-explore",
       "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
       "explabs/deepseek-v4.1-flash",
-      "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
       "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
       "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "omniroute/auto/best-reasoning",
-      "omniroute/auto/best-fast",
-      "openrouter/liquid/lfm-3-1.7b:free",
       "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
-      "omniroute/agnes/agnes-3.0-flash",
-      "omniroute/antigravity/claude-sonnet-4-6",
       "openrouter/recursive/flint-v1.1:free",
-      "omniroute/antigravity/gemini-3.8-flash-tiered",
-      "omniroute/antigravity/claude-opus-4-6-thinking",
       "omniroute/omni-review",
-      "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
       "omniroute/omni-quick",
-      "omniroute/auto/fast",
-      "omniroute/omni-code",
-      "omniroute/agy/claude-sonnet-4-6"
+      "omniroute/omni-code"
     ]
   },
   "scores": {
@@ -942,24 +896,6 @@
       "tool_call": true,
       "attachment": false
     },
-    "opencode/beam-free": {
-      "context": 1048576,
-      "output": 131072,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "opencode/flint-40b-free": {
-      "context": 262144,
-      "output": 65536,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
     "opencode/mimo-v2.6-flash-free": {
       "context": 200000,
       "output": 32000,
@@ -987,43 +923,7 @@
       "tool_call": true,
       "attachment": true
     },
-    "opencode/glm-5.3-flash-free": {
-      "context": 200000,
-      "output": 32000,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": true
-    },
     "omniroute/omni-code": {
-      "context": 1000000,
-      "output": 16384,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "omniroute/auto/best-coding": {
-      "context": 1000000,
-      "output": 16384,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "omniroute/auto/best-reasoning": {
-      "context": 1000000,
-      "output": 16384,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "omniroute/auto/fast": {
       "context": 1000000,
       "output": 16384,
       "cost_input": 0,
@@ -1077,51 +977,6 @@
       "tool_call": true,
       "attachment": false
     },
-    "omniroute/auto/best-fast": {
-      "context": 1000000,
-      "output": 16384,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "omniroute/antigravity/claude-sonnet-4-6": {
-      "context": 1000000,
-      "output": 16384,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "omniroute/antigravity/claude-opus-4-6-thinking": {
-      "context": 1000000,
-      "output": 16384,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "omniroute/antigravity/gemini-3.5-flash-lite": {
-      "context": 1000000,
-      "output": 16384,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "omniroute/agnes/agnes-3.0-flash": {
-      "context": 524288,
-      "output": 16384,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
     "openrouter/cohere/north-mini-code:free": {
       "context": 256000,
       "output": 64000,
@@ -1131,45 +986,9 @@
       "tool_call": true,
       "attachment": false
     },
-    "openrouter/google/gemma-4-26b-a4b-it:free": {
-      "context": 262144,
-      "output": 32768,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": true
-    },
-    "openrouter/google/gemma-4-31b-it:free": {
-      "context": 262144,
-      "output": 32768,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": true
-    },
-    "openrouter/liquid/lfm-2.5-2.6b:free": {
-      "context": 65536,
-      "output": 8192,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
     "opencode/pulse-alpha-free": {
       "context": 1048576,
       "output": 131072,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": true
-    },
-    "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
-      "context": 256000,
-      "output": 65536,
       "cost_input": 0,
       "cost_output": 0,
       "reasoning": true,
@@ -1229,15 +1048,6 @@
       "reasoning": true,
       "tool_call": true,
       "attachment": true
-    },
-    "openrouter/liquid/lfm-3-1.7b:free": {
-      "context": 262144,
-      "output": 8192,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
     },
     "opencode/longcat-2.5-free": {
       "context": 1000000,
@@ -1383,15 +1193,6 @@
       "tool_call": true,
       "attachment": false
     },
-    "openrouter/scaledown/toolcall:free": {
-      "context": 1000000,
-      "output": 900000,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": false,
-      "tool_call": true,
-      "attachment": false
-    },
     "opencode/subq-savant-1.4-free": {
       "context": 4194304,
       "output": 4194304,
@@ -1443,24 +1244,6 @@
       "cost_input": 0,
       "cost_output": 0,
       "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "openrouter/z-ai/glm-5.3:free": {
-      "context": 1048576,
-      "output": 131072,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "openrouter/scaledown/toolcall-fast:free": {
-      "context": 100000,
-      "output": 90000,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": false,
       "tool_call": true,
       "attachment": false
     }

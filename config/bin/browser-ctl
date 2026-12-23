@@ -18,22 +18,24 @@ the user's OK), 4 another browser holds the port, 5 engine cannot be automated (
 desktop-control skill: real cursor + `see`).
 
 Engines and MCP servers:
-  chromium (Brave, Chrome, Chromium, Edge, Opera, Vivaldi, Helium, ...) -> CDP on 127.0.0.1:9222 -> `my-browser`
+  chromium (Brave, Chrome, Chromium, Edge, Opera, Vivaldi, Helium, ...) -> CDP on 127.0.0.1:9222 -> `browse`
   gecko    (Firefox, LibreWolf, Zen, Floorp, Waterfox, ...)            -> Marionette 127.0.0.1:2828 -> `my-firefox`
-  qtwebengine (qutebrowser)                                            -> CDP 9222, experimental -> `my-browser`
+  qtwebengine (qutebrowser)                                            -> CDP 9222, experimental -> `browse`
 The ports are bound to 127.0.0.1 and opened only on demand: while open, any local process
 can control that profile.
 """
 from __future__ import annotations
 
-import configparser, glob, json, os, re, shlex, shutil, signal, socket, subprocess, sys, time, urllib.request
+import configparser, glob, json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
 
 CDP_PORT = int(os.environ.get("BROWSER_CDP_PORT", "9222"))
 MARIONETTE_PORT = int(os.environ.get("BROWSER_MARIONETTE_PORT", "2828"))
 BIDI_PORT = int(os.environ.get("BROWSER_BIDI_PORT", "9223"))  # Firefox's default 9222 would collide with CDP
 CACHE = Path.home() / ".config/opencode/state/browsers.json"
-LOG = Path("/var/tmp/pip-scratch/opencode/browser-ctl.log")
+_SCRATCH_TAG = f"opencode-{os.getuid()}" if hasattr(os, "getuid") else "opencode"
+_SCRATCH_DIR = Path(f"/var/tmp/pip-scratch/{_SCRATCH_TAG}") if os.path.isdir("/var/tmp/pip-scratch") else Path(tempfile.gettempdir()) / _SCRATCH_TAG
+LOG = _SCRATCH_DIR / "browser-ctl.log"
 GENERIC = {"web", "browser", "google", "mozilla", "microsoft", "the", "internet", "-", "(flatpak)"}
 MCP = {"chromium": "browse", "qtwebengine": "browse", "gecko": "my-firefox"}
 
@@ -229,7 +231,11 @@ def pids_of(b: dict, main_only: bool = False) -> list[int]:
             out = subprocess.run(["flatpak", "ps", "--columns=application,child-pid"], capture_output=True, text=True, timeout=10).stdout
         except Exception:
             return []
-        roots = {int(p) for a, p in (l.split()[:2] for l in out.splitlines() if len(l.split()) >= 2) if a == b["flatpak"] and p.isdigit()}
+        roots = {
+            int(p)
+            for a, p in (line.split()[:2] for line in out.splitlines() if len(line.split()) >= 2)
+            if a == b["flatpak"] and p.isdigit()
+        }
         kids: dict[int, list[int]] = {}
         for pid, (pp, _) in table.items():
             kids.setdefault(pp, []).append(pid)
@@ -265,7 +271,7 @@ def marionette_up() -> bool:
     try:
         with socket.create_connection(("127.0.0.1", MARIONETTE_PORT), timeout=1.5) as s:
             s.settimeout(1.5)
-            return b"marionette" in s.recv(200).lower() or True
+            return b"marionette" in s.recv(200).lower()
     except Exception:
         return False
 
@@ -322,9 +328,14 @@ def log(msg: str) -> None:
         f.write(f"[{time.strftime('%F %T')}] {msg}\n")
 
 
+def _has_user_data_dir(args: list[str]) -> bool:
+    return any(a == "--user-data-dir" or a.startswith("--user-data-dir=") for a in args)
+
+
 def launch(b: dict, url: str | None) -> int:
-    if b["engine"] in ("chromium", "qtwebengine") and cdp_info() and not holds_port(b):
-        print(f"another browser holds the CDP port {CDP_PORT} ({cdp_info().get('Browser')}); stop it first (ask the user)")
+    info = cdp_info() if b["engine"] in ("chromium", "qtwebengine") else None
+    if info and not holds_port(b):
+        print(f"another browser holds the CDP port {CDP_PORT} ({info.get('Browser', '?')}); stop it first (ask the user)")
         return 4
     if b["engine"] == "gecko" and marionette_up() and not holds_port(b):
         print(f"another Firefox-family browser holds Marionette port {MARIONETTE_PORT}; stop it first (ask the user)")
@@ -342,7 +353,7 @@ def launch(b: dict, url: str | None) -> int:
     else:
         extra = ["--marionette", "--remote-debugging-port", str(BIDI_PORT)]
     prof = automation_profile(b)
-    if b["engine"] == "chromium" and prof.exists():
+    if b["engine"] == "chromium" and prof.exists() and not _has_user_data_dir(b["argv"] + extra):
         extra.append(f"--user-data-dir={prof}")  # this browser refused its main profile before
     rc = _spawn_and_wait(b, b["argv"] + extra + ([url] if url else []))
     if rc == "refused-default-profile":
@@ -352,7 +363,8 @@ def launch(b: dict, url: str | None) -> int:
         prof.mkdir(parents=True, exist_ok=True)
         print(f"note: {b['name']} does not allow automating its main profile; using a separate automation "
               f"profile ({prof}). It starts signed out: ask the user to sign in there once if the task needs it.")
-        rc = _spawn_and_wait(b, b["argv"] + extra + [f"--user-data-dir={prof}"] + ([url] if url else []))
+        udd = [] if _has_user_data_dir(b["argv"] + extra) else [f"--user-data-dir={prof}"]
+        rc = _spawn_and_wait(b, b["argv"] + extra + udd + ([url] if url else []))
     if rc == "ok":
         keep_rendering(b, wait=10)  # the window maps after the port opens
         print(describe_ready(b))
@@ -435,9 +447,36 @@ def keep_rendering(b: dict, wait: float = 0) -> int:
             n += 1
     if n:
         RENDER_STATE.parent.mkdir(parents=True, exist_ok=True)
-        RENDER_STATE.write_text(_json.dumps(marked))
+        tmp = RENDER_STATE.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(_json.dumps(marked), encoding="utf-8")
+        os.replace(tmp, RENDER_STATE)
         log(f"{b['id']}: {n} window(s) set render_unfocused (pages keep drawing on another workspace)")
     return n
+
+
+def clear_render_state(browser_id: str) -> None:
+    """Remove render_unfocused entries recorded for `browser_id`."""
+    import json as _json
+    try:
+        marked = _json.loads(RENDER_STATE.read_text(encoding="utf-8"))
+        if not isinstance(marked, dict):
+            return
+    except Exception:
+        return
+    live = {c["address"] for c in _hypr_clients()}
+    kept = {}
+    for addr, bid in marked.items():
+        if bid == browser_id:
+            if addr in live:
+                _set_render(addr, False)
+        else:
+            kept[addr] = bid
+    if kept:
+        tmp = RENDER_STATE.with_suffix(f".{os.getpid()}.tmp")
+        tmp.write_text(_json.dumps(kept), encoding="utf-8")
+        os.replace(tmp, RENDER_STATE)
+    else:
+        RENDER_STATE.unlink(missing_ok=True)
 
 
 def release_rendering() -> int:
@@ -464,7 +503,10 @@ def mcp_configured(name: str) -> bool:
     except Exception:
         return True  # unknown: do not block
     servers = mcp.get("servers", mcp) if isinstance(mcp, dict) else {}
-    return name in servers and servers[name].get("enabled", True) is not False
+    s = servers.get(name)
+    if not isinstance(s, dict):
+        return False
+    return bool(s["enabled"]) if "enabled" in s else not bool(s.get("disabled", False))
 
 
 def browse_connected(wait: float = 0.0) -> tuple[bool, str]:
@@ -521,12 +563,13 @@ def launch_checked(b: dict, url: str | None) -> int:
     if r != 0 or MCP.get(b["engine"]) != "browse":
         print(out, end="")
         return r
-    print("".join(l for l in out.splitlines(True) if not l.startswith("ready:")), end="")
+    print("".join(line for line in out.splitlines(True) if not line.startswith("ready:")), end="")
     r = ready_or_not(b, wait=15)
     if r == 7:
-        # we opened it only to automate it: do not leave a stray window behind
+        # we opened it only to automate it: do not leave a stray window or render-unfocused entry behind
         with contextlib.redirect_stdout(io.StringIO()):
             stop(b)
+        clear_render_state(b["id"])
         print(f"(closed the {b['name']} window this command had opened)")
     return r
 
@@ -573,7 +616,8 @@ def cdp_close() -> bool:
 def stop(b: dict, quiet: bool = False) -> int:
     pids = pids_of(b)
     if not pids:
-        quiet or print(f"{b['name']} is not running")
+        if not quiet:
+            print(f"{b['name']} is not running")
         return 0
     profiles = chromium_profiles(pids) if b["engine"] == "chromium" else set()
     if not (b["engine"] == "chromium" and holds_port(b) and cdp_close()):
@@ -586,7 +630,9 @@ def stop(b: dict, quiet: bool = False) -> int:
         if not pids_of(b):
             time.sleep(0.5)
             mark_clean(profiles)
-            quiet or print(f"{b['name']} closed")
+            clear_render_state(b["id"])
+            if not quiet:
+                print(f"{b['name']} closed")
             return 0
         time.sleep(0.25)
     print(f"{b['name']} did not exit within 15 s; ask the user to close it")

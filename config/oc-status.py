@@ -39,8 +39,11 @@ def main() -> int:
     print(f"services   {', '.join(active) or 'none active'}")
     mcp = cfg.get('mcp') or {}
     mcp = mcp.get('servers', mcp) if isinstance(mcp.get('servers'), dict) else mcp   # v2 nests them under "servers"
-    print(f"mcp        {len(mcp)} configured, "
-          f"{sum(1 for v in mcp.values() if isinstance(v, dict) and v.get('enabled', True))} enabled: {', '.join(sorted(mcp))}")
+    enabled_mcp = sum(
+        1 for v in mcp.values()
+        if isinstance(v, dict) and (v["enabled"] if "enabled" in v else not v.get("disabled", False))
+    )
+    print(f"mcp        {len(mcp)} configured, {enabled_mcp} enabled: {', '.join(sorted(mcp))}")
 
     # Gateway & Provider checks
     omni_ok = False
@@ -56,7 +59,7 @@ def main() -> int:
 
     policy = oclib.routing_policy()
     print(f"\nrouting    {policy.get('routingProfile', 'invalid: blocked')}")
-    print(f"go         {subscription.describe(policy, subscription.refresh(policy))}")
+    print(f"go         {subscription.describe(policy, oclib.load_json(subscription.STATE) or {})}")
     print("category   allowed lead                          eligible / listed -> cross-provider fallback")
     print("-" * 78)
     for cat in oclib.CATEGORIES:

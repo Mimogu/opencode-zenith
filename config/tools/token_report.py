@@ -62,7 +62,7 @@ def main() -> int:
         print(f"pruning: ~{sum(pruned):,} tokens removed over {len(pruned)} turns (log)")
     try:
         out = subprocess.run(["rtk", "gain"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
-        line = next((l for l in out.splitlines() if "Tokens saved" in l), "")
+        line = next((ln for ln in out.splitlines() if "Tokens saved" in ln), "")
         print(f"rtk: {line.strip() or 'no data'}")
     except Exception:
         pass

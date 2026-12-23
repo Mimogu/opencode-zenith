@@ -100,18 +100,20 @@ export { prev as _sessionsForTest };
 // A divergence inside already-sent history is what truncates provider prompt
 // cache reuse; pure appends at the end are normal and not reported for messages.
 const observed = new Map();
+const SKIP_AGENTS = new Set(["title", "summary", "compaction", "vision"]);
 
 function hashOf(value) {
   try { return fp(JSON.stringify(value ?? null)); } catch { return "unhashable"; }
 }
 
 export function observeRequest(ev) {
-  if (!ev?.sessionID) return null;
+  if (!ev?.sessionID || SKIP_AGENTS.has(ev.agent)) return null;
+  const key = `${ev.sessionID}:${ev.agent || "default"}`;
   const sys = (Array.isArray(ev.system) ? ev.system : []).map(hashOf);
   const msgs = (Array.isArray(ev.messages) ? ev.messages : []).map((m) => [m?.role ?? null, hashOf(m?.content ?? m)]);
-  const before = observed.get(ev.sessionID);
-  observed.delete(ev.sessionID);
-  observed.set(ev.sessionID, { sys, msgs });
+  const before = observed.get(key);
+  observed.delete(key);
+  observed.set(key, { sys, msgs });
   if (observed.size > MAX_SESSIONS) observed.delete(observed.keys().next().value);
   if (!before) return null;
   for (let i = 0; i < Math.max(sys.length, before.sys.length); i++) {
@@ -124,3 +126,5 @@ export function observeRequest(ev) {
   }
   return null;
 }
+
+export { observed as _observedForTest };

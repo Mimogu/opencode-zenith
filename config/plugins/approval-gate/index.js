@@ -28,14 +28,15 @@ import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const LOG = path.join(DIR, "context-engine.log");
-const APPROVALS = path.join(DIR, "state", "approvals.json");
+const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const configDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
+const logFile = () => path.join(configDir(), "context-engine.log");
+const approvalsFile = () => path.join(configDir(), "state", "approvals.json");
 const DB = process.env.OPENCODE_DB_PATH || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "opencode/opencode.db");
 export const TAG = "[harness approval gate";
 const HELD_MARK = `${TAG} (harness, not the user)] Held`;
 
-function log(msg) { try { fs.appendFileSync(LOG, `[${new Date().toISOString()}] approval-gate ${msg}\n`); } catch {} }
+function log(msg) { try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] approval-gate ${msg}\n`); } catch {} }
 
 // controls that publish, send or commit something outside the machine
 export const PUBLISH = /\b(post|re-?post|publish|submit|send|share|apply|bid|place (?:a |the )?bid|make (?:an? )?offer|connect|invite|follow|comment|reply|confirm|pay|purchase|buy|checkout|donate|schedule|endorse|hire)\b|نشر|انشر|إرسال|ارسال|أرسل|ارسل|تقديم|قدم|أضف عرض|اضف عرض|إضافة عرض|تأكيد|ادفع|دفع|شراء|تعليق/i;
@@ -193,7 +194,7 @@ function sessionState(sessionID) {
 
 export function standing(host, now = Date.now()) {
   try {
-    const a = JSON.parse(fs.readFileSync(APPROVALS, "utf-8"));
+    const a = JSON.parse(fs.readFileSync(approvalsFile(), "utf-8"));
     return Object.entries(a).some(([d, until]) => until > now && (host === d || host.endsWith(`.${d}`)));
   } catch { return false; }
 }
@@ -205,11 +206,16 @@ const used = new Map(); // approval key -> actions let through
 const pending = new Map(); // tool call id -> approval key
 const refunds = new Map(); // approval key -> failed tries given back
 const MAX_REFUNDS = 3;
+const MAX_CAP = 500;
+function capMap(map, k, v) {
+  if (map.has(k)) map.delete(k);
+  map.set(k, v);
+  while (map.size > MAX_CAP) map.delete(map.keys().next().value);
+}
 export function consume(key, text) {
   const n = used.get(key) || 0;
   if (n >= 1 && !BATCH.test(text)) return false;
-  used.set(key, n + 1);
-  if (used.size > 500) used.delete(used.keys().next().value);
+  capMap(used, key, n + 1);
   return true;
 }
 
@@ -217,21 +223,35 @@ export function consume(key, text) {
 // retry (2026-11-17: "Ref e4 not found in the current page snapshot" after a reload). Only the
 // browser tool's own failure counts: an "Error"/"not found" in page text or console output after a
 // click that worked must not refund it (that would allow a second post).
+// A call held by tab-guard or the circuit breaker also published nothing, so it refunds without counting against MAX_REFUNDS.
 const CLICK_RAN = /### Ran Playwright code[\s\S]{0,400}?\.(click|dblclick|tap|press|check)\s*\(/;
 export const FAILED = /^\s*### Error\b|\bError: Ref \S+ not found\b|\bElement (is )?not (found|visible|attached)\b|\bTimeout \d+ms exceeded\b/m;
+const HARNESS_HELD = /\[harness tab guard|\[HARNESS CIRCUIT BREAKER/;
 export function settle(e) {
   const key = pending.get(e?.id);
   if (!key) return false;
   pending.delete(e.id);
-  const text = e.status === "error" ? String(e.error?.message || e.error || "error")
-    : (e.result?.content || []).map((c) => c?.text || "").join("\n") + String(e.result?.output || "");
+  const contentText = Array.isArray(e.result?.content)
+    ? e.result.content.map((c) => c?.text || "").join("\n")
+    : typeof e.result?.content === "string" ? e.result.content : "";
+  const outText = typeof e.result === "string"
+    ? e.result
+    : contentText + String(e.result?.output ?? e.output ?? "");
+  const text = e.status === "error"
+    ? String(e.error?.message || e.error || "error") + (outText ? `\n${outText}` : "")
+    : outText;
+  if (HARNESS_HELD.test(text)) {
+    capMap(used, key, Math.max(0, (used.get(key) || 1) - 1));
+    log(`${e.sessionID} the approved action was held by another harness guard; approval refunded without penalty`);
+    return true;
+  }
   if (e.status === "error" || (FAILED.test(text) && !CLICK_RAN.test(text))) {
     // at most MAX_REFUNDS per approval (2026-11-18 live test: 14 failed tries on one "yes"); a "timeout"
     // that in fact clicked must not turn into an unbounded series of retries
     const r = (refunds.get(key) || 0) + 1;
-    refunds.set(key, r);
+    capMap(refunds, key, r);
     if (r > MAX_REFUNDS) { log(`${e.sessionID} the approved action failed again; ${MAX_REFUNDS} retries used, approval spent`); return false; }
-    used.set(key, Math.max(0, (used.get(key) || 1) - 1));
+    capMap(used, key, Math.max(0, (used.get(key) || 1) - 1));
     log(`${e.sessionID} the approved action failed, approval kept for a retry: ${text.slice(0, 120).replace(/\s+/g, " ")}`);
     return true;
   }
@@ -263,7 +283,7 @@ export function decide(e, { state } = {}) {
   if (st?.approval) {
     const key = `${e.sessionID}:${st.approval.id}`;
     if (consume(key, st.approval.text)) {
-      if (e.id) pending.set(e.id, key);
+      if (e.id) capMap(pending, e.id, key);
       log(`${e.sessionID} allowed, user approved: ${found[0].what}`);
       return null;
     }
@@ -296,6 +316,7 @@ export default {
         e.input = { ...e.input, ...replacement(e.tool, msg) };
         if (!told.has(e.sessionID)) {
           told.add(e.sessionID);
+          while (told.size > MAX_CAP) told.delete(told.values().next().value);
           try { execFile("notify-send", ["-a", "OpenCode", "Approval needed", `OpenCode wants to publish or send something${d.host && d.host !== UNKNOWN ? ` on ${d.host}` : ""}. Check the chat and reply yes to go ahead.`], () => {}); } catch {}
         }
       } catch (err) { log(`error: ${err.message}`); }

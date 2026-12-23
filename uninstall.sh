@@ -48,26 +48,40 @@ fi
 # Do not kill unrelated processes by substring (including other installations).
 fi
 
-# 2. Remove helper scripts
+# 2. Remove helper scripts & shared libraries
 echo "[2/5] Removing Zenith binaries..."
-for name in browser-ctl opencode-loop undo-list zenith-cache zenith-cache-test zenith-usage zenith-doctor; do
+for name in see doc-audit email-check oc-approve oc-lessons oc-skills undo-list zenith-cache zenith-cache-test zenith-doctor zenith-usage browser-ctl opencode-loop browser-tools; do
   helper="$HOME/.local/bin/$name"
   if [ -L "$helper" ]; then
     [ "$(readlink -m "$helper")" = "$CONFIG_DIR/bin/$name" ] || continue
   else
     [ -f "$helper" ] || continue
     case "$name" in
-      undo-list|zenith-*) continue ;;
       browser-ctl) grep -q '^"""browser-ctl: find the browsers installed' "$helper" || continue ;;
       opencode-loop) grep -q '^"""opencode-loop: manage recurring and autonomous loop tasks for OpenCode' "$helper" || continue ;;
+      browser-tools) grep -q '^"""browser-tools: exact tool cheat sheets for every browser MCP server' "$helper" || continue ;;
+      *) continue ;;
     esac
   fi
   rm -f "$helper"
   echo "  [-] Removed $helper"
 done
-if [ -f "${HOME}/.local/bin/opencode-stack" ] && cmp -s "${HOME}/.local/bin/opencode-stack" "$(dirname "$0")/scripts/opencode-stack"; then
-  rm -f "${HOME}/.local/bin/opencode-stack"
-  echo "  [-] Removed ${HOME}/.local/bin/opencode-stack"
+stack_bin="${HOME}/.local/bin/opencode-stack"
+repo_stack="$(dirname "$0")/scripts/opencode-stack"
+if [ -f "$stack_bin" ] && { { [ -f "$repo_stack" ] && cmp -s "$stack_bin" "$repo_stack"; } || grep -q '^# opencode-stack — run the OpenCode background stack' "$stack_bin" 2>/dev/null; }; then
+  rm -f "$stack_bin"
+  echo "  [-] Removed $stack_bin"
+fi
+for libf in "${HOME}/.local/lib/agy_keywords.py" "${HOME}/.local/lib/agy_memory_engine.py" "${HOME}/.local/lib/agy_recall.py"; do
+  if [ -f "$libf" ] || [ -L "$libf" ]; then
+    rm -f "$libf"
+    echo "  [-] Removed $libf"
+  fi
+done
+fish_env="${HOME}/.config/fish/conf.d/opencode-zenith-env.fish"
+if [ -f "$fish_env" ]; then
+  rm -f "$fish_env"
+  echo "  [-] Removed $fish_env"
 fi
 
 # 3. Clean configuration folder
@@ -80,14 +94,22 @@ if [ -d "$CONFIG_DIR" ]; then
     echo "  [i] Configuration preserved at $CONFIG_DIR."
     if [ -f "${CONFIG_DIR}/free-models.env" ]; then
       if ask_yes_no "Scrub saved API keys from ${CONFIG_DIR}/free-models.env?" "n"; then
-        python3 -c "
-with open('${CONFIG_DIR}/free-models.env', 'r', encoding='utf-8') as f: lines = f.readlines()
-with open('${CONFIG_DIR}/free-models.env', 'w', encoding='utf-8') as f:
+        python3 - "$CONFIG_DIR" <<'PYEOF'
+import os, sys
+env_path = os.path.join(sys.argv[1], "free-models.env")
+with open(env_path, "r", encoding="utf-8") as f:
+    lines = f.readlines()
+fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
     for line in lines:
-        for k in ['NVIDIA_API_KEY', 'OPENROUTER_API_KEY', 'OMNIROUTE_API_KEY']:
-            if line.startswith(f'{k}='): line = f'{k}=\n'
+        stripped = line.lstrip()
+        if stripped.startswith("export "):
+            stripped = stripped[7:].lstrip()
+        for k in ("NVIDIA_API_KEY", "OPENROUTER_API_KEY", "OMNIROUTE_API_KEY"):
+            if stripped.startswith(f"{k}="):
+                line = f"{k}=\n"
         f.write(line)
-"
+PYEOF
         echo "  [✓] Saved API keys cleared from free-models.env."
       fi
     fi

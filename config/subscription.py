@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import subprocess
+import tempfile
 import time
 
 import oclib
@@ -13,10 +14,13 @@ NAMES = ("rolling", "weekly", "monthly")
 
 
 def service(path):
-    # Avoid invoking the desktop stack launcher from inside its own watchdog.
+    direct = oclib.service_api_request("GET", path, timeout=5)
+    if direct is not None:
+        return direct["data"] if isinstance(direct, dict) and "data" in direct else direct
+    # Fallback when direct HTTP is unavailable; run from tempdir so $PWD never spawns a location.
     binary = "/usr/share/opencode/opencode-cli"
     cmd = [binary] if os.path.isfile(binary) else oclib.OPENCODE_CMD
-    result = subprocess.run([*cmd, "api", "get", path], cwd=oclib.CONFIG_DIR,
+    result = subprocess.run([*cmd, "api", "get", path], cwd=tempfile.gettempdir(),
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=8,
                             check=True, **oclib.NO_WINDOW)
     return json.loads(result.stdout)["data"]

@@ -95,7 +95,7 @@ def extract(path):
                 return out
         if ext == ".pdf":
             r = subprocess.run(["pdftotext", "-layout", path, "-"], capture_output=True, text=True, timeout=120)
-            return [l for l in r.stdout.splitlines() if l.strip()]
+            return [line for line in r.stdout.splitlines() if line.strip()]
         if ext == ".ipynb":
             nb = json.load(open(path, encoding="utf-8", errors="replace"))
             return ["".join(c.get("source", [])) for c in nb.get("cells", [])] + \

@@ -4,14 +4,20 @@
 // command gets --headless added unless it already has it or explicitly asks for the editor (-e / --editor).
 // Off: OPENCODE_NO_GODOT_HEADLESS=1.
 
-// only where a command starts: line start or after && || ; | ( ` $( , optionally behind timeout N / env VAR=x / VAR=x
-const GODOT = /((?:^|&&|\|\||[;|(`]|\$\()\s*(?:(?:timeout\s+\S+|env|[A-Za-z_]\w*=\S*)\s+)*)((?:[\w./~-]*\/)?godot4?)(?=\s|$)/g;
+// only where a command starts: line start or after && || ; | ( ` $( , optionally behind timeout [flags] <sec> / env VAR=x / VAR=x
+const TIMEOUT_PREFIX =
+  /timeout(?:\s+(?:-[A-Za-z]*[ks]\s+\S+|-[A-Za-z0-9]+|--(?:kill-after|signal)(?:=\S+|\s+\S+)|--[a-z-]+))*\s+(?!-)\S+/
+    .source;
+const GODOT = new RegExp(
+  `((?:^|&&|\\|\\||[;|(\`]|\\$\\()\\s*(?:(?:${TIMEOUT_PREFIX}|env|[A-Za-z_]\\w*=\\S*)\\s+)*)((?:[\\w./~-]*\\/)?godot4?)(?=\\s|$)`,
+  "gm"
+);
 
 /** Add --headless after each godot invocation that lacks it. Returns the command unchanged when nothing applies. */
 export function headless(command) {
   if (typeof command !== "string" || !/\bgodot/.test(command)) return command;
   return command.replace(GODOT, (m, pre, exe, offset, whole) => {
-    const rest = whole.slice(offset + m.length).split(/(?:&&|\|\||;|\|)/)[0];
+    const rest = whole.slice(offset + m.length).split(/(?:&&|\|\||;|\||\r?\n)/)[0];
     if (/(^|\s)--headless\b/.test(rest) || /(^|\s)(-e|--editor)(\s|$)/.test(rest)) return m;
     return `${pre}${exe} --headless`;
   });

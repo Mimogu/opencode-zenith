@@ -2,49 +2,38 @@
 // (shell: rm/shred/unlink/find -delete, `>` redirection, tee, sed -i, perl -i, truncate, cp/mv/install/ln/rsync
 // onto an existing file; tools: write/edit/patch).
 //
-// 2026-11-11, "set up the end4-pC dotfile": asked to reinstall "from 0", a free model ran
-//   echo "=== Removing old configs ==="; rm -f ~/.config/hypr/hypridle.conf; rm -f ~/.config/hypr/hyprlock.conf;
-//   rm -rf ~/.config/illogical-impulse; rm -rf ~/.local/share/hyprland
-// The first two belonged to the user's labwc session (idle lock and lock screen); nothing was backed
-// up, and the `rm -rf *` ask rule never fired because the command starts with `echo` (rules match the
-// start of the command line, and "always allow" was saved for `echo *`). They were recovered only
-// because the agent had happened to `read` them an hour earlier.
-//
-// A permission prompt is the wrong tool for this (it is approved, or sidestepped as above), and a
-// rule in the prompt is what the model ignored. So this is mechanical: on `execute.before`, paths a
-// shell command is about to `rm`, and files a write/edit is about to overwrite, are copied to
-//   ~/.local/share/opencode/undo/<date>-<time>-<session>/<absolute path>
-// when they are under a protected folder. The command itself is never changed (a rewrite would
-// change what OpenCode's permission rules see). Copies are kept 14 days, at most 2 GB.
-//
 // Restore: `cp -a ~/.local/share/opencode/undo/<run>/home/<user>/.config/x ~/.config/x`;
 // `bin/undo-list` shows what is there. Off: OPENCODE_NO_UNDO_GUARD=1.
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const HOME = os.homedir();
+const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const configDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
 const DATA = process.env.XDG_DATA_HOME || path.join(HOME, ".local/share");
 export const UNDO_DIR = process.env.OPENCODE_UNDO_DIR || path.join(DATA, "opencode/undo");
-const LOG = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "..", "context-engine.log");
+const logFile = () => path.join(configDir(), "context-engine.log");
 const MAX_ITEM = 300 * 1048576; // one deleted path larger than this is not copied (logged instead)
-const MAX_FILE = 5 * 1048576;   // overwritten files
+export const MAX_SINGLE_FILE = 25 * 1024 * 1024; // 25 MB max single-file backup cap
+const MAX_FILE = MAX_SINGLE_FILE; // overwritten files
 const KEEP_MS = 14 * 86_400_000;
 const KEEP_BYTES = 2 * 1024 ** 3;
 
 function log(msg) {
-  try { fs.appendFileSync(LOG, `[${new Date().toISOString()}] undo-guard ${msg}\n`); } catch {}
+  try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] undo-guard ${msg}\n`); } catch {}
 }
 
-// the user's own state; caches, trash, build output and this folder are not worth a copy
+// the user's own state; caches, trash, build output and generated directories are not worth a copy
 const PROTECTED = [".config", ".local/share", ".local/state", ".local/bin", ".ssh", ".gnupg", "Documents", "Desktop", "Pictures"].map((d) => path.join(HOME, d) + "/");
-const SKIP = /\/(?:node_modules|\.cache|cache|Cache|CachedData|GPUCache|Trash|\.git\/objects|__pycache__|target|dist|build|logs?|tmp|temp|Steam|bottles|flatpak|containers|docker|pnpm|opencode\/(?:undo|snapshot|tool-output|log))(?:\/|$)/;
+export const SKIP_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "venv", "target", "dist", ".next"]);
+const SKIP = /\/(?:\.git|node_modules|__pycache__|\.venv|venv|target|dist|\.next|\.cache|cache|Cache|CachedData|GPUCache|Trash|build|logs?|tmp|temp|Steam|bottles|flatpak|containers|docker|pnpm|opencode\/(?:undo|snapshot|tool-output|log))(?:\/|$)/;
 
 export function isProtected(file) {
-  if (!path.isAbsolute(file) || SKIP.test(file)) return false;
+  if (!path.isAbsolute(file) || SKIP.test(file) || SKIP_DIRS.has(path.basename(file))) return false;
   if (file.startsWith("/etc/")) return true;
   if (path.dirname(file) === HOME && path.basename(file).startsWith(".")) return !/^\.(config|local|cache|var)$/.test(path.basename(file)); // ~/.zshrc, ~/.bashrc
   // the protected folder itself is never a sensible target; only what is inside it
@@ -74,11 +63,12 @@ function words(segment) {
 }
 
 /** Simple commands of a command line: split on ; && || | & and newlines outside quotes. */
-const PREFIX_CMD = /^(sudo|doas|command|exec|nice|ionice|chrt|time|env|nohup|setsid|timeout|stdbuf|xargs|unbuffer|then|do|else|\{|\()$/;
+const PREFIX_CMD = /^(rtk|sudo|doas|command|exec|nice|ionice|chrt|time|env|nohup|setsid|timeout|stdbuf|xargs|unbuffer|then|do|else|\{|\()$/;
 const PREFIX_ARG = {
   sudo: /^-[ugCphrT]$/, doas: /^-[uC]$/, env: /^-[uSC]$|^--(unset|chdir|split-string)$/, nice: /^-n$|^--adjustment$/,
   ionice: /^-[cnpPu]$/, chrt: /^-[p]$/, timeout: /^-[sk]$|^--(signal|kill-after)$/, stdbuf: /^-[ioe]$/,
   xargs: /^-[aEeIiLlnPsd]$|^--(arg-file|delimiter|max-args|max-procs|max-chars|replace|eof)$/,
+  rtk: /^(-C|--cwd|--config)$/,
 };
 
 function segments(text) {
@@ -148,7 +138,7 @@ function overwrites(cmd, w, here, add) {
 
 /** Absolute paths a shell command line deletes (`rm`, `shred`, `unlink`, `find -delete`) and writes in
  *  place (`>` redirection, `tee`, `sed -i`, `perl -i`, `truncate`, `cp`/`mv`/`install`/`ln`/`rsync` onto a
- *  file), also behind sudo, `cd x &&`, `;`, pipes and `sh -c "…"`. Unfiltered: paths may not exist yet.
+ *  file), also behind rtk, rtk proxy, sudo, `cd x &&`, `;`, pipes and `sh -c "…"`. Unfiltered: paths may not exist yet.
  *  Shared with context-engine/validators.mjs (which config files to check after a write). */
 export function shellPaths(command, cwd = HOME) {
   const deleted = new Set(), written = new Set();
@@ -164,12 +154,22 @@ export function shellPaths(command, cwd = HOME) {
       }
       let w = words(seg.replace(/\s\d?>>?\|?\s*\S+|\s&>\s*\S+|\s\d?>&\d/g, " "));
       // wrappers that run the rest of the line as a command; their options (and the ones taking a value) go too.
-      // 2026-11-18 review: `env rm -rf ~/.config/hypr`, `nohup rm …` were not backed up
+      // Includes rtk and rtk proxy so commands rewritten by rtk.ts are still unwrapped and backed up.
       while (w.length && (/^\w+=/.test(w[0]) || PREFIX_CMD.test(path.basename(w[0])))) {
         const pre = path.basename(w[0]);
         w = w.slice(1);
         const takes = PREFIX_ARG[pre];
-        while (w.length && /^-/.test(w[0])) w = w.slice(takes && takes.test(w[0]) && !w[0].includes("=") ? 2 : 1);
+        while (w.length && /^-/.test(w[0])) {
+          if (w[0] === "--") { w = w.slice(1); break; }
+          w = w.slice(takes && takes.test(w[0]) && !w[0].includes("=") ? 2 : 1);
+        }
+        if (pre === "rtk" && w[0] === "proxy") {
+          w = w.slice(1);
+          while (w.length && /^-/.test(w[0])) {
+            if (w[0] === "--") { w = w.slice(1); break; }
+            w = w.slice(1);
+          }
+        }
         if (pre === "env") while (w.length && /^\w+=/.test(w[0])) w = w.slice(1);
         if (pre === "timeout" && w.length && /^\d+(\.\d+)?[smhd]?$/.test(w[0])) w = w.slice(1);
         if ((pre === "nice" || pre === "ionice" || pre === "chrt") && w.length && /^-?\d+$/.test(w[0])) w = w.slice(1);
@@ -207,7 +207,7 @@ export function rmTargets(command, cwd = HOME) {
 
 function exists(f) { try { fs.lstatSync(f); return true; } catch { return false; } }
 
-function sizeOf(f, limit) {
+function rawSizeOf(f, limit) {
   let total = 0;
   const walk = (p) => {
     if (total > limit) return;
@@ -219,22 +219,92 @@ function sizeOf(f, limit) {
   return total;
 }
 
+function eligibleSizeOf(f, limit, maxSingleFile) {
+  let total = 0;
+  const walk = (p) => {
+    if (total > limit) return;
+    if (SKIP_DIRS.has(path.basename(p))) return;
+    let st; try { st = fs.lstatSync(p); } catch { return; }
+    if (st.isDirectory()) {
+      let n = []; try { n = fs.readdirSync(p); } catch {}
+      for (const x of n) walk(path.join(p, x));
+    } else if (st.size <= maxSingleFile) {
+      total += st.size;
+    }
+  };
+  walk(f);
+  return total;
+}
+
+function copyFiltered(src, dest, maxSingleFile, skipped) {
+  if (SKIP_DIRS.has(path.basename(src))) return 0;
+  let st;
+  try { st = fs.lstatSync(src); } catch { return 0; }
+  if (st.isSymbolicLink()) {
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.symlinkSync(fs.readlinkSync(src), dest);
+    return 1;
+  }
+  if (st.isDirectory()) {
+    let entries = [];
+    try { entries = fs.readdirSync(src); } catch {}
+    fs.mkdirSync(dest, { recursive: true, mode: st.mode & 0o777 });
+    let count = 1;
+    for (const name of entries) {
+      if (SKIP_DIRS.has(name)) continue;
+      count += copyFiltered(path.join(src, name), path.join(dest, name), maxSingleFile, skipped);
+    }
+    try { fs.utimesSync(dest, st.atime, st.mtime); } catch {}
+    return count;
+  }
+  if (st.isFile()) {
+    if (st.size > maxSingleFile) {
+      skipped.push(`${src} (over ${Math.round(maxSingleFile / 1048576)} MB single-file cap)`);
+      return 0;
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    try {
+      fs.copyFileSync(src, dest, fs.constants.COPYFILE_FICLONE);
+    } catch {
+      fs.copyFileSync(src, dest);
+    }
+    try {
+      fs.chmodSync(dest, st.mode & 0o7777);
+      fs.utimesSync(dest, st.atime, st.mtime);
+    } catch {}
+    return 1;
+  }
+  return 0;
+}
+
 const stamp = (d = new Date()) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}${String(d.getSeconds()).padStart(2, "0")}`;
 
 /** Copy `files` under a new run folder. Returns { dir, saved[], skipped[] }. */
-export function backup(files, { sessionID = "", why = "", root = UNDO_DIR, maxItem = MAX_ITEM } = {}) {
+export function backup(files, { sessionID = "", why = "", root = UNDO_DIR, maxItem = MAX_ITEM, maxFile = MAX_SINGLE_FILE } = {}) {
   const saved = [], skipped = [];
   // a folder and something inside it: the folder covers both
   const tops = files.filter((f) => !files.some((o) => o !== f && f.startsWith(o + "/")));
   const dir = path.join(root, `${stamp()}-${String(sessionID).replace(/^ses_/, "").slice(0, 8) || "nosession"}`);
   for (const f of tops) {
-    const size = sizeOf(f, maxItem);
-    if (size > maxItem) { skipped.push(`${f} (over ${Math.round(maxItem / 1048576)} MB)`); continue; }
+    if (SKIP_DIRS.has(path.basename(f))) {
+      skipped.push(`${f} (excluded directory)`);
+      continue;
+    }
+    let st;
+    try { st = fs.lstatSync(f); } catch { continue; }
+    if (st.isFile() && st.size > maxFile) {
+      skipped.push(`${f} (over ${Math.round(maxFile / 1048576)} MB single-file cap)`);
+      continue;
+    }
+    const size = eligibleSizeOf(f, maxItem, maxFile);
+    if (size > maxItem) {
+      skipped.push(`${f} (over ${Math.round(maxItem / 1048576)} MB)`);
+      continue;
+    }
     const dest = path.join(dir, f);
     try {
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      execFileSync("cp", ["-a", "--reflink=auto", "--", f, dest], { timeout: 60_000, stdio: "ignore" });
-      saved.push(f);
+      const copied = copyFiltered(f, dest, maxFile, skipped);
+      if (copied > 0) saved.push(f);
     } catch (e) { skipped.push(`${f} (${String(e.message).slice(0, 80)})`); }
   }
   if (saved.length) {
@@ -248,7 +318,7 @@ export function prune(root = UNDO_DIR, { keepMs = KEEP_MS, keepBytes = KEEP_BYTE
   let runs = [];
   try { runs = fs.readdirSync(root).filter((n) => /^\d{8}-\d{6}-/.test(n)).sort(); } catch { return 0; }
   let removed = 0;
-  const sizes = runs.map((n) => ({ n, p: path.join(root, n), t: fs.statSync(path.join(root, n)).mtimeMs, s: sizeOf(path.join(root, n), Infinity) }));
+  const sizes = runs.map((n) => ({ n, p: path.join(root, n), t: fs.statSync(path.join(root, n)).mtimeMs, s: rawSizeOf(path.join(root, n), Infinity) }));
   let total = sizes.reduce((a, r) => a + r.s, 0);
   for (const r of sizes) {
     if (now - r.t > keepMs || total > keepBytes) {

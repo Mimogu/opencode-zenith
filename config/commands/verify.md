@@ -1,7 +1,7 @@
 ---
 description: Run 6-phase mechanical verification pipeline with raw exit codes
 agent: verifier
-subtask: true
+subagent: true
 ---
 
 # Verify Command

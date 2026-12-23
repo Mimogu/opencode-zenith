@@ -2,6 +2,7 @@
 import os
 import re
 import sqlite3
+import subprocess
 import time
 import urllib.request
 from collections import defaultdict
@@ -35,6 +36,27 @@ def parse(source, html):
     return {name: round(median(vals), 2) for name, vals in scores.items()}
 
 
+def _fetch_html(url: str, timeout: int = 12) -> str:
+    ua = "OpenCode-Zenith/1.0 (public benchmark metadata)"
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": ua})
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.read(5_000_000).decode("utf-8", "replace")
+    except OSError as exc:
+        try:
+            out = subprocess.run(
+                ["curl", "-fsSL", "-m", str(timeout), "-A",
+                 "Mozilla/5.0 (X11; Linux x86_64) OpenCode-Zenith/1.0", url],
+                capture_output=True, text=True, timeout=timeout + 5,
+                stdin=subprocess.DEVNULL, **oclib.NO_WINDOW,
+            )
+            if out.returncode == 0 and out.stdout:
+                return out.stdout[:5_000_000]
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise exc
+
+
 def public_scores(old, now):
     result = {}
     for source, url in SOURCES.items():
@@ -42,9 +64,7 @@ def public_scores(old, now):
             result[source] = old[source]
             continue
         try:
-            request = urllib.request.Request(url, headers={"User-Agent": "OpenCode-Zenith/1.0 (public benchmark metadata)"})
-            with urllib.request.urlopen(request, timeout=12) as response:
-                scores = parse(source, response.read(5_000_000).decode())
+            scores = parse(source, _fetch_html(url, timeout=12))
             if len(scores) < 5:
                 raise ValueError("incomplete leaderboard")
             result[source] = dict(at=now, scores=scores)
@@ -58,7 +78,7 @@ def public_scores(old, now):
 NON_CHAT_RE = re.compile(r"(?i)(content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen|omni-image|imagen|flux|veo|seedance)")
 
 
-def classify(model, meta=None, local_models=(), non_free_models=None):
+def classify(model, meta=None, local_models=(), non_free_models=None, excluded_models=None):
     """One automatic free/paid decision per catalog model.
 
     Free means positive evidence only: an operator local model, an
@@ -66,22 +86,29 @@ def classify(model, meta=None, local_models=(), non_free_models=None):
     models.dev pricing both inputs at an explicit zero. Declared or budgeted
     providers are not evidence of free, and a missing or one-sided price is
     unknown, not zero — both are paid. An exact nonFreeModels entry wins
-    over every other evidence, variants included. These labels are
-    advisory: the runtime checks the routing policy separately
-    (oclib.route_allowed). With no non_free_models argument the on-disk
-    routing policy supplies the exceptions, as before.
+    over every other evidence, variants included; excludedModels are skipped
+    outright so they never enter free or paid lists.
     """
     if not isinstance(model, str):
         return "skip"
     base = model.partition("#")[0]
     if "/" not in base or NON_CHAT_RE.search(model):
         return "skip"
+    pol = None
+    if excluded_models is None:
+        pol = oclib.routing_policy()
+        excluded_models = pol.get("excludedModels", [])
+    if oclib._listed(model, excluded_models):
+        return "skip"
     if non_free_models is None:
-        non_free_models = oclib.routing_policy().get("nonFreeModels", [])
+        pol = pol if pol is not None else oclib.routing_policy()
+        non_free_models = pol.get("nonFreeModels", [])
     nonfree_set = set(non_free_models or ())
     if model in nonfree_set or base in nonfree_set:
         return "paid"
-    if oclib.is_free(model, {"localModels": list(local_models or ()), "nonFreeModels": sorted(nonfree_set)}):
+    if oclib.is_free(model, {"localModels": list(local_models or ()),
+                             "nonFreeModels": sorted(nonfree_set),
+                             "excludedModels": list(excluded_models or ())} ):
         return "free"
     entry = (meta or {}).get(model) or (meta or {}).get(base) or {}
     costs = (entry.get("cost_input"), entry.get("cost_output"))
@@ -93,9 +120,13 @@ def classify(model, meta=None, local_models=(), non_free_models=None):
 def rank_catalog(catalog, sources, policy, meta=None):
     ranked, unknown, free = [], [], []
     policy = policy or {}
+    excluded = policy.get("excludedModels", [])
     for model in sorted(set(catalog)):
+        if oclib._listed(model, excluded):
+            continue
         cls = classify(model, meta, local_models=policy.get("localModels", []),
-                       non_free_models=policy.get("nonFreeModels", []) + policy.get("paidModels", []))
+                       non_free_models=policy.get("nonFreeModels", []) + policy.get("paidModels", []),
+                       excluded_models=excluded)
         if cls == "skip":
             continue
         if cls == "free":
@@ -167,7 +198,8 @@ def refresh():
     ranked, unknown, detected_free = rank_catalog(catalog, sources, policy, meta)
     free = set(detected_free)
     # Only observe actual Go work; no subscription benchmarks.
-    monitored = free | {m for m in policy.get("goModels", []) if m in catalog}
+    excluded = policy.get("excludedModels", [])
+    monitored = free | {m for m in policy.get("goModels", []) if m in catalog and not oclib._listed(m, excluded)}
     try:
         db = sqlite3.connect(f"file:{oclib.OPENCODE_DB}?mode=ro", uri=True, timeout=2)
         try:

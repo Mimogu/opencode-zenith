@@ -8,7 +8,11 @@ const CAL_FILE = new URL("../../memory-calibration.json", import.meta.url);
 export const EMBED_MODEL = process.env.OPENCODE_EMBED_MODEL
   || (() => { try { return JSON.parse(fs.readFileSync(CAL_FILE, "utf-8"))._active; } catch { return ""; } })()
   || "embeddinggemma";
-const URL_BASE = process.env.OLLAMA_HOST ? `http://${process.env.OLLAMA_HOST.replace(/^https?:\/\//, "")}` : "http://127.0.0.1:11434";
+export function ollamaBaseUrl() {
+  const host = process.env.OLLAMA_HOST;
+  if (!host) return "http://127.0.0.1:11434";
+  return /^https?:\/\//i.test(host) ? host.replace(/\/+$/, "") : `http://${host.replace(/\/+$/, "")}`;
+}
 // short: the model (~620 MB for embeddinggemma) leaves RAM 20 min after OpenCode stops using it, e.g. while gaming
 const KEEP_ALIVE = "20m";
 // (query, document) prefixes each model was trained with; keep in sync with PREFIXES in lib/agy_recall.py
@@ -57,7 +61,7 @@ export const fromBlob = (b) => {
 async function call(inputs, timeoutMs) {
   if (Date.now() < downUntil) return null;
   try {
-    const res = await fetch(`${URL_BASE}/api/embed`, {
+    const res = await fetch(`${ollamaBaseUrl()}/api/embed`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ model: EMBED_MODEL, input: inputs, keep_alive: KEEP_ALIVE, truncate: true }),
@@ -115,7 +119,7 @@ export async function embedDocs(texts, timeoutMs = 30_000, batch = 8) {
 
 async function reachable(timeoutMs = 600) {
   try {
-    return (await fetch(`${URL_BASE}/api/version`, { signal: AbortSignal.timeout(timeoutMs) })).ok;
+    return (await fetch(`${ollamaBaseUrl()}/api/version`, { signal: AbortSignal.timeout(timeoutMs) })).ok;
   } catch {
     return false;
   }

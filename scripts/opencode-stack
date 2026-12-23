@@ -112,7 +112,21 @@ unload_ollama_embed() {
     fi
 }
 
+# camofox needs the Camoufox browser in ~/.cache/camoufox; a cache cleanup removes it and every camofox
+# tab then fails with HTTP 500 (2026-11-18: an agent spent 10 min and re-downloaded 663 MB mid-task).
+# Tell the user once per boot instead of downloading on our own.
+camoufox_check() {
+    [[ " ${UNITS[*]} " == *" camofox-browser.service "* ]] || return 0
+    [ -f "$HOME/.cache/camoufox/version.json" ] && return 0
+    local flag="/run/user/$(id -u)/opencode-camoufox-missing.told"
+    [ -e "$flag" ] && return 0
+    touch "$flag" 2>/dev/null || true
+    command -v notify-send >/dev/null 2>&1 && notify-send -a OpenCode "camofox browser missing" \
+        "~/.cache/camoufox was cleared, so the camofox stealth browser cannot start. To restore it (663 MB): cd ~/.local/opt/camofox-browser && npm run fetch-bin" 2>/dev/null || true
+}
+
 cmd_up() {
+    camoufox_check
     [ "${#UNITS[@]}" -eq 0 ] && return 0
     all_up && return 0
     systemctl --user start "${UNITS[@]}" 2>/dev/null || true

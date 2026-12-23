@@ -11,7 +11,6 @@ Rows dated in the future (test runs with a fake clock) are dropped.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import shutil
@@ -24,23 +23,24 @@ sys.path.insert(0, CFG)
 import oclib  # noqa: E402
 import model_lab  # noqa: E402
 
-LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] \[model_lab\] (\S+) +(\S+) +(PASS|FAIL) +(?:(\d+\.\d+) +)?(\d+(?:\.\d+)?)s +(.*)$")
+LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] \[model_lab\] (\S+) +(\S+) +(PASS|PART|FAIL) +(?:(\d+\.\d+) +)?(\d+(?:\.\d+)?)s +(.*)$")
 
 
 def parse(path: str) -> list[tuple]:
     rows, now = [], datetime.now(timezone.utc)
-    for line in open(path, encoding="utf-8", errors="replace"):
-        m = LINE.match(line.rstrip("\n"))
-        if not m:
-            continue
-        local, model, task, verdict, score, latency, detail = m.groups()
-        ts = datetime.strptime(local, "%Y-%m-%d %H:%M:%S").astimezone().astimezone(timezone.utc)
-        if ts > now:
-            continue
-        passed = verdict == "PASS"
-        sc = float(score) if score is not None else (1.0 if passed else 0.0)
-        rows.append((ts.strftime("%Y-%m-%dT%H:%M:%S"), model, task, int(passed), float(latency), 0, 0, 0.0,
-                     detail.strip("'")[:500], None, sc))
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            m = LINE.match(line.rstrip("\n"))
+            if not m:
+                continue
+            local, model, task, verdict, score, latency, detail = m.groups()
+            ts = datetime.strptime(local, "%Y-%m-%d %H:%M:%S").astimezone().astimezone(timezone.utc)
+            if ts > now:
+                continue
+            passed = verdict == "PASS"
+            sc = float(score) if score is not None else (1.0 if passed else (0.5 if verdict == "PART" else 0.0))
+            rows.append((ts.strftime("%Y-%m-%dT%H:%M:%S"), model, task, int(passed), float(latency), 0, 0, 0.0,
+                         detail.strip("'")[:500], None, sc))
     return rows
 
 
@@ -60,9 +60,11 @@ def main() -> int:
     matrix = model_lab.latest_matrix(con)
     facts = model_lab.model_facts(con)
     con.close()
-    with open(oclib.LAB_RESULTS, "w", encoding="utf-8") as f:
-        json.dump({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "rebuilt_from_log": True, "quota_hit": False,
-                   "spent": 0, "plans": {}, "scores": model_lab.scores_from_matrix(matrix), "facts": facts}, f, indent=2)
+    oclib.atomic_write_json(
+        oclib.LAB_RESULTS,
+        {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "rebuilt_from_log": True, "quota_hit": False,
+         "spent": 0, "plans": {}, "scores": model_lab.scores_from_matrix(matrix), "facts": facts},
+    )
     print(f"wrote {oclib.LAB_DB} and {oclib.LAB_RESULTS}")
     return 0
 

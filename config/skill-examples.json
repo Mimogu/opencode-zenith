@@ -1022,5 +1022,113 @@
    "C# collision shapes aren't updating properly when I modify voxels with VoxelTool at runtime",
    "¿Cómo puedo usar VoxelLodTerrain para generar un planeta procedural grande sin perder rendimiento?"
   ]
+ },
+ "prompt-architect": {
+  "hash": "cddd72b6afe1edcf",
+  "examples": [
+   "Design a production system prompt for an autonomous SQL triage agent with strict JSON output schemas and injection guardrails.",
+   "Write an agent persona and instruction prompt from scratch for a customer refund classifier that never hallucinates policy rules.",
+   "Help me architect a multi-step task prompt template with XML input delimiters and explicit unknown-data escape hatches.",
+   "Draft a crisp system prompt for a smaller open-weight model with step-by-step decision rules and a verification self-check."
+  ]
+ },
+ "prompt-optimizer": {
+  "hash": "2521c5ff4cfdcb24",
+  "examples": [
+   "Audit and compress our bloated 2,500-token system prompt by 50% without losing any of its edge-case safety constraints.",
+   "My existing agent prompt keeps ignoring the formatting rules halfway through long inputs—debug why and rewrite it.",
+   "Optimize this classification prompt to eliminate contradictory instructions and add a 5-case evaluation rubric.",
+   "Tighten this verbose prompt so it stops hallucinating when fields are missing from the user payload."
+  ]
+ },
+ "visual-media-prompting": {
+  "hash": "b68b801f7944438c",
+  "examples": [
+   "Craft a detailed Flux image prompt for a rain-soaked Tokyo alley at dusk with 35mm shallow depth of field and neon rim lighting.",
+   "Help me write a timestamped 8-second Veo text-to-video prompt with coherent camera dolly motion and realistic water physics.",
+   "Refine my bland image-to-video prompt for Seedance so the cloth physics, lighting continuity, and camera settle feel cinematic.",
+   "Write a high-precision Nano Banana prompt for an editorial product shot on wet basalt with clean negative space for 9:16 framing."
+  ]
+ },
+ "model-routing-economy": {
+  "hash": "ff49686389b33654",
+  "examples": [
+   "How should we structure tiered model routing and subagent delegation so we stop burning flagship Opus quota on file discovery?",
+   "Help me right-size model tiers and thinking effort levels across codebase scouting, routine edits, and hard security audits.",
+   "Design a fan-out subagent strategy using flash models for log scanning while reserving our top reasoning model for synthesis.",
+   "Audit our multi-agent workflow for model routing economy so routine CRUD tasks do not drain our premium subscription cap."
+  ]
+ },
+ "prompt-cache-engineering": {
+  "hash": "83a0a712a2306a64",
+  "examples": [
+   "Our Anthropic prompt-cache read ratio drops to 0% on step 2 of every agent turn—help me find the cache-buster in our request payload.",
+   "Restructure our system prompt, tool schemas, and dynamic timestamps for static-first ordering so prefix caching hits 85%+.",
+   "Why is pruning old tool outputs on every single turn destroying our provider prompt-cache savings, and how should we chunk it?",
+   "Optimize our multi-turn agent harness for prompt-cache engineering so tool schema churn stops invalidating the cached prefix."
+  ]
+ },
+ "token-budget-playbook": {
+  "hash": "697b67683030de5c",
+  "examples": [
+   "Our coding sessions keep burning through 200k tokens in ten turns—give me concrete workflow rules to cut round-trips and shrink tool outputs.",
+   "How do I batch parallel reads, chain shell checks, and delegate noisy exploration so my context window does not bloat?",
+   "Audit why my agentic debugging loop is wasting quota re-reading full files and dumping huge build logs into context.",
+   "Set up a token-budget playbook for our team AGENTS.md so agents search line ranges instead of dumping whole modules."
+  ]
+ },
+ "incident-triage": {
+  "hash": "94c736c242556d47",
+  "examples": [
+   "Production checkout API started returning 502s five minutes ago after a config push—run rapid log-first incident triage and isolate the trigger.",
+   "We have a live SEV-1 service degradation with spiking gateway timeouts; help me correlate systemd, proxy, and DB logs from the last 10 minutes.",
+   "Triage this failing deployment pipeline outage: separate the immediate trigger from the underlying root cause and check shared-port blast radius.",
+   "Our background worker keeps crash-looping in staging right after rotating credentials—walk through fast evidence collection and safe rollback."
+  ]
+ },
+ "problem-decomposition": {
+  "hash": "453587d84496f0a1",
+  "examples": [
+   "This multi-service billing rewrite is super ambiguous—help me clarify invariants and slice it into risk-ordered vertical milestones before we code.",
+   "Decompose this vague offline-sync epic into 5 small, end-to-end verifiable milestones tackling the highest-uncertainty storage contract first.",
+   "Before jumping into implementation on this cross-platform plugin architecture, let us pin down constraints, unknowns, and a 2-minute de-risking spike.",
+   "Break down our monolithic auth migration into vertical slices with explicit non-regression invariants and concrete completion checks."
+  ]
+ },
+ "shell-automation": {
+  "hash": "11e2b5f1fb71e94d",
+  "examples": [
+   "Write an idempotent Bash automation script with set -euo pipefail, atomic temp-file replacement, and a --dry-run flag for rotating config backups.",
+   "Harden this messy shell wrapper script so spaces in filenames do not break quoting, non-interactive CLIs get </dev/null, and reruns never duplicate lines.",
+   "Build a safe cron job automation script in Bash and Python that bounds log output and validates target directories before pruning old artifacts.",
+   "Review my deployment shell automation script for quoting bugs, unguarded rm -rf expansions, and missing pipefail error handling."
+  ]
+ },
+ "technical-writing": {
+  "hash": "c02fcdc84b1805c5",
+  "examples": [
+   "Draft a crisp Architecture Decision Record (ADR) comparing SQLite WAL vs Postgres for our local-first telemetry store, including trade-offs.",
+   "Write an on-call operational runbook for Redis failover with fast triage commands, mitigation steps, verification checks, and rollback criteria.",
+   "Polish our developer API guide using the inverted-pyramid structure: working quickstart at the top, scannable tables, and zero filler prose.",
+   "Author an engineering RFC for our new webhook retry protocol with clear problem context, concrete payload examples, and migration impact."
+  ]
+ },
+ "anime-fight-directing": {
+  "hash": "69f17a30deebbd55",
+  "examples": [
+   "Choreograph a lethal 1v1 2D theatrical sakuga sword duel with tame-and-tsume smear frames, hit-stop impact flashes, and back-and-forth parries.",
+   "Stage a 3-hero vs. colossal boss anime fight where the boss actively tears up the arena and the heroes chain wind-into-lightning relay counters.",
+   "Fix my anime battle choreography storyboard so characters stop standing in place casting solo attacks and follow a 4-step lethal exchange loop.",
+   "Direct seamless 180-degree screen-direction cuts and elemental wipe transitions across chapters for a high-speed 2D sakuga duel."
+  ]
+ },
+ "kling-t2v-cinematography": {
+  "hash": "685dd8bc1c414501",
+  "examples": [
+   "Write a Kling 4.5 pure text-to-video multi-shot prompt with native timestamps and ufotable-grade 2D linework that avoids slow-motion drift.",
+   "Structure a 60-second multi-chapter Kling 3.0 T2V anime action sequence with locked Line-1 style anchors and whip-pan camera verbs.",
+   "Why do my Kling 4.5 anime action clips warp backgrounds and turn into floaty slow-mo? Rewrite the prompt with proper kinetic camera verbs.",
+   "Convert this 3-beat sakuga clash into a timestamped Kling T2V cinematography prompt with rapid lateral tracking dolly and impact flashes."
+  ]
  }
 }

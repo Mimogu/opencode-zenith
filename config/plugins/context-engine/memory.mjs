@@ -2,6 +2,8 @@
 // vectors and episodes; this module keeps them in RAM and answers in ~1 ms
 // plus one cached query embedding.
 import fs from "fs";
+import os from "os";
+import path from "path";
 import { Database } from "bun:sqlite";
 import { embedQuery, dot, fromBlob, EMBED_MODEL } from "./embed.mjs";
 import { tokenize, KeywordIndex } from "./keywords.mjs";
@@ -32,7 +34,7 @@ const clip = (s, n) => {
   return t.length <= n ? t : t.slice(0, n - 1) + "…";
 };
 
-const GENERIC_DIRS = new Set(["", "home", "mimogu", "tmp", "var", "users", "desktop", "documents", "downloads", "projects"]);
+const GENERIC_DIRS = new Set(["", "home", path.basename(os.homedir()).toLowerCase(), "tmp", "var", "users", "desktop", "documents", "downloads", "projects"]);
 const dirBase = (d) => {
   const s = String(d || "").replace(/[\\/]+$/, "");
   const b = s.split(/[\\/]/).pop()?.toLowerCase() || "";

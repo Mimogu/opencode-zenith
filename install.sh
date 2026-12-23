@@ -235,7 +235,7 @@ if [ -z "$OC_VER" ] || [ "${OC_MAJOR:-0}" -lt 2 ]; then
   fi
 else
   # Zenith is tested on this OpenCode version; older 2.x installs are brought up to it
-  OC_TESTED="2.6.1"
+  OC_TESTED="2.6.7"
   if [ "$OC_VER" != "$OC_TESTED" ] && [ "$(printf '%s\n%s\n' "$OC_VER" "$OC_TESTED" | sort -V | head -n 1)" = "$OC_VER" ]; then
     OC_PATH="$(readlink -f "$(command -v opencode)" 2>/dev/null || command -v opencode)"
     if [[ "$OC_PATH" == /usr/* || "$OC_PATH" == /opt/* ]]; then
@@ -443,27 +443,24 @@ fi
 
 # 4. Helper scripts & libraries
 mkdir -p "${HOME}/.local/bin" "${HOME}/.local/lib"
-for name in zenith-cache zenith-cache-test zenith-doctor zenith-usage; do
-  if [ ! -e "$HOME/.local/bin/$name" ] && [ ! -L "$HOME/.local/bin/$name" ]; then
-    ln -s "$CONFIG_DIR/bin/$name" "$HOME/.local/bin/$name"
+for tool_path in "$CONFIG_DIR/bin/"*; do
+  [ -f "$tool_path" ] && chmod +x "$tool_path" 2>/dev/null || true
+done
+for name in see doc-audit email-check oc-approve oc-lessons oc-skills undo-list zenith-cache zenith-cache-test zenith-doctor zenith-usage browser-ctl; do
+  src_bin="$CONFIG_DIR/bin/$name"
+  dest_bin="$HOME/.local/bin/$name"
+  [ -f "$src_bin" ] || continue
+  chmod +x "$src_bin"
+  if [ -L "$dest_bin" ]; then
+    if [ "$(readlink -m "$dest_bin")" != "$src_bin" ]; then
+      echo "  [!] Preserving existing $name link: $dest_bin"
+    fi
+  elif [ ! -e "$dest_bin" ] || { [ "$name" = "browser-ctl" ] && [ -f "$dest_bin" ] && grep -q '^"""browser-ctl: find the browsers installed' "$dest_bin"; }; then
+    ln -sfnT "$src_bin" "$dest_bin"
+  else
+    echo "  [!] Preserving existing $name: $dest_bin"
   fi
 done
-if [ -x "$CONFIG_DIR/bin/undo-list" ] && [ ! -e "$HOME/.local/bin/undo-list" ] && [ ! -L "$HOME/.local/bin/undo-list" ]; then
-  ln -s "$CONFIG_DIR/bin/undo-list" "$HOME/.local/bin/undo-list"
-fi
-browser="$HOME/.local/bin/browser-ctl"
-if [ -f "$CONFIG_DIR/bin/browser-ctl" ]; then
-  chmod +x "$CONFIG_DIR/bin/browser-ctl"
-  if [ -L "$browser" ]; then
-    if [ "$(readlink -m "$browser")" != "$CONFIG_DIR/bin/browser-ctl" ]; then
-      echo "  [!] Preserving existing browser-ctl link: $browser"
-    fi
-  elif [ ! -e "$browser" ] || { [ -f "$browser" ] && grep -q '^"""browser-ctl: find the browsers installed' "$browser"; }; then
-    ln -sfnT "$CONFIG_DIR/bin/browser-ctl" "$browser"
-  else
-    echo "  [!] Preserving existing browser-ctl: $browser"
-  fi
-fi
 if [ -f "${SCRIPT_DIR}/scripts/opencode-stack" ]; then
   cp "${SCRIPT_DIR}/scripts/opencode-stack" "${HOME}/.local/bin/"
   chmod +x "${HOME}/.local/bin/opencode-stack"
@@ -562,17 +559,26 @@ if [ ! -f "$CONFIG_ENV" ]; then
   cp "${SCRIPT_DIR}/.env.example" "$CONFIG_ENV"
   echo "  [+] Generated new free-models.env from template."
 fi
+chmod 600 "$CONFIG_ENV" 2>/dev/null || true
 
 if has_cmd omniroute; then
-  for _ in 1 2 3 4 5; do
+  for _ in $(seq 1 20); do
     if curl -s -m 1 http://127.0.0.1:20128/ >/dev/null 2>&1; then
       break
     fi
     sleep 1
   done
   if ! curl -s -m 1 http://127.0.0.1:20128/ >/dev/null 2>&1; then
-    nohup omniroute serve --no-open >/dev/null 2>&1 &
-    sleep 2
+    omni_unit_state="$(has_cmd systemctl && systemctl --user is-active omniroute.service 2>/dev/null || true)"
+    if [ "$omni_unit_state" != "active" ] && [ "$omni_unit_state" != "activating" ]; then
+      nohup omniroute serve --no-open >/dev/null 2>&1 &
+      for _ in $(seq 1 15); do
+        if curl -s -m 1 http://127.0.0.1:20128/ >/dev/null 2>&1; then
+          break
+        fi
+        sleep 1
+      done
+    fi
   fi
 fi
 
@@ -612,7 +618,7 @@ def update_key(k, v):
     global content
     pat = re.compile(rf'^{k}=.*$', re.M)
     if pat.search(content):
-        content = pat.sub(f'{k}={v}', content)
+        content = pat.sub(lambda _: f'{k}={v}', content)
     else:
         content += f'\n{k}={v}\n'
 
@@ -771,10 +777,13 @@ if is_interactive:
 else:
     print('  [✓] Existing free-models.env preserved (your API keys are safe).')
 
-# Write updated keys back to free-models.env
+# Write updated keys back to free-models.env with strict 0600 permissions
 if content:
-    with open(config_env, 'w', encoding='utf-8') as f:
+    fd = os.open(config_env, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(content)
+if os.path.isfile(config_env):
+    os.chmod(config_env, 0o600)
 
 # If NVIDIA_API_KEY was skipped and opencode.json still defaults to nvidia/*,
 # switch default model to a working free model so the first turn doesn't 401.
@@ -861,10 +870,29 @@ for dir in "$HOME/.local/bin" "$HOME/.npm-global/bin" "$HOME/.bun/bin" "$HOME/.o
   end
 end
 if test -r "$HOME/.config/opencode/free-models.env"
-  for line in (string match -r '^[A-Za-z_][A-Za-z0-9_]*=.+' < "$HOME/.config/opencode/free-models.env")
-    set -l kv (string split -m1 '=' -- $line)
-    set -gx $kv[1] $kv[2]
-  end
+  while read -l raw_line
+    set -l line (string trim -- $raw_line)
+    if test -z "$line"; or string match -qr '^#' -- "$line"
+      continue
+    end
+    set line (string replace -r '^export\s+' '' -- "$line")
+    if not string match -qr '^[A-Za-z_][A-Za-z0-9_]*=' -- "$line"
+      continue
+    end
+    set -l kv (string split -m1 '=' -- "$line")
+    set -l k $kv[1]
+    set -l v (string trim -- $kv[2])
+    if string match -qr '^"[^"]*"(\s+#.*)?$' -- "$v"
+      set v (string replace -r '^"([^"]*)"(?:\s+#.*)?$' '$1' -- "$v")
+    else if string match -qr "^'[^']*'(\s+#.*)?\$" -- "$v"
+      set v (string replace -r "^'([^']*)'(?:\s+#.*)?\$" '$1' -- "$v")
+    else
+      set v (string trim -- (string replace -r '\s+#.*$' '' -- "$v"))
+    end
+    if test -n "$v"
+      set -gx $k "$v"
+    end
+  end < "$HOME/.config/opencode/free-models.env"
 end
 FISHEOF
   fi

@@ -18,7 +18,8 @@ P = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "
 
 def load():
     try:
-        return {d: t for d, t in json.load(open(P)).items() if t > time.time() * 1000}
+        with open(P, encoding="utf-8") as f:
+            return {d: t for d, t in json.load(f).items() if t > time.time() * 1000}
     except Exception:
         return {}
 
@@ -32,7 +33,7 @@ def main(a):
             print("no standing approvals: every publish/send is asked in chat")
         return 0
     if len(a) != 2:
-        print(__doc__.strip())
+        print((__doc__ or "").strip())
         return 2
     dom = a[0].lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").split("/")[0]
     if a[1] == "off":
@@ -48,7 +49,10 @@ def main(a):
             return 2
         cur[dom] = int((time.time() + secs) * 1000)
     os.makedirs(os.path.dirname(P), exist_ok=True)
-    json.dump(cur, open(P, "w"), indent=1)
+    tmp = f"{P}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cur, f, indent=1)
+    os.replace(tmp, P)
     return main([])
 
 

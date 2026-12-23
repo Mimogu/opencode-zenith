@@ -338,6 +338,55 @@
       "\\b(godot_voxel|voxel ?tools|voxelterrain|voxellodterrain|voxelgenerator\\w*)\\b",
       "(godot|gdscript|\\.tscn|\\.gd\\b).{0,80}\\b(voxels?|minecraft[- ]like|block world|destructible terrain|diggable)\\b",
       "\\b(voxels?|minecraft[- ]like|block world|destructible terrain|diggable)\\b.{0,80}(godot|gdscript|\\.tscn|\\.gd\\b)"
+    ],
+    "prompt-architect": [
+      "\\b(design|write|draft|build|architect|create)\\b(\\W+\\w+){0,4}\\W+(system prompts?|agent (prompts?|instructions?|personas?)|prompt templates?)\\b",
+      "\\bprompt[- ]architect\\b"
+    ],
+    "prompt-optimizer": [
+      "\\b(optimi[sz]e|compress|tighten|debug|audit|rewrite|upgrade|fix)\\b(\\W+\\w+){0,4}\\W+(system |agent |existing |my )?prompts?\\b",
+      "\\bprompts?\\b(\\W+\\w+){0,5}\\W+(hallucinat\\w*|ignor(es|ing) rules|too (long|bloated|verbose)|burns? too many tokens)\\b"
+    ],
+    "visual-media-prompting": [
+      "\\b(write|craft|refine|improve|structure)\\b(\\W+\\w+){0,5}\\W+(image|video|t2i|t2v|i2v|flux|imagen|veo|seedance|nano[- ]banana) prompts?\\b",
+      "\\bprompts? for (imagen|nano[- ]banana|flux|veo|seedance|text[- ]to[- ](image|video)|image[- ]to[- ]video)\\b"
+    ],
+    "model-routing-economy": [
+      "\\b(model[- ]routing|routing economy|right[- ]siz(e|ing) models?|tiered model routing)\\b",
+      "\\b(which|what) model tier\\b.*\\b(quota|subagents?|thinking effort)\\b",
+      "\\bsave (flagship |paid |model )?quota\\b.*\\b(routing|subagents?|tier|flash)\\b"
+    ],
+    "prompt-cache-engineering": [
+      "\\b(prompt[- ]cach(e|ing)|prefix[- ]cach(e|ing)|kv[- ]cache hit|cache[- ]bust(er|ing)|cache_read|cached prefix)\\b",
+      "\\bcache hit (rate|ratio)\\b.*\\b(prompts?|tokens?|system|tools?)\\b"
+    ],
+    "token-budget-playbook": [
+      "\\b(token[- ]budget[- ]playbook|cut token (burn|consumption|usage)|reduce (context[- ]window bloat|quota burn|turn count))\\b",
+      "\\b(burn(ing)? through|wasting|eating) (too many )?(tokens?|quota)\\b.*\\b(turns?|outputs?|reads?|session)\\b"
+    ],
+    "incident-triage": [
+      "\\b(incident[- ]triage|production (outage|incident)|sev[- ]?[012]|on[- ]call triage|service outage)\\b",
+      "\\btriage\\b(\\W+\\w+){0,4}\\W+(outage|incident|degraded service|crashing service|broken pipeline)\\b"
+    ],
+    "problem-decomposition": [
+      "\\b(problem[- ]decomposition|risk[- ]ordered milestones?|vertical slices? over horizontal|de[- ]risk first)\\b",
+      "\\bdecompose\\b(\\W+\\w+){0,5}\\W+(ambiguous|complex|multi[- ]system|vague) (problem|goal|project|epic)\\b"
+    ],
+    "shell-automation": [
+      "\\b(shell[- ]automation|idempotent (bash|shell|script)|set -euo pipefail|atomic file writes? in bash)\\b",
+      "\\b(bash|shell) automation scripts?\\b",
+      "\\b(cron job|cli wrapper) scripts?\\b.*\\b(idempoten\\w*|quoting|dry[- ]run|atomic|pipefail)\\b"
+    ],
+    "technical-writing": [
+      "\\b(technical[- ]writing|architecture decision records?|\\badrs?\\b|runbooks?|rfcs?)\\b.*\\b(write|draft|author|polish|template|doc)\\b|\\b(write|draft|author|polish)\\b(\\W+\\w+){0,4}\\W+(architecture decision records?|\\badrs?\\b|runbooks?|rfcs?|developer guides?|api guides?)\\b"
+    ],
+    "anime-fight-directing": [
+      "\\b(anime[- ]fight[- ]directing|sakuga (fight|duel|choreography|action)|anime (fight|battle|duel) choreography)\\b",
+      "\\b(choreograph|direct|stage)\\b(\\W+\\w+){0,5}\\W+(anime|2d|sakuga) (fight|duel|boss battle)\\b"
+    ],
+    "kling-t2v-cinematography": [
+      "\\b(kling[- ]t2v|kling (4\\.5|3\\.0|4\\.0)|kling (t2v|text[- ]to[- ]video|multi[- ]shot|anime|prompts?))\\b",
+      "\\b(t2v|text[- ]to[- ]video)\\b.{0,60}\\bkling\\b|\\bkling\\b.{0,60}\\b(t2v|text[- ]to[- ]video|timestamps?|cinematography)\\b"
     ]
   }
 }

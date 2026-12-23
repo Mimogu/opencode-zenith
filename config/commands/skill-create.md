@@ -5,7 +5,7 @@ agent: build
 
 # Skill Create Command
 
-Analyze git history to generate Claude Code skills: $ARGUMENTS
+Analyze git history to generate OpenCode / Agent Vault skills: $ARGUMENTS
 
 ## Your Task
 

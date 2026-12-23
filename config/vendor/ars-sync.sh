@@ -1,36 +1,37 @@
 #!/usr/bin/env bash
-# Update the vendored academic-research-skills and re-apply the local deep-research merge.
+# Update the vendored academic-research-skills and re-apply the local deep-research merge
+# into the progressive-disclosure skill vault (~/.agent-vault/skills/academic/).
 #
-#   ars-sync.sh            # pull latest, re-merge, report
+#   ars-sync.sh            # pull latest, re-merge, sync to vault, report
 #   ars-sync.sh --status   # report installed version without touching anything
-#
-# Layout:
-#   vendor/academic-research-skills   git clone (source of truth for 4 of 5 skills)
-#   skills/<name>                     symlink -> vendor/<name>   (auto-updates on pull)
-#   skills/deep-research              real directory               (vendor + local exa merge)
-#
-# Because deep-research is a real directory rather than a symlink, a bare `git pull`
-# would leave it stale and would not re-apply the merge. This script does both.
 
 set -euo pipefail
 
-VENDOR="$HOME/.config/opencode/vendor/academic-research-skills"
-SKILLS="$HOME/.config/opencode/skills"
-MERGE="$HOME/.config/opencode/vendor/merge_deep_research.py"
-SYMLINKED=(academic-paper academic-paper-reviewer academic-pipeline sr-screener)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CFG="${OPENCODE_CONFIG_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+VAULT="${OPENCODE_VAULT_DIR:-$HOME/.agent-vault}"
+VENDOR="$CFG/vendor/academic-research-skills"
+VAULT_ACADEMIC="$VAULT/skills/academic"
+MERGE="$CFG/vendor/merge_deep_research.py"
+UPSTREAM_SKILLS=(academic-paper academic-paper-reviewer academic-pipeline sr-screener)
 
 status() {
   local ver
-  ver=$(python3 -c "import json;print(json.load(open('$VENDOR/.claude-plugin/plugin.json'))['version'])" 2>/dev/null || echo "?")
+  ver=$(python3 - "$VENDOR/.claude-plugin/plugin.json" <<'PYEOF' 2>/dev/null || echo "?"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    print(json.load(f)["version"])
+PYEOF
+)
   printf 'upstream version : %s\n' "$ver"
   printf 'upstream commit  : %s\n' "$(git -C "$VENDOR" rev-parse --short HEAD 2>/dev/null || echo '?')"
   printf 'last commit date : %s\n' "$(git -C "$VENDOR" log -1 --format=%cs 2>/dev/null || echo '?')"
-  printf 'skills present   :'
-  for s in "${SYMLINKED[@]}" deep-research; do
-    [ -f "$SKILLS/$s/SKILL.md" ] && printf ' %s' "$s" || printf ' %s(MISSING)' "$s"
+  printf 'vault skills     :'
+  for s in "${UPSTREAM_SKILLS[@]}" deep-research; do
+    [ -f "$VAULT_ACADEMIC/$s/SKILL.md" ] && printf ' %s' "$s" || printf ' %s(MISSING)' "$s"
   done
   printf '\n'
-  if grep -q 'Route selection' "$SKILLS/deep-research/SKILL.md" 2>/dev/null; then
+  if grep -q 'Route selection' "$VAULT_ACADEMIC/deep-research/SKILL.md" 2>/dev/null; then
     printf 'exa merge        : applied\n'
   else
     printf 'exa merge        : NOT APPLIED — run ars-sync.sh\n'
@@ -42,17 +43,18 @@ if [[ "${1:-}" == "--status" ]]; then status; exit 0; fi
 echo "==> pulling upstream"
 git -C "$VENDOR" pull --ff-only
 
-echo "==> re-applying deep-research merge"
-python3 "$MERGE"
-
-echo "==> verifying symlinks"
-for s in "${SYMLINKED[@]}"; do
-  if [ -f "$SKILLS/$s/SKILL.md" ]; then
-    printf '  ok    %s -> %s\n' "$s" "$(readlink "$SKILLS/$s")"
-  else
-    printf '  BROKEN %s\n' "$s"; ln -sfn "$VENDOR/$s" "$SKILLS/$s"
+echo "==> syncing upstream academic skills into vault ($VAULT)"
+TMP_BUNDLE="$(mktemp -d -t ars-vault-sync-XXXXXX)"
+trap 'rm -rf "$TMP_BUNDLE"' EXIT
+for s in "${UPSTREAM_SKILLS[@]}"; do
+  if [ -d "$VENDOR/$s" ]; then
+    cp -a "$VENDOR/$s" "$TMP_BUNDLE/$s"
   fi
 done
+python3 "$CFG/vault_sync.py" "$CFG" "$TMP_BUNDLE" "$VAULT"
+
+echo "==> re-applying deep-research merge into vault"
+OPENCODE_CONFIG_DIR="$CFG" OPENCODE_VAULT_DIR="$VAULT" python3 "$MERGE"
 
 echo
 status

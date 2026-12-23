@@ -7,7 +7,7 @@
 
 ## Master User Guide & Quick Reference
 
-OpenCode is optimized for high efficiency, deterministic accuracy, and token-saving operation across both local free models (8k–32k context) and frontier cloud models. This guide covers all 213 bundled skills (`config/skills/*/SKILL.md`) — what each does, when to use it, and a copy-paste prompt.
+OpenCode is optimized for high efficiency, deterministic accuracy, and token-saving operation across both local free models (8k–32k context) and frontier cloud models. This guide covers all **290 bundled skills** (`config/skills/*/SKILL.md`) across **24 vault domains** (**8 Core** auto-loaded + **282 Vault** on-demand) — what each does, when to use it, and a copy-paste prompt.
 
 ---
 
@@ -79,12 +79,12 @@ The shipped `browser-ctl` helper (Linux: `~/.local/bin/browser-ctl`, copied by `
 
 ### 4. How to Invoke Any Skill in OpenCode (Progressive-Disclosure Vault)
 
-OpenCode Zenith bundles **213 skills** (every `config/skills/<name>/SKILL.md`) and deploys them by platform:
+OpenCode Zenith bundles **290 skills** across **24 domains** (every `config/skills/<name>/SKILL.md`) and deploys them by platform:
 
-- **Linux:** all 213 land in the progressive-disclosure vault at `~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md`, indexed by `~/.agent-vault/INDEX.md`. Only the **8 `core/` skills** are auto-loaded live (symlinks in `~/.config/opencode/skills/`): [`brainstorming`](#skill-brainstorming), [`code-review`](#skill-code-review), [`find-skills`](#skill-find-skills), [`git-workflow`](#skill-git-workflow), [`plans`](#skill-plans), [`skill-creator`](#skill-skill-creator), [`systematic-debugging`](#skill-systematic-debugging), [`verification-before-completion`](#skill-verification-before-completion). The other **205 bundled skills** are vault-only on Linux — invoke them by name and they're read on demand.
+- **Linux:** all 290 land in the progressive-disclosure vault at `~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md` across 24 domains, indexed by `~/.agent-vault/INDEX.md`. Only the **8 `core/` skills** are auto-loaded live (symlinks in `~/.config/opencode/skills/`): [`brainstorming`](#skill-brainstorming), [`code-review`](#skill-code-review), [`find-skills`](#skill-find-skills), [`git-workflow`](#skill-git-workflow), [`plans`](#skill-plans), [`skill-creator`](#skill-skill-creator), [`systematic-debugging`](#skill-systematic-debugging), [`verification-before-completion`](#skill-verification-before-completion). The other **282 bundled skills** are vault-only on Linux — invoke them by name and they're read on demand.
 - **Windows:** the same vault layout; the eight core folders are copied if symlinks are unavailable.
 
-**Your own skills:** the 213 count excludes personal additions. Updates replace same-named bundled copies and remove retired folders listed in `config/retired-skills.txt` from the live skill directory, preserving retired skill symlinks. Linux archives old `image-gen` and `video-gen` vault copies under `~/.agent-vault/retired-*`. Back up any customized vault files separately before updating.
+**Your own skills:** the 290 count excludes personal additions. Updates replace same-named bundled copies and remove retired folders listed in `config/retired-skills.txt` from the live skill directory, preserving retired skill symlinks. Linux archives old `image-gen` and `video-gen` vault copies under `~/.agent-vault/retired-*`. Back up any customized vault files separately before updating.
 
 **To invoke a skill:** mention `@skill-name` and the request. The skill router locates its `SKILL.md` in the shared vault.
 
@@ -102,6 +102,8 @@ OpenCode Zenith bundles **213 skills** (every `config/skills/<name>/SKILL.md`) a
 10. [Autonomous Multi-Agent & Orchestration](#autonomous-multi-agent-orchestration) *(7 skills)* — Lifecycle planning, subagent task execution, prompt sharpening, and structured ideation.
 11. [Creative, Media, Gaming & 3D](#creative-media-gaming-3d) *(101 skills)* — Game design & core systems, Godot 4 + add-ons, Unity, Unreal Engine, Three.js/WebGL, voxel/Minecraft tooling, FFmpeg media editing, line-art animation, and generative art. (Image/video generation is a native tool, not a skill — see §3C.)
 12. [System, Desktop, Browser & Tooling](#system-desktop-browser-tooling) *(9 skills)* — Linux desktop control, browser automation, knowledge graphs, MCP builders, and memory tools.
+13. [Prompt Engineering, Token Efficiency, Productivity, Creative, 3D & Scientific Vault Skills](#prompt-token-productivity-creative-scientific-vault) *(54 skills)* — System prompt design & optimization, prompt caching, model routing economy, incident triage, technical writing, sakuga/Kling cinematography, Blender 3D, Minecraft modding, Remotion/HyperFrames, and scientific research.
+14. [OmniRoute Gateway & CLI Management Suite](#omniroute-gateway-cli-suite) *(45 skills)* — Complete REST API and CLI operational skills for OmniRoute combos, providers, resilience, RTK compression, caching, tunnels, and A2A orchestration.
 
 ---
 
@@ -1592,40 +1594,147 @@ OpenCode Zenith bundles **213 skills** (every `config/skills/<name>/SKILL.md`) a
 
 ---
 
+<a id="prompt-token-productivity-creative-scientific-vault"></a>
+## 13. Prompt Engineering, Token Efficiency, Productivity, Creative, 3D & Scientific Vault Skills
+
+*54 vault skills spanning prompt engineering, token & cache optimization, incident triage, technical writing, anime/Kling cinematography, Blender 3D, Minecraft modding, HyperFrames/Remotion video pipelines, visual taste, and scientific research.*
+
+### 🧭 Which One Should I Pick? (High-Signal Vault Decision Guide)
+
+| If your goal is... | Choose this skill | Copy-Paste Example Prompt |
+| :--- | :--- | :--- |
+| Designing a brand-new system prompt, agent persona, or structured task template? | [`prompt-architect`](#skill-prompt-architect) | `@prompt-architect design a system prompt for a SQL triage agent` |
+| Auditing, debugging, or compressing a bloated prompt that hallucinates or drops rules? | [`prompt-optimizer`](#skill-prompt-optimizer) | `@prompt-optimizer compress and harden this 2,500-token prompt` |
+| Crafting cinematography-grade prompts for Flux, Imagen, Nano Banana, Veo, or Seedance? | [`visual-media-prompting`](#skill-visual-media-prompting) | `@visual-media-prompting craft a 35mm neon rim-lit Flux prompt` |
+| Right-sizing model tiers, subagent fan-out, and thinking effort to save flagship quota? | [`model-routing-economy`](#skill-model-routing-economy) | `@model-routing-economy design tiered subagent routing` |
+| Maximizing provider prompt-cache hit rates (60–90% savings) and eliminating cache-busters? | [`prompt-cache-engineering`](#skill-prompt-cache-engineering) | `@prompt-cache-engineering audit why cache_read drops on step 2` |
+| Cutting session token burn, round-trips, and tool-output context bloat? | [`token-budget-playbook`](#skill-token-budget-playbook) | `@token-budget-playbook optimize our workflow for low token burn` |
+| Rapid log-first root-cause isolation for a production incident, 502 spike, or crash loop? | [`incident-triage`](#skill-incident-triage) | `@incident-triage triage why the checkout service returns 502s` |
+| Breaking an ambiguous multi-system epic into risk-ordered vertical milestones? | [`problem-decomposition`](#skill-problem-decomposition) | `@problem-decomposition slice this offline-sync epic into milestones` |
+| Writing idempotent, properly quoted Bash/Python automation scripts with atomic writes? | [`shell-automation`](#skill-shell-automation) | `@shell-automation write an idempotent backup rotation script` |
+| Authoring crisp READMEs, ADRs, RFCs, operational runbooks, or developer API guides? | [`technical-writing`](#skill-technical-writing) | `@technical-writing draft an ADR comparing SQLite WAL vs Postgres` |
+| Directing back-and-forth 2D theatrical sakuga anime duels or multi-hero boss fights? | [`anime-fight-directing`](#skill-anime-fight-directing) | `@anime-fight-directing stage a 3-hero vs colossal boss exchange` |
+| Structuring high-velocity Kling 4.5 / 3.0 pure Text-to-Video anime action with timestamps? | [`kling-t2v-cinematography`](#skill-kling-t2v-cinematography) | `@kling-t2v-cinematography write a multi-shot Kling 4.5 T2V prompt` |
+
+### Vault Skills Breakdown (54 Skills)
+
+| Skill | Vault Domain | Source Folder | What It Does |
+| :--- | :--- | :--- | :--- |
+| <a id="skill-anime-fight-directing"></a>**`anime-fight-directing`** | `media-audio` | [anime-fight-directing](../config/skills/anime-fight-directing) | Direct real, lethal, back-and-forth 2D theatrical anime fight choreography (1v1 sakuga duels and multi-hero vs. 1 colossal boss battles) with zero static solo ski... |
+| <a id="skill-api-and-interface-design"></a>**`api-and-interface-design`** | `engineering` | [api-and-interface-design](../config/skills/api-and-interface-design) | Guides stable API and interface design. Use when designing APIs, module boundaries, or any public interface. Use when creating REST or GraphQL endpoints, defining... |
+| <a id="skill-blender-animation"></a>**`blender-animation`** | `blender-3d` | [blender-animation](../config/skills/blender-animation) | Animate objects, cameras, lights, and properties in Blender — keyframes, F-curves, easing (Bezier, Linear, Sine, Bounce, Elastic), shape keys (morph targets / ble... |
+| <a id="skill-blender-image-to-3d"></a>**`blender-image-to-3d`** | `blender-3d` | [blender-image-to-3d](../config/skills/blender-image-to-3d) | Build a game-ready 3D asset in Blender from reference images (concept art, photos, turnarounds, sketches, screenshots) for any category, including characters, cre... |
+| <a id="skill-blender-modeling"></a>**`blender-modeling`** | `blender-3d` | [blender-modeling](../config/skills/blender-modeling) | Create and edit 3D meshes in Blender — primitives, hard-surface modeling, mesh operators, modifier stacks (Bevel, Subdivision, Boolean, Mirror, Array, Solidify),... |
+| <a id="skill-code-simplification"></a>**`code-simplification`** | `engineering` | [code-simplification](../config/skills/code-simplification) | Simplifies code for clarity. Use when refactoring code for clarity without changing behavior. Use when code works but is harder to read, maintain, or extend than... |
+| <a id="skill-context-engineering"></a>**`context-engineering`** | `engineering` | [context-engineering](../config/skills/context-engineering) | Optimizes agent context setup. Use when starting a new session, when agent output quality degrades, when switching between tasks, or when you need to configure ru... |
+| <a id="skill-creative-direction"></a>**`creative-direction`** | `design-creative` | [creative-direction](../config/skills/creative-direction) | Framework for escaping generic templates by committing to a distinct aesthetic archetype, diversification rules, and deliberate mood/material choices. |
+| <a id="skill-design-game-encounters"></a>**`design-game-encounters`** | `blender-3d` | [design-game-encounters](../config/skills/design-game-encounters) | Design, implement, tune, or test Three.js action-game encounters. Use for arena layout, enemy composition, spawn pacing, objectives, boss phases, reward cadence,... |
+| <a id="skill-desktop-ricing-design"></a>**`desktop-ricing-design`** | `design-creative` | [desktop-ricing-design](../config/skills/desktop-ricing-design) | Practical visual design and engineering playbook for Hyprland, Wayland, and Quickshell (end4-pC) desktop setups—balancing high-craft aesthetics with screen resolu... |
+| <a id="skill-doubt-driven-development"></a>**`doubt-driven-development`** | `engineering` | [doubt-driven-development](../config/skills/doubt-driven-development) | Subjects every non-trivial decision to a fresh-context adversarial review before it stands. Use when you want every assumption cross-examined before proceeding, w... |
+| <a id="skill-edge-tts"></a>**`edge-tts`** | `media-audio` | [edge-tts](../config/skills/edge-tts) | Text-to-speech conversion using `uvx edge-tts` for generating audio from text. Use when (1) User requests audio/voice output with the "tts" trigger or keyword. (2... |
+| <a id="skill-game-loop"></a>**`game-loop`** | `gamedev-workflows` | [game-loop](../config/skills/game-loop) | Builds a complete playable game from a short idea, or keeps playing and improving an existing game autonomously. Use for "make me a game", "surprise me with a gam... |
+| <a id="skill-game-visuals"></a>**`game-visuals`** | `gamedev-core` | [game-visuals](../config/skills/game-visuals) | Turns everyday requests for a game's look into lighting, materials, particles and rendering choices. Use for "make it feel rainy", "sparkles in the air", "wet str... |
+| <a id="skill-godogen-asset-gen"></a>**`godogen-asset-gen`** | `gamedev-core` | [godogen-asset-gen](../config/skills/godogen-asset-gen) | Generate assets for a game, a video or any other project: images, transparent sprites and animated GIF sprites (GPT-Image-2.6, batched at half price), textured GL... |
+| <a id="skill-godogen-engine-guide"></a>**`godogen-engine-guide`** | `gamedev-core` | [godogen-engine-guide](../config/skills/godogen-engine-guide) | Building on Godot 4 (C# or GDScript), Bevy, Babylon.js, three.js or HTML: which to choose, installing its toolchain, the project sketch, build commands, headless... |
+| <a id="skill-higgsfield-video-explainer"></a>**`higgsfield-video-explainer`** | `media-audio` | [higgsfield-video-explainer](../config/skills/higgsfield-video-explainer) | Compatibility entry for the former video explainer skill. Use when: the user explicitly invokes higgsfield-video-explainer or continues its existing workflow. NOT... |
+| <a id="skill-hyperframes"></a>**`hyperframes`** | `media-audio` | [hyperframes](../config/skills/hyperframes) | Read first to make, edit, animate or render any video with HyperFrames (HTML rendered to video), including launch films, explainers, music videos, charts, maps, v... |
+| <a id="skill-image-to-video"></a>**`image-to-video`** | `media-audio` | [image-to-video](../config/skills/image-to-video) | Animate any still image on RunComfy — this skill is a smart router that matches the user's intent to the right i2v model in the RunComfy catalog. Picks HappyHorse... |
+| <a id="skill-incident-triage"></a>**`incident-triage`** | `productivity` | [incident-triage](../config/skills/incident-triage) | Rapidly isolate root causes for broken builds, crashing services, failing pipelines, or degraded systems using log-first evidence, blast-radius checks, and safe r... |
+| <a id="skill-kling-t2v-cinematography"></a>**`kling-t2v-cinematography`** | `media-audio` | [kling-t2v-cinematography](../config/skills/kling-t2v-cinematography) | Structure high-velocity, silky-smooth pure Text-to-Video (T2V) prompts for Kling 4.5 / Kling 3.0 theatrical 2D anime action with native multi-shot timestamps and... |
+| <a id="skill-minecraft-datapack"></a>**`minecraft-datapack`** | `minecraft` | [minecraft-datapack](../config/skills/minecraft-datapack) | Create, edit, and debug vanilla Minecraft 26.x and 1.21.x datapacks, including functions, advancements, recipes, loot tables, predicates, tags, and pack metadata.... |
+| <a id="skill-minecraft-modding"></a>**`minecraft-modding`** | `minecraft` | [minecraft-modding](../config/skills/minecraft-modding) | Create, modify, debug, or migrate Minecraft mods for current NeoForge or Fabric 26.x, legacy 1.21.x, and Forge 1.20.1. Use for loader-based gameplay code and asse... |
+| <a id="skill-minecraft-resource-pack"></a>**`minecraft-resource-pack`** | `minecraft` | [minecraft-resource-pack](../config/skills/minecraft-resource-pack) | Create and debug Minecraft 26.x and 1.21.x resource packs, including pack metadata, textures, models, blockstates, item definitions, sounds, fonts, animations, an... |
+| <a id="skill-model-routing-economy"></a>**`model-routing-economy`** | `token-efficiency` | [model-routing-economy](../config/skills/model-routing-economy) | Right-size AI models, thinking effort levels, and subagent delegation to minimize quota burn while reserving flagship reasoning models for high-leverage decisions. |
+| <a id="skill-motion-doctrine"></a>**`motion-doctrine`** | `media-audio` | [motion-doctrine](../config/skills/motion-doctrine) | GATEWAY — load FIRST before composing any HyperFrames animation or video. The high-level motion law that makes a multi-scene video feel like ONE continuous camera... |
+| <a id="skill-problem-decomposition"></a>**`problem-decomposition`** | `productivity` | [problem-decomposition](../config/skills/problem-decomposition) | Break complex, ambiguous goals into minimal, verifiable, risk-ordered milestones with explicit invariants and clear completion criteria before execution. |
+| <a id="skill-prompt-architect"></a>**`prompt-architect`** | `prompt-engineering` | [prompt-architect](../config/skills/prompt-architect) | Design top-tier system prompts, agent instructions, and complex task prompts with crisp structure, explicit constraints, output schemas, failure guards, and model... |
+| <a id="skill-prompt-cache-engineering"></a>**`prompt-cache-engineering`** | `token-efficiency` | [prompt-cache-engineering](../config/skills/prompt-cache-engineering) | Structure system prompts, tool catalogs, and multi-turn agent workflows to maximize provider prompt-cache hit rates and cut input token costs by 60–90%. |
+| <a id="skill-prompt-optimizer"></a>**`prompt-optimizer`** | `prompt-engineering` | [prompt-optimizer](../config/skills/prompt-optimizer) | Audit, debug, compress, and iteratively upgrade existing AI prompts to improve accuracy, reliability, edge-case handling, and token efficiency. |
+| <a id="skill-remotion-best-practices"></a>**`remotion-best-practices`** | `media-audio` | [remotion-best-practices](../config/skills/remotion-best-practices) | Router for all Remotion skills |
+| <a id="skill-remotion-create"></a>**`remotion-create`** | `media-audio` | [remotion-create](../config/skills/remotion-create) | Create a new Remotion video |
+| <a id="skill-remotion-markup"></a>**`remotion-markup`** | `media-audio` | [remotion-markup](../config/skills/remotion-markup) | Content, animation and effects best practices |
+| <a id="skill-remotion-render"></a>**`remotion-render`** | `media-audio` | [remotion-render](../config/skills/remotion-render) | Export a Remotion video, still image, or editable OpenTimelineIO timeline |
+| <a id="skill-remotion-studio"></a>**`remotion-studio`** | `media-audio` | [remotion-studio](../config/skills/remotion-studio) | Preview a Remotion video |
+| <a id="skill-research-deep"></a>**`research-deep`** | `academic` | [research-deep](../config/skills/research-deep) | Read research outline, launch independent agent for each item for deep research. Disable task output. |
+| <a id="skill-research-lookup"></a>**`research-lookup`** | `academic` | [research-lookup](../config/skills/research-lookup) | Compiles current scholarly evidence for a scientific manuscript or research brief when the user explicitly asks to gather literature, references, background evide... |
+| <a id="skill-research-report"></a>**`research-report`** | `academic` | [research-report](../config/skills/research-report) | Summarize deep research results into markdown report, cover all fields, skip uncertain values. |
+| <a id="skill-reverse-any-video"></a>**`reverse-any-video`** | `media-audio` | [reverse-any-video](../config/skills/reverse-any-video) | Rebuild any video file as an editable HyperFrames project - motion graphics, talking heads, live action or AI-generated footage - checked against the original fra... |
+| <a id="skill-scientific-brainstorming"></a>**`scientific-brainstorming`** | `academic` | [scientific-brainstorming](../config/skills/scientific-brainstorming) | Facilitates evidence-aware scientific ideation with independent generation, structured discussion, explicit assumptions, transparent evaluation, adversarial revie... |
+| <a id="skill-scientific-critical-thinking"></a>**`scientific-critical-thinking`** | `academic` | [scientific-critical-thinking](../config/skills/scientific-critical-thinking) | Evaluates scientific claims and evidence quality. Applies to experimental design validity, biases and confounders, statistical interpretation, evidence grading fr... |
+| <a id="skill-scientific-slides"></a>**`scientific-slides`** | `academic` | [scientific-slides](../config/skills/scientific-slides) | Builds slide decks and presentations for research talks. Used for making PowerPoint slides, conference presentations, seminar talks, research presentations, thesi... |
+| <a id="skill-scientific-visualization"></a>**`scientific-visualization`** | `academic` | [scientific-visualization](../config/skills/scientific-visualization) | Creates and audits truthful, accessible, publication-ready scientific figures with Matplotlib, Seaborn, or Plotly. Use it for figure design, multi-panel layouts,... |
+| <a id="skill-scientific-writing"></a>**`scientific-writing`** | `academic` | [scientific-writing](../config/skills/scientific-writing) | Drafts, revises, and audits scientific manuscripts or reports with explicit evidence provenance, reporting-guideline coverage, authorship accountability, confiden... |
+| <a id="skill-seedance-v2"></a>**`seedance-v2`** | `media-audio` | [seedance-v2](../config/skills/seedance-v2) | Generate cinematic short-form video with ByteDance Seedance 2.0 Pro on RunComfy. Documents Seedance 2.0 Pro's strengths (multi-modal references — up to 9 images,... |
+| <a id="skill-shell-automation"></a>**`shell-automation`** | `productivity` | [shell-automation](../config/skills/shell-automation) | Write safe, idempotent, token-efficient Bash and Python automation scripts with strict error handling, proper quoting, atomic writes, and bounded output. |
+| <a id="skill-statistical-analysis"></a>**`statistical-analysis`** | `academic` | [statistical-analysis](../config/skills/statistical-analysis) | Guided statistical analysis for research data - test selection, assumption checking, effect sizes, power analysis, Bayesian alternatives, and APA-formatted report... |
+| <a id="skill-story-sense"></a>**`story-sense`** | `blender-3d` | [story-sense](../config/skills/story-sense) | Diagnose what any story needs regardless of its current state. This skill should be used when a writer is stuck, evaluating story problems, when narrative feels b... |
+| <a id="skill-technical-writing"></a>**`technical-writing`** | `productivity` | [technical-writing](../config/skills/technical-writing) | Write clear, scannable, high-signal technical documentation including READMEs, ADRs, RFCs, runbooks, changelogs, and API guides. |
+| <a id="skill-token-budget-playbook"></a>**`token-budget-playbook`** | `token-efficiency` | [token-budget-playbook](../config/skills/token-budget-playbook) | Concrete strategies to minimize token consumption, context-window bloat, and quota burn during agentic coding and research sessions without sacrificing quality. |
+| <a id="skill-video-edit"></a>**`video-edit`** | `media-audio` | [video-edit](../config/skills/video-edit) | Edit existing video on RunComfy — this skill is a smart router that matches the user's intent to the right edit model in the RunComfy catalog. Picks Wan 2.7 Edit-... |
+| <a id="skill-visual-design-taste"></a>**`visual-design-taste`** | `design-creative` | [visual-design-taste](../config/skills/visual-design-taste) | Core visual design principles, perceptual color theory, typography hierarchy, negative space, and anti-slop critique rubric for judging and crafting high-craft in... |
+| <a id="skill-visual-media-prompting"></a>**`visual-media-prompting`** | `prompt-engineering` | [visual-media-prompting](../config/skills/visual-media-prompting) | Craft high-precision prompts for AI image and video generation models (Imagen, Nano Banana, Flux, Kling, Veo, Seedance) using cinematography, lighting, compositio... |
+| <a id="skill-web-game-playtest"></a>**`web-game-playtest`** | `gamedev-workflows` | [web-game-playtest](../config/skills/web-game-playtest) | Playtests a browser game through real inputs and verifies the result with screenshots, game state and browser errors. Use for a playable web build, a canvas smoke... |
+
 ---
 
-## 13. Newly Added Animation, Gaming, Scientific & Engineering Skills
+<a id="omniroute-gateway-cli-suite"></a>
+## 14. OmniRoute Gateway & CLI Management Suite
 
-| Skill | Vault Domain | Source Folder | Upstream Repository | What It Does |
-| :--- | :--- | :--- | :--- | :--- |
-| <a id="skill-api-and-interface-design"></a>**`api-and-interface-design`** | `engineering` | [api-and-interface-design](../config/skills/api-and-interface-design) | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Guides stable API and interface design. Use when designing APIs, module boundaries, or any public interface. Use when creating REST or GraphQL endp... |
-| <a id="skill-blender-image-to-3d"></a>**`blender-image-to-3d`** | `blender-3d` | [blender-image-to-3d](../config/skills/blender-image-to-3d) | [majidmanzarpour/blender-game-skills](https://github.com/majidmanzarpour/blender-game-skills) | Build a game-ready 3D asset in Blender from reference images (concept art, photos, turnarounds, sketches, screenshots) for any category, including ... |
-| <a id="skill-code-simplification"></a>**`code-simplification`** | `engineering` | [code-simplification](../config/skills/code-simplification) | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Simplifies code for clarity. Use when refactoring code for clarity without changing behavior. Use when code works but is harder to read, maintain, ... |
-| <a id="skill-context-engineering"></a>**`context-engineering`** | `engineering` | [context-engineering](../config/skills/context-engineering) | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Optimizes agent context setup. Use when starting a new session, when agent output quality degrades, when switching between tasks, or when you need ... |
-| <a id="skill-doubt-driven-development"></a>**`doubt-driven-development`** | `engineering` | [doubt-driven-development](../config/skills/doubt-driven-development) | [addyosmani/agent-skills](https://github.com/addyosmani/agent-skills) | Subjects every non-trivial decision to a fresh-context adversarial review before it stands. Use when you want every assumption cross-examined befor... |
-| <a id="skill-game-loop"></a>**`game-loop`** | `gamedev-workflows` | [game-loop](../config/skills/game-loop) | [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills) | Builds a complete playable game from a short idea, or keeps playing and improving an existing game autonomously. Use for "make me a game", "surpris... |
-| <a id="skill-game-visuals"></a>**`game-visuals`** | `gamedev-core` | [game-visuals](../config/skills/game-visuals) | [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills) | Turns everyday requests for a game's look into lighting, materials, particles and rendering choices. Use for "make it feel rainy", "sparkles in the... |
-| <a id="skill-godogen-asset-gen"></a>**`godogen-asset-gen`** | `gamedev-core` | [godogen-asset-gen](../config/skills/godogen-asset-gen) | [htdt/godogen](https://github.com/htdt/godogen) | Generate assets for a game, a video or any other project: images, transparent sprites and animated GIF sprites (GPT-Image-2.6, batched at half pric... |
-| <a id="skill-godogen-engine-guide"></a>**`godogen-engine-guide`** | `gamedev-core` | [godogen-engine-guide](../config/skills/godogen-engine-guide) | [htdt/godogen](https://github.com/htdt/godogen) | Building on Godot 4 (C# or GDScript), Bevy, Babylon.js, three.js or HTML: which to choose, installing its toolchain, the project sketch, build comm... |
-| <a id="skill-remotion-best-practices"></a>**`remotion-best-practices`** | `media-audio` | [remotion-best-practices](../config/skills/remotion-best-practices) | [remotion-dev/skills](https://github.com/remotion-dev/skills) | Router for all Remotion skills |
-| <a id="skill-remotion-markup"></a>**`remotion-markup`** | `media-audio` | [remotion-markup](../config/skills/remotion-markup) | [remotion-dev/skills](https://github.com/remotion-dev/skills) | Content, animation and effects best practices |
-| <a id="skill-remotion-render"></a>**`remotion-render`** | `media-audio` | [remotion-render](../config/skills/remotion-render) | [remotion-dev/skills](https://github.com/remotion-dev/skills) | Export a Remotion video, still image, or editable OpenTimelineIO timeline |
-| <a id="skill-research-deep"></a>**`research-deep`** | `academic` | [research-deep](../config/skills/research-deep) | [Weizhena/Deep-Research-skills](https://github.com/Weizhena/Deep-Research-skills) | Read research outline, launch independent agent for each item for deep research. Disable task output. |
-| <a id="skill-research-lookup"></a>**`research-lookup`** | `academic` | [research-lookup](../config/skills/research-lookup) | [K-Dense-AI/claude-scientific-skills](https://github.com/K-Dense-AI/claude-scientific-skills) | Compiles current scholarly evidence for a scientific manuscript or research brief when the user explicitly asks to gather literature, references, b... |
-| <a id="skill-research-report"></a>**`research-report`** | `academic` | [research-report](../config/skills/research-report) | [Weizhena/Deep-Research-skills](https://github.com/Weizhena/Deep-Research-skills) | Summarize deep research results into markdown report, cover all fields, skip uncertain values. |
-| <a id="skill-scientific-brainstorming"></a>**`scientific-brainstorming`** | `academic` | [scientific-brainstorming](../config/skills/scientific-brainstorming) | [K-Dense-AI/claude-scientific-skills](https://github.com/K-Dense-AI/claude-scientific-skills) | Facilitates evidence-aware scientific ideation with independent generation, structured discussion, explicit assumptions, transparent evaluation, ad... |
-| <a id="skill-scientific-critical-thinking"></a>**`scientific-critical-thinking`** | `academic` | [scientific-critical-thinking](../config/skills/scientific-critical-thinking) | [K-Dense-AI/claude-scientific-skills](https://github.com/K-Dense-AI/claude-scientific-skills) | Evaluates scientific claims and evidence quality. Applies to experimental design validity, biases and confounders, statistical interpretation, evid... |
-| <a id="skill-scientific-slides"></a>**`scientific-slides`** | `academic` | [scientific-slides](../config/skills/scientific-slides) | [K-Dense-AI/claude-scientific-skills](https://github.com/K-Dense-AI/claude-scientific-skills) | Builds slide decks and presentations for research talks. Used for making PowerPoint slides, conference presentations, seminar talks, research prese... |
-| <a id="skill-scientific-visualization"></a>**`scientific-visualization`** | `academic` | [scientific-visualization](../config/skills/scientific-visualization) | [K-Dense-AI/claude-scientific-skills](https://github.com/K-Dense-AI/claude-scientific-skills) | Creates and audits truthful, accessible, publication-ready scientific figures with Matplotlib, Seaborn, or Plotly. Use it for figure design, multi-... |
-| <a id="skill-scientific-writing"></a>**`scientific-writing`** | `academic` | [scientific-writing](../config/skills/scientific-writing) | [K-Dense-AI/claude-scientific-skills](https://github.com/K-Dense-AI/claude-scientific-skills) | Drafts, revises, and audits scientific manuscripts or reports with explicit evidence provenance, reporting-guideline coverage, authorship accountab... |
-| <a id="skill-statistical-analysis"></a>**`statistical-analysis`** | `academic` | [statistical-analysis](../config/skills/statistical-analysis) | [K-Dense-AI/claude-scientific-skills](https://github.com/K-Dense-AI/claude-scientific-skills) | Guided statistical analysis for research data - test selection, assumption checking, effect sizes, power analysis, Bayesian alternatives, and APA-f... |
-| <a id="skill-web-game-playtest"></a>**`web-game-playtest`** | `gamedev-workflows` | [web-game-playtest](../config/skills/web-game-playtest) | [gamedev-skills/awesome-gamedev-agent-skills](https://github.com/gamedev-skills/awesome-gamedev-agent-skills) | Playtests a browser game through real inputs and verifies the result with screenshots, game state and browser errors. Use for a playable web build,... |
+*45 operational skills (`omniroute/` vault domain) for configuring, monitoring, and automating the local OmniRoute AI gateway (`http://127.0.0.1:20128`) via its REST API (`omni-*`) and CLI (`cli-*`).*
+
+| Skill | Vault Domain | Source Folder | What It Does |
+| :--- | :--- | :--- | :--- |
+| <a id="skill-cli-a2a"></a>**`cli-a2a`** | `omniroute` | [cli-a2a](../config/skills/cli-a2a) | Interact with the OmniRoute A2A server from the CLI. Send tasks, inspect skill execution history, and test the JSON-RPC 2.0 agent-to-agent protocol interactively. |
+| <a id="skill-cli-backup-sync"></a>**`cli-backup-sync`** | `omniroute` | [cli-backup-sync](../config/skills/cli-backup-sync) | Backup and restore OmniRoute data from the CLI. Trigger incremental snapshots, sync to cloud storage, manage backup schedules, and restore from archive files. |
+| <a id="skill-cli-batches"></a>**`cli-batches`** | `omniroute` | [cli-batches](../config/skills/cli-batches) | Submit and monitor batch inference jobs from the CLI. Upload and manage files for batch processing, retrieve results, and integrate batch pipelines with CI/CD wor... |
+| <a id="skill-cli-chat"></a>**`cli-chat`** | `omniroute` | [cli-chat](../config/skills/cli-chat) | Send chat completions, stream responses, and start an interactive REPL session from the CLI. Supports all OmniRoute providers, combo routing, and system prompt co... |
+| <a id="skill-cli-compression"></a>**`cli-compression`** | `omniroute` | [cli-compression](../config/skills/cli-compression) | Configure and test prompt compression from the CLI. Manage RTK filters, Caveman rules, stacked compression modes, and preview compression output with real prompts. |
+| <a id="skill-cli-contexts"></a>**`cli-contexts`** | `omniroute` | [cli-contexts](../config/skills/cli-contexts) | Manage context engineering configurations, RTK filter sets, and conversation sessions from the CLI. Apply context-relay settings and inspect active context pipeli... |
+| <a id="skill-cli-cost-usage"></a>**`cli-cost-usage`** | `omniroute` | [cli-cost-usage](../config/skills/cli-cost-usage) | View cost breakdowns, token usage, and call logs from the CLI. Filter by provider, model, or date range. Export usage reports and inspect per-connection spending. |
+| <a id="skill-cli-eval"></a>**`cli-eval`** | `omniroute` | [cli-eval](../config/skills/cli-eval) | Create and run evaluation suites, watch live benchmark progress, view scorecards, compare model performance, and integrate eval runs with CI workflows from the CLI. |
+| <a id="skill-cli-health"></a>**`cli-health`** | `omniroute` | [cli-health](../config/skills/cli-health) | Check server health, component status, and live metrics from the CLI. Run `health`, `health components`, and `health watch` for a real-time dashboard of circuit b... |
+| <a id="skill-cli-keys"></a>**`cli-keys`** | `omniroute` | [cli-keys](../config/skills/cli-keys) | Create, list, rotate, and revoke OmniRoute API keys from the CLI. Manage OAuth flows for provider authentication and inspect key scopes and expiration. |
+| <a id="skill-cli-mcp"></a>**`cli-mcp`** | `omniroute` | [cli-mcp](../config/skills/cli-mcp) | Inspect the MCP server status, list registered tools and scopes, run tool invocations, and manage MCP audit logs from the CLI. |
+| <a id="skill-cli-models"></a>**`cli-models`** | `omniroute` | [cli-models](../config/skills/cli-models) | Query available AI models, list model aliases, and browse the full model catalog from the CLI. Filter by provider, search by capability, and resolve model name va... |
+| <a id="skill-cli-plugins-skills"></a>**`cli-plugins-skills`** | `omniroute` | [cli-plugins-skills](../config/skills/cli-plugins-skills) | Manage Omni Skills (list, install, test, remove), plugins (create, configure), and persistent memory (search, add, clear) from the CLI. |
+| <a id="skill-cli-policy-audit"></a>**`cli-policy-audit`** | `omniroute` | [cli-policy-audit](../config/skills/cli-policy-audit) | Inspect audit logs, manage access policies, view telemetry data, and review request history from the CLI. Filter by event type, user, or time range for compliance... |
+| <a id="skill-cli-providers"></a>**`cli-providers`** | `omniroute` | [cli-providers](../config/skills/cli-providers) | Manage provider connections from the CLI: list available/configured providers, add, test, test-all, validate, rotate API keys, and view per-provider metrics. |
+| <a id="skill-cli-resilience"></a>**`cli-resilience`** | `omniroute` | [cli-resilience](../config/skills/cli-resilience) | Inspect and manage circuit-breaker states, connection cooldowns, quota limits, and backoff levels from the CLI. Reset stuck providers and configure resilience thr... |
+| <a id="skill-cli-routing"></a>**`cli-routing`** | `omniroute` | [cli-routing](../config/skills/cli-routing) | Create, list, update, and delete routing combos from the CLI. Test routing strategies, inspect combo metrics, and configure fallback chains interactively. |
+| <a id="skill-cli-serve"></a>**`cli-serve`** | `omniroute` | [cli-serve](../config/skills/cli-serve) | Start, stop, and restart the OmniRoute server from the CLI. Manage daemon mode, port configuration, auto-recovery, system tray integration, and the dashboard open... |
+| <a id="skill-cli-setup"></a>**`cli-setup`** | `omniroute` | [cli-setup](../config/skills/cli-setup) | Run initial setup, configure global CLI settings, manage environment variables, check for updates, and configure autostart via the CLI setup and config commands. |
+| <a id="skill-cli-skill-collector"></a>**`cli-skill-collector`** | `omniroute` | [cli-skill-collector](../config/skills/cli-skill-collector) | Detect installed CLI coding tools (Claude Code, Codex, Cursor, Copilot, Cline and more), search GitHub for matching agent skills, and install them to the detected... |
+| <a id="skill-cli-tunnel"></a>**`cli-tunnel`** | `omniroute` | [cli-tunnel](../config/skills/cli-tunnel) | Start and stop tunnel connections (ngrok, Cloudflare, custom) from the CLI. Inspect active tunnel URLs, configure authentication, and test external reachability. |
+| <a id="skill-config-codex-cli"></a>**`config-codex-cli`** | `omniroute` | [config-codex-cli](../config/skills/config-codex-cli) | Step-by-step agent workflow to configure the OpenAI Codex CLI on any machine (Linux, macOS, Windows) to use OmniRoute as an OpenAI-compatible backend. Detects OS... |
+| <a id="skill-omni-agents-a2a"></a>**`omni-agents-a2a`** | `omniroute` | [omni-agents-a2a](../config/skills/omni-agents-a2a) | Interact with OmniRoute via JSON-RPC 2.0 agent-to-agent protocol. 6 built-in A2A skills: smart-routing, quota-management, provider-discovery, cost-analysis, healt... |
+| <a id="skill-omni-api-keys"></a>**`omni-api-keys`** | `omniroute` | [omni-api-keys](../config/skills/omni-api-keys) | Create, list, rotate, and revoke OmniRoute API keys. Control per-key scopes, spending limits, and expiration. Keys gate access to all proxy and management endpoints. |
+| <a id="skill-omni-auth"></a>**`omni-auth`** | `omniroute` | [omni-auth](../config/skills/omni-auth) | Manage API key authentication and session tokens. Start here to authenticate requests via Bearer token, obtain session cookies, and configure login requirements f... |
+| <a id="skill-omni-budget"></a>**`omni-budget`** | `omniroute` | [omni-budget](../config/skills/omni-budget) | Configure spending limits, token quotas, and rate-limit policies per API key or globally. Inspect current consumption and enforce cost controls across providers. |
+| <a id="skill-omni-cache"></a>**`omni-cache`** | `omniroute` | [omni-cache](../config/skills/omni-cache) | Manage the LLM response cache. View cache statistics, clear entries, configure TTL policies, and control semantic-similarity caching thresholds. |
+| <a id="skill-omni-cli-tools"></a>**`omni-cli-tools`** | `omniroute` | [omni-cli-tools](../config/skills/omni-cli-tools) | Manage CLI tool integrations exposed via the API. List, configure, and invoke CLI tool plugins that extend OmniRoute's automation surface. |
+| <a id="skill-omni-combos-routing"></a>**`omni-combos-routing`** | `omniroute` | [omni-combos-routing](../config/skills/omni-combos-routing) | Create and manage routing combos with 19 strategies (priority, weighted, round-robin, Auto-combo, and more). Configure fallback chains, test routing outcomes, and... |
+| <a id="skill-omni-compression"></a>**`omni-compression`** | `omniroute` | [omni-compression](../config/skills/omni-compression) | Configure RTK (command output), Caveman (prose), and stacked compression modes. Manage language packs, custom rules, and test prompt compression reducing tokens b... |
+| <a id="skill-omni-context-rtk"></a>**`omni-context-rtk`** | `omniroute` | [omni-context-rtk](../config/skills/omni-context-rtk) | Configure RTK filters, context engineering rules, and context relay settings. Test compression with real prompt samples and manage context transformation pipelines. |
+| <a id="skill-omni-db-backups"></a>**`omni-db-backups`** | `omniroute` | [omni-db-backups](../config/skills/omni-db-backups) | Trigger system backups, restore from backup files, and manage the SQLite database lifecycle. Supports export, import, and incremental snapshot strategies. |
+| <a id="skill-omni-github-skills"></a>**`omni-github-skills`** | `omniroute` | [omni-github-skills](../config/skills/omni-github-skills) | Search, score, scan, and import agent skills from GitHub repositories that contain SKILL.md, CLAUDE.md, .cursorrules, and similar agent skill files. Discover comm... |
+| <a id="skill-omni-inference"></a>**`omni-inference`** | `omniroute` | [omni-inference](../config/skills/omni-inference) | The core OpenAI-compatible inference endpoints: chat completions, embeddings, images, audio (TTS/STT), moderations, rerank, and the Responses API. The primary int... |
+| <a id="skill-omni-mcp"></a>**`omni-mcp`** | `omniroute` | [omni-mcp](../config/skills/omni-mcp) | Connect to the OmniRoute MCP server (110 tools, 3 transports: SSE/stdio/HTTP). Covers routing, cache, compression, memory, skills, providers, and audit tools acro... |
+| <a id="skill-omni-models"></a>**`omni-models`** | `omniroute` | [omni-models](../config/skills/omni-models) | Query available AI models across all configured providers. List models, resolve model aliases, and browse the full model catalog including provider-specific varia... |
+| <a id="skill-omni-providers"></a>**`omni-providers`** | `omniroute` | [omni-providers](../config/skills/omni-providers) | Manage provider connections, API keys, OAuth flows, and connection tests via the REST API. List, add, update, remove, and test AI provider integrations across Omn... |
+| <a id="skill-omni-proxies"></a>**`omni-proxies`** | `omniroute` | [omni-proxies](../config/skills/omni-proxies) | Configure HTTP/HTTPS/SOCKS proxies for upstream provider requests. Set per-provider or global proxy rules, test connectivity, and manage proxy rotation. |
+| <a id="skill-omni-resilience"></a>**`omni-resilience`** | `omniroute` | [omni-resilience](../config/skills/omni-resilience) | Monitor provider health, circuit-breaker states, p50/p95/p99 latency metrics, and budget guard alerts. Inspect connection cooldowns and model lockouts in real time. |
+| <a id="skill-omni-settings"></a>**`omni-settings`** | `omniroute` | [omni-settings](../config/skills/omni-settings) | Read and update global application settings: system prompts, thinking budget, IP filters, payload rules, combo defaults, and require-login configuration. |
+| <a id="skill-omni-sync-cloud"></a>**`omni-sync-cloud`** | `omniroute` | [omni-sync-cloud](../config/skills/omni-sync-cloud) | Synchronise OmniRoute configuration, provider connections, and settings to/from cloud storage. Manage cloud worker authentication and remote backup targets. |
+| <a id="skill-omni-tunnels"></a>**`omni-tunnels`** | `omniroute` | [omni-tunnels](../config/skills/omni-tunnels) | Create and manage secure tunnels (ngrok, Cloudflare Tunnel, custom) to expose OmniRoute to the internet or share access with remote agents and CI pipelines. |
+| <a id="skill-omni-usage-logs"></a>**`omni-usage-logs`** | `omniroute` | [omni-usage-logs](../config/skills/omni-usage-logs) | Access detailed call logs and usage analytics. Filter by provider, model, time range, status, and cost. Export logs and aggregate token usage across all connections. |
+| <a id="skill-omni-version-manager"></a>**`omni-version-manager`** | `omniroute` | [omni-version-manager](../config/skills/omni-version-manager) | Install, start, stop, restart, and update embedded services (9Router, CLIProxyAPI). Monitor service status, retrieve logs, and configure auto-start for local-only... |
+| <a id="skill-omni-webhooks"></a>**`omni-webhooks`** | `omniroute` | [omni-webhooks](../config/skills/omni-webhooks) | Register, list, test, and remove webhook endpoints. Configure event subscriptions (request.completed, request.failed, quota.exceeded, etc.) and manage delivery re... |
 
 ---
 
-## Alphabetical Index of All 213 Skills
+## Alphabetical Index of All 290 Skills
 
-All 213 bundled skill definitions, A–Z. Domain assignments come from `config/vault_sync.py`. Eight core skills load automatically on both platforms.
+All 290 bundled skill definitions across 24 vault domains, A–Z. Eight `core` skills load automatically on both platforms; the remaining 282 vault skills load on demand for progressive-disclosure token efficiency.
 
 | Skill | Vault domain | Install status | Bundled folder | Catalog entry |
 | :--- | :--- | :--- | :--- | :--- |
@@ -1635,28 +1744,54 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 | [`agentskills`](#skill-agentskills) | `engineering` | on demand | [agentskills](../config/skills/agentskills) | [Details](#skill-agentskills) |
 | [`ai-behavior-trees-utility-ai`](#skill-ai-behavior-trees-utility-ai) | `gamedev-core` | on demand | [ai-behavior-trees-utility-ai](../config/skills/ai-behavior-trees-utility-ai) | [Details](#skill-ai-behavior-trees-utility-ai) |
 | [`algorithmic-art`](#skill-algorithmic-art) | `media-audio` | on demand | [algorithmic-art](../config/skills/algorithmic-art) | [Details](#skill-algorithmic-art) |
+| [`anime-fight-directing`](#skill-anime-fight-directing) | `media-audio` | on demand | [anime-fight-directing](../config/skills/anime-fight-directing) | [Details](#skill-anime-fight-directing) |
 | [`anti-sycophancy`](#skill-anti-sycophancy) | `engineering` | on demand | [anti-sycophancy](../config/skills/anti-sycophancy) | [Details](#skill-anti-sycophancy) |
 | [`api-and-interface-design`](#skill-api-and-interface-design) | `engineering` | on demand | [api-and-interface-design](../config/skills/api-and-interface-design) | [Details](#skill-api-and-interface-design) |
 | [`audio-design`](#skill-audio-design) | `gamedev-core` | on demand | [audio-design](../config/skills/audio-design) | [Details](#skill-audio-design) |
 | [`benchmark-checklist`](#skill-benchmark-checklist) | `engineering` | on demand | [benchmark-checklist](../config/skills/benchmark-checklist) | [Details](#skill-benchmark-checklist) |
 | [`bevy-ecs`](#skill-bevy-ecs) | `other-engines` | on demand | [bevy-ecs](../config/skills/bevy-ecs) | [Details](#skill-bevy-ecs) |
 | [`blast-radius`](#skill-blast-radius) | `engineering` | on demand | [blast-radius](../config/skills/blast-radius) | [Details](#skill-blast-radius) |
+| [`blender-animation`](#skill-blender-animation) | `blender-3d` | on demand | [blender-animation](../config/skills/blender-animation) | [Details](#skill-blender-animation) |
 | [`blender-image-to-3d`](#skill-blender-image-to-3d) | `blender-3d` | on demand | [blender-image-to-3d](../config/skills/blender-image-to-3d) | [Details](#skill-blender-image-to-3d) |
+| [`blender-modeling`](#skill-blender-modeling) | `blender-3d` | on demand | [blender-modeling](../config/skills/blender-modeling) | [Details](#skill-blender-modeling) |
 | [`brainstorming`](#skill-brainstorming) | `core` | core (auto-loaded) | [brainstorming](../config/skills/brainstorming) | [Details](#skill-brainstorming) |
 | [`browser-automation`](#skill-browser-automation) | `web-dev` | on demand | [browser-automation](../config/skills/browser-automation) | [Details](#skill-browser-automation) |
 | [`camera-systems`](#skill-camera-systems) | `gamedev-core` | on demand | [camera-systems](../config/skills/camera-systems) | [Details](#skill-camera-systems) |
 | [`canvas-design`](#skill-canvas-design) | `media-audio` | on demand | [canvas-design](../config/skills/canvas-design) | [Details](#skill-canvas-design) |
 | [`card-game`](#skill-card-game) | `gamedev-genres` | on demand | [card-game](../config/skills/card-game) | [Details](#skill-card-game) |
 | [`chisle`](#skill-chisle) | `engineering` | on demand | [chisle](../config/skills/chisle) | [Details](#skill-chisle) |
+| [`cli-a2a`](#skill-cli-a2a) | `omniroute` | on demand | [cli-a2a](../config/skills/cli-a2a) | [Details](#skill-cli-a2a) |
+| [`cli-backup-sync`](#skill-cli-backup-sync) | `omniroute` | on demand | [cli-backup-sync](../config/skills/cli-backup-sync) | [Details](#skill-cli-backup-sync) |
+| [`cli-batches`](#skill-cli-batches) | `omniroute` | on demand | [cli-batches](../config/skills/cli-batches) | [Details](#skill-cli-batches) |
+| [`cli-chat`](#skill-cli-chat) | `omniroute` | on demand | [cli-chat](../config/skills/cli-chat) | [Details](#skill-cli-chat) |
+| [`cli-compression`](#skill-cli-compression) | `omniroute` | on demand | [cli-compression](../config/skills/cli-compression) | [Details](#skill-cli-compression) |
+| [`cli-contexts`](#skill-cli-contexts) | `omniroute` | on demand | [cli-contexts](../config/skills/cli-contexts) | [Details](#skill-cli-contexts) |
+| [`cli-cost-usage`](#skill-cli-cost-usage) | `omniroute` | on demand | [cli-cost-usage](../config/skills/cli-cost-usage) | [Details](#skill-cli-cost-usage) |
+| [`cli-eval`](#skill-cli-eval) | `omniroute` | on demand | [cli-eval](../config/skills/cli-eval) | [Details](#skill-cli-eval) |
+| [`cli-health`](#skill-cli-health) | `omniroute` | on demand | [cli-health](../config/skills/cli-health) | [Details](#skill-cli-health) |
+| [`cli-keys`](#skill-cli-keys) | `omniroute` | on demand | [cli-keys](../config/skills/cli-keys) | [Details](#skill-cli-keys) |
+| [`cli-mcp`](#skill-cli-mcp) | `omniroute` | on demand | [cli-mcp](../config/skills/cli-mcp) | [Details](#skill-cli-mcp) |
+| [`cli-models`](#skill-cli-models) | `omniroute` | on demand | [cli-models](../config/skills/cli-models) | [Details](#skill-cli-models) |
+| [`cli-plugins-skills`](#skill-cli-plugins-skills) | `omniroute` | on demand | [cli-plugins-skills](../config/skills/cli-plugins-skills) | [Details](#skill-cli-plugins-skills) |
+| [`cli-policy-audit`](#skill-cli-policy-audit) | `omniroute` | on demand | [cli-policy-audit](../config/skills/cli-policy-audit) | [Details](#skill-cli-policy-audit) |
+| [`cli-providers`](#skill-cli-providers) | `omniroute` | on demand | [cli-providers](../config/skills/cli-providers) | [Details](#skill-cli-providers) |
+| [`cli-resilience`](#skill-cli-resilience) | `omniroute` | on demand | [cli-resilience](../config/skills/cli-resilience) | [Details](#skill-cli-resilience) |
+| [`cli-routing`](#skill-cli-routing) | `omniroute` | on demand | [cli-routing](../config/skills/cli-routing) | [Details](#skill-cli-routing) |
+| [`cli-serve`](#skill-cli-serve) | `omniroute` | on demand | [cli-serve](../config/skills/cli-serve) | [Details](#skill-cli-serve) |
+| [`cli-setup`](#skill-cli-setup) | `omniroute` | on demand | [cli-setup](../config/skills/cli-setup) | [Details](#skill-cli-setup) |
+| [`cli-skill-collector`](#skill-cli-skill-collector) | `omniroute` | on demand | [cli-skill-collector](../config/skills/cli-skill-collector) | [Details](#skill-cli-skill-collector) |
+| [`cli-tunnel`](#skill-cli-tunnel) | `omniroute` | on demand | [cli-tunnel](../config/skills/cli-tunnel) | [Details](#skill-cli-tunnel) |
 | [`code-review`](#skill-code-review) | `core` | core (auto-loaded) | [code-review](../config/skills/code-review) | [Details](#skill-code-review) |
 | [`code-simplification`](#skill-code-simplification) | `engineering` | on demand | [code-simplification](../config/skills/code-simplification) | [Details](#skill-code-simplification) |
 | [`codebase-design`](#skill-codebase-design) | `engineering` | on demand | [codebase-design](../config/skills/codebase-design) | [Details](#skill-codebase-design) |
 | [`codebase-onboarding`](#skill-codebase-onboarding) | `engineering` | on demand | [codebase-onboarding](../config/skills/codebase-onboarding) | [Details](#skill-codebase-onboarding) |
+| [`config-codex-cli`](#skill-config-codex-cli) | `omniroute` | on demand | [config-codex-cli](../config/skills/config-codex-cli) | [Details](#skill-config-codex-cli) |
 | [`context-budget`](#skill-context-budget) | `engineering` | on demand | [context-budget](../config/skills/context-budget) | [Details](#skill-context-budget) |
 | [`context-engineering`](#skill-context-engineering) | `engineering` | on demand | [context-engineering](../config/skills/context-engineering) | [Details](#skill-context-engineering) |
 | [`correct`](#skill-correct) | `engineering` | on demand | [correct](../config/skills/correct) | [Details](#skill-correct) |
 | [`create-design-md`](#skill-create-design-md) | `web-dev` | on demand | [create-design-md](../config/skills/create-design-md) | [Details](#skill-create-design-md) |
 | [`create-game-assets`](#skill-create-game-assets) | `gamedev-core` | on demand | [create-game-assets](../config/skills/create-game-assets) | [Details](#skill-create-game-assets) |
+| [`creative-direction`](#skill-creative-direction) | `design-creative` | on demand | [creative-direction](../config/skills/creative-direction) | [Details](#skill-creative-direction) |
 | [`data-analyze`](#skill-data-analyze) | `data-science` | on demand | [data-analyze](../config/skills/data-analyze) | [Details](#skill-data-analyze) |
 | [`data-build-dashboard`](#skill-data-build-dashboard) | `data-science` | on demand | [data-build-dashboard](../config/skills/data-build-dashboard) | [Details](#skill-data-build-dashboard) |
 | [`data-context-extractor`](#skill-data-context-extractor) | `data-science` | on demand | [data-context-extractor](../config/skills/data-context-extractor) | [Details](#skill-data-context-extractor) |
@@ -1674,8 +1809,10 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 | [`deep-research`](#skill-deep-research) | `academic` | on demand | [deep-research](../config/skills/deep-research) | [Details](#skill-deep-research) |
 | [`defold-core`](#skill-defold-core) | `other-engines` | on demand | [defold-core](../config/skills/defold-core) | [Details](#skill-defold-core) |
 | [`deployment-patterns`](#skill-deployment-patterns) | `engineering` | on demand | [deployment-patterns](../config/skills/deployment-patterns) | [Details](#skill-deployment-patterns) |
+| [`design-game-encounters`](#skill-design-game-encounters) | `blender-3d` | on demand | [design-game-encounters](../config/skills/design-game-encounters) | [Details](#skill-design-game-encounters) |
 | [`design-quality`](#skill-design-quality) | `web-dev` | on demand | [design-quality](../config/skills/design-quality) | [Details](#skill-design-quality) |
 | [`desktop-control`](#skill-desktop-control) | `engineering` | on demand | [desktop-control](../config/skills/desktop-control) | [Details](#skill-desktop-control) |
+| [`desktop-ricing-design`](#skill-desktop-ricing-design) | `design-creative` | on demand | [desktop-ricing-design](../config/skills/desktop-ricing-design) | [Details](#skill-desktop-ricing-design) |
 | [`deslop`](#skill-deslop) | `engineering` | on demand | [deslop](../config/skills/deslop) | [Details](#skill-deslop) |
 | [`dialogue-systems`](#skill-dialogue-systems) | `gamedev-core` | on demand | [dialogue-systems](../config/skills/dialogue-systems) | [Details](#skill-dialogue-systems) |
 | [`docker-infra`](#skill-docker-infra) | `engineering` | on demand | [docker-infra](../config/skills/docker-infra) | [Details](#skill-docker-infra) |
@@ -1684,6 +1821,7 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 | [`doubt-driven-development`](#skill-doubt-driven-development) | `engineering` | on demand | [doubt-driven-development](../config/skills/doubt-driven-development) | [Details](#skill-doubt-driven-development) |
 | [`dual-viewport-ui`](#skill-dual-viewport-ui) | `minecraft` | on demand | [dual-viewport-ui](../config/skills/dual-viewport-ui) | [Details](#skill-dual-viewport-ui) |
 | [`ebitengine-game`](#skill-ebitengine-game) | `other-engines` | on demand | [ebitengine-game](../config/skills/ebitengine-game) | [Details](#skill-ebitengine-game) |
+| [`edge-tts`](#skill-edge-tts) | `media-audio` | on demand | [edge-tts](../config/skills/edge-tts) | [Details](#skill-edge-tts) |
 | [`engineering-principles`](#skill-engineering-principles) | `engineering` | on demand | [engineering-principles](../config/skills/engineering-principles) | [Details](#skill-engineering-principles) |
 | [`experiment-and-inference`](#skill-experiment-and-inference) | `data-science` | on demand | [experiment-and-inference](../config/skills/experiment-and-inference) | [Details](#skill-experiment-and-inference) |
 | [`ffmpeg`](#skill-ffmpeg) | `media-audio` | on demand | [ffmpeg](../config/skills/ffmpeg) | [Details](#skill-ffmpeg) |
@@ -1725,8 +1863,13 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 | [`godot-voxel-tools`](#skill-godot-voxel-tools) | `godot` | on demand | [godot-voxel-tools](../config/skills/godot-voxel-tools) | [Details](#skill-godot-voxel-tools) |
 | [`godot4-dev`](#skill-godot4-dev) | `godot` | on demand | [godot4-dev](../config/skills/godot4-dev) | [Details](#skill-godot4-dev) |
 | [`graphify`](#skill-graphify) | `engineering` | on demand | [graphify](../config/skills/graphify) | [Details](#skill-graphify) |
+| [`higgsfield-video-explainer`](#skill-higgsfield-video-explainer) | `media-audio` | on demand | [higgsfield-video-explainer](../config/skills/higgsfield-video-explainer) | [Details](#skill-higgsfield-video-explainer) |
+| [`hyperframes`](#skill-hyperframes) | `media-audio` | on demand | [hyperframes](../config/skills/hyperframes) | [Details](#skill-hyperframes) |
+| [`image-to-video`](#skill-image-to-video) | `media-audio` | on demand | [image-to-video](../config/skills/image-to-video) | [Details](#skill-image-to-video) |
+| [`incident-triage`](#skill-incident-triage) | `productivity` | on demand | [incident-triage](../config/skills/incident-triage) | [Details](#skill-incident-triage) |
 | [`input-systems`](#skill-input-systems) | `gamedev-core` | on demand | [input-systems](../config/skills/input-systems) | [Details](#skill-input-systems) |
 | [`itch-publish`](#skill-itch-publish) | `gamedev-workflows` | on demand | [itch-publish](../config/skills/itch-publish) | [Details](#skill-itch-publish) |
+| [`kling-t2v-cinematography`](#skill-kling-t2v-cinematography) | `media-audio` | on demand | [kling-t2v-cinematography](../config/skills/kling-t2v-cinematography) | [Details](#skill-kling-t2v-cinematography) |
 | [`level-design`](#skill-level-design) | `gamedev-core` | on demand | [level-design](../config/skills/level-design) | [Details](#skill-level-design) |
 | [`line-art-animation`](#skill-line-art-animation) | `media-audio` | on demand | [line-art-animation](../config/skills/line-art-animation) | [Details](#skill-line-art-animation) |
 | [`love2d-core`](#skill-love2d-core) | `other-engines` | on demand | [love2d-core](../config/skills/love2d-core) | [Details](#skill-love2d-core) |
@@ -1734,9 +1877,37 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 | [`mcfunction-builder`](#skill-mcfunction-builder) | `minecraft` | on demand | [mcfunction-builder](../config/skills/mcfunction-builder) | [Details](#skill-mcfunction-builder) |
 | [`mcp-builder`](#skill-mcp-builder) | `engineering` | on demand | [mcp-builder](../config/skills/mcp-builder) | [Details](#skill-mcp-builder) |
 | [`memory-import`](#skill-memory-import) | `engineering` | on demand | [memory-import](../config/skills/memory-import) | [Details](#skill-memory-import) |
+| [`minecraft-datapack`](#skill-minecraft-datapack) | `minecraft` | on demand | [minecraft-datapack](../config/skills/minecraft-datapack) | [Details](#skill-minecraft-datapack) |
+| [`minecraft-modding`](#skill-minecraft-modding) | `minecraft` | on demand | [minecraft-modding](../config/skills/minecraft-modding) | [Details](#skill-minecraft-modding) |
+| [`minecraft-resource-pack`](#skill-minecraft-resource-pack) | `minecraft` | on demand | [minecraft-resource-pack](../config/skills/minecraft-resource-pack) | [Details](#skill-minecraft-resource-pack) |
 | [`ml-workflow`](#skill-ml-workflow) | `data-science` | on demand | [ml-workflow](../config/skills/ml-workflow) | [Details](#skill-ml-workflow) |
+| [`model-routing-economy`](#skill-model-routing-economy) | `token-efficiency` | on demand | [model-routing-economy](../config/skills/model-routing-economy) | [Details](#skill-model-routing-economy) |
 | [`modern-web-guidance`](#skill-modern-web-guidance) | `web-dev` | on demand | [modern-web-guidance](../config/skills/modern-web-guidance) | [Details](#skill-modern-web-guidance) |
+| [`motion-doctrine`](#skill-motion-doctrine) | `media-audio` | on demand | [motion-doctrine](../config/skills/motion-doctrine) | [Details](#skill-motion-doctrine) |
 | [`no-comments`](#skill-no-comments) | `engineering` | on demand | [no-comments](../config/skills/no-comments) | [Details](#skill-no-comments) |
+| [`omni-agents-a2a`](#skill-omni-agents-a2a) | `omniroute` | on demand | [omni-agents-a2a](../config/skills/omni-agents-a2a) | [Details](#skill-omni-agents-a2a) |
+| [`omni-api-keys`](#skill-omni-api-keys) | `omniroute` | on demand | [omni-api-keys](../config/skills/omni-api-keys) | [Details](#skill-omni-api-keys) |
+| [`omni-auth`](#skill-omni-auth) | `omniroute` | on demand | [omni-auth](../config/skills/omni-auth) | [Details](#skill-omni-auth) |
+| [`omni-budget`](#skill-omni-budget) | `omniroute` | on demand | [omni-budget](../config/skills/omni-budget) | [Details](#skill-omni-budget) |
+| [`omni-cache`](#skill-omni-cache) | `omniroute` | on demand | [omni-cache](../config/skills/omni-cache) | [Details](#skill-omni-cache) |
+| [`omni-cli-tools`](#skill-omni-cli-tools) | `omniroute` | on demand | [omni-cli-tools](../config/skills/omni-cli-tools) | [Details](#skill-omni-cli-tools) |
+| [`omni-combos-routing`](#skill-omni-combos-routing) | `omniroute` | on demand | [omni-combos-routing](../config/skills/omni-combos-routing) | [Details](#skill-omni-combos-routing) |
+| [`omni-compression`](#skill-omni-compression) | `omniroute` | on demand | [omni-compression](../config/skills/omni-compression) | [Details](#skill-omni-compression) |
+| [`omni-context-rtk`](#skill-omni-context-rtk) | `omniroute` | on demand | [omni-context-rtk](../config/skills/omni-context-rtk) | [Details](#skill-omni-context-rtk) |
+| [`omni-db-backups`](#skill-omni-db-backups) | `omniroute` | on demand | [omni-db-backups](../config/skills/omni-db-backups) | [Details](#skill-omni-db-backups) |
+| [`omni-github-skills`](#skill-omni-github-skills) | `omniroute` | on demand | [omni-github-skills](../config/skills/omni-github-skills) | [Details](#skill-omni-github-skills) |
+| [`omni-inference`](#skill-omni-inference) | `omniroute` | on demand | [omni-inference](../config/skills/omni-inference) | [Details](#skill-omni-inference) |
+| [`omni-mcp`](#skill-omni-mcp) | `omniroute` | on demand | [omni-mcp](../config/skills/omni-mcp) | [Details](#skill-omni-mcp) |
+| [`omni-models`](#skill-omni-models) | `omniroute` | on demand | [omni-models](../config/skills/omni-models) | [Details](#skill-omni-models) |
+| [`omni-providers`](#skill-omni-providers) | `omniroute` | on demand | [omni-providers](../config/skills/omni-providers) | [Details](#skill-omni-providers) |
+| [`omni-proxies`](#skill-omni-proxies) | `omniroute` | on demand | [omni-proxies](../config/skills/omni-proxies) | [Details](#skill-omni-proxies) |
+| [`omni-resilience`](#skill-omni-resilience) | `omniroute` | on demand | [omni-resilience](../config/skills/omni-resilience) | [Details](#skill-omni-resilience) |
+| [`omni-settings`](#skill-omni-settings) | `omniroute` | on demand | [omni-settings](../config/skills/omni-settings) | [Details](#skill-omni-settings) |
+| [`omni-sync-cloud`](#skill-omni-sync-cloud) | `omniroute` | on demand | [omni-sync-cloud](../config/skills/omni-sync-cloud) | [Details](#skill-omni-sync-cloud) |
+| [`omni-tunnels`](#skill-omni-tunnels) | `omniroute` | on demand | [omni-tunnels](../config/skills/omni-tunnels) | [Details](#skill-omni-tunnels) |
+| [`omni-usage-logs`](#skill-omni-usage-logs) | `omniroute` | on demand | [omni-usage-logs](../config/skills/omni-usage-logs) | [Details](#skill-omni-usage-logs) |
+| [`omni-version-manager`](#skill-omni-version-manager) | `omniroute` | on demand | [omni-version-manager](../config/skills/omni-version-manager) | [Details](#skill-omni-version-manager) |
+| [`omni-webhooks`](#skill-omni-webhooks) | `omniroute` | on demand | [omni-webhooks](../config/skills/omni-webhooks) | [Details](#skill-omni-webhooks) |
 | [`output-skill`](#skill-output-skill) | `engineering` | on demand | [output-skill](../config/skills/output-skill) | [Details](#skill-output-skill) |
 | [`owasp-security`](#skill-owasp-security) | `engineering` | on demand | [owasp-security](../config/skills/owasp-security) | [Details](#skill-owasp-security) |
 | [`parallel-debugging`](#skill-parallel-debugging) | `verification-debugging` | on demand | [parallel-debugging](../config/skills/parallel-debugging) | [Details](#skill-parallel-debugging) |
@@ -1754,20 +1925,27 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 | [`ponytail-debt`](#skill-ponytail-debt) | `engineering` | on demand | [ponytail-debt](../config/skills/ponytail-debt) | [Details](#skill-ponytail-debt) |
 | [`portfolio-project-builder`](#skill-portfolio-project-builder) | `data-science` | on demand | [portfolio-project-builder](../config/skills/portfolio-project-builder) | [Details](#skill-portfolio-project-builder) |
 | [`pptx`](#skill-pptx) | `data-science` | on demand | [pptx](../config/skills/pptx) | [Details](#skill-pptx) |
+| [`problem-decomposition`](#skill-problem-decomposition) | `productivity` | on demand | [problem-decomposition](../config/skills/problem-decomposition) | [Details](#skill-problem-decomposition) |
 | [`procedural-gen`](#skill-procedural-gen) | `gamedev-core` | on demand | [procedural-gen](../config/skills/procedural-gen) | [Details](#skill-procedural-gen) |
 | [`procedural-sfx`](#skill-procedural-sfx) | `gamedev-core` | on demand | [procedural-sfx](../config/skills/procedural-sfx) | [Details](#skill-procedural-sfx) |
 | [`production-hardening`](#skill-production-hardening) | `engineering` | on demand | [production-hardening](../config/skills/production-hardening) | [Details](#skill-production-hardening) |
+| [`prompt-architect`](#skill-prompt-architect) | `prompt-engineering` | on demand | [prompt-architect](../config/skills/prompt-architect) | [Details](#skill-prompt-architect) |
+| [`prompt-cache-engineering`](#skill-prompt-cache-engineering) | `token-efficiency` | on demand | [prompt-cache-engineering](../config/skills/prompt-cache-engineering) | [Details](#skill-prompt-cache-engineering) |
+| [`prompt-optimizer`](#skill-prompt-optimizer) | `prompt-engineering` | on demand | [prompt-optimizer](../config/skills/prompt-optimizer) | [Details](#skill-prompt-optimizer) |
 | [`prototype-fast`](#skill-prototype-fast) | `gamedev-workflows` | on demand | [prototype-fast](../config/skills/prototype-fast) | [Details](#skill-prototype-fast) |
 | [`publishing-release`](#skill-publishing-release) | `engineering` | on demand | [publishing-release](../config/skills/publishing-release) | [Details](#skill-publishing-release) |
 | [`puzzle`](#skill-puzzle) | `gamedev-genres` | on demand | [puzzle](../config/skills/puzzle) | [Details](#skill-puzzle) |
 | [`pygame-core`](#skill-pygame-core) | `other-engines` | on demand | [pygame-core](../config/skills/pygame-core) | [Details](#skill-pygame-core) |
 | [`rea`](#skill-rea) | `engineering` | on demand | [rea](../config/skills/rea) | [Details](#skill-rea) |
 | [`remotion-best-practices`](#skill-remotion-best-practices) | `media-audio` | on demand | [remotion-best-practices](../config/skills/remotion-best-practices) | [Details](#skill-remotion-best-practices) |
+| [`remotion-create`](#skill-remotion-create) | `media-audio` | on demand | [remotion-create](../config/skills/remotion-create) | [Details](#skill-remotion-create) |
 | [`remotion-markup`](#skill-remotion-markup) | `media-audio` | on demand | [remotion-markup](../config/skills/remotion-markup) | [Details](#skill-remotion-markup) |
 | [`remotion-render`](#skill-remotion-render) | `media-audio` | on demand | [remotion-render](../config/skills/remotion-render) | [Details](#skill-remotion-render) |
+| [`remotion-studio`](#skill-remotion-studio) | `media-audio` | on demand | [remotion-studio](../config/skills/remotion-studio) | [Details](#skill-remotion-studio) |
 | [`research-deep`](#skill-research-deep) | `academic` | on demand | [research-deep](../config/skills/research-deep) | [Details](#skill-research-deep) |
 | [`research-lookup`](#skill-research-lookup) | `academic` | on demand | [research-lookup](../config/skills/research-lookup) | [Details](#skill-research-lookup) |
 | [`research-report`](#skill-research-report) | `academic` | on demand | [research-report](../config/skills/research-report) | [Details](#skill-research-report) |
+| [`reverse-any-video`](#skill-reverse-any-video) | `media-audio` | on demand | [reverse-any-video](../config/skills/reverse-any-video) | [Details](#skill-reverse-any-video) |
 | [`roblox-characters`](#skill-roblox-characters) | `roblox` | on demand | [roblox-characters](../config/skills/roblox-characters) | [Details](#skill-roblox-characters) |
 | [`roblox-datastores`](#skill-roblox-datastores) | `roblox` | on demand | [roblox-datastores](../config/skills/roblox-datastores) | [Details](#skill-roblox-datastores) |
 | [`roblox-luau`](#skill-roblox-luau) | `roblox` | on demand | [roblox-luau](../config/skills/roblox-luau) | [Details](#skill-roblox-luau) |
@@ -1787,16 +1965,20 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 | [`scientific-slides`](#skill-scientific-slides) | `academic` | on demand | [scientific-slides](../config/skills/scientific-slides) | [Details](#skill-scientific-slides) |
 | [`scientific-visualization`](#skill-scientific-visualization) | `academic` | on demand | [scientific-visualization](../config/skills/scientific-visualization) | [Details](#skill-scientific-visualization) |
 | [`scientific-writing`](#skill-scientific-writing) | `academic` | on demand | [scientific-writing](../config/skills/scientific-writing) | [Details](#skill-scientific-writing) |
+| [`seedance-v2`](#skill-seedance-v2) | `media-audio` | on demand | [seedance-v2](../config/skills/seedance-v2) | [Details](#skill-seedance-v2) |
 | [`shader-programming`](#skill-shader-programming) | `gamedev-core` | on demand | [shader-programming](../config/skills/shader-programming) | [Details](#skill-shader-programming) |
 | [`sharpen`](#skill-sharpen) | `engineering` | on demand | [sharpen](../config/skills/sharpen) | [Details](#skill-sharpen) |
+| [`shell-automation`](#skill-shell-automation) | `productivity` | on demand | [shell-automation](../config/skills/shell-automation) | [Details](#skill-shell-automation) |
 | [`skill-creator`](#skill-skill-creator) | `core` | core (auto-loaded) | [skill-creator](../config/skills/skill-creator) | [Details](#skill-skill-creator) |
 | [`sr-screener`](#skill-sr-screener) | `academic` | on demand | [sr-screener](../config/skills/sr-screener) | [Details](#skill-sr-screener) |
 | [`statistical-analysis`](#skill-statistical-analysis) | `academic` | on demand | [statistical-analysis](../config/skills/statistical-analysis) | [Details](#skill-statistical-analysis) |
 | [`steam-publish`](#skill-steam-publish) | `gamedev-workflows` | on demand | [steam-publish](../config/skills/steam-publish) | [Details](#skill-steam-publish) |
+| [`story-sense`](#skill-story-sense) | `blender-3d` | on demand | [story-sense](../config/skills/story-sense) | [Details](#skill-story-sense) |
 | [`subagent-driven-development`](#skill-subagent-driven-development) | `engineering` | on demand | [subagent-driven-development](../config/skills/subagent-driven-development) | [Details](#skill-subagent-driven-development) |
 | [`supabase`](#skill-supabase) | `web-dev` | on demand | [supabase](../config/skills/supabase) | [Details](#skill-supabase) |
 | [`survival-crafting`](#skill-survival-crafting) | `gamedev-genres` | on demand | [survival-crafting](../config/skills/survival-crafting) | [Details](#skill-survival-crafting) |
 | [`systematic-debugging`](#skill-systematic-debugging) | `core` | core (auto-loaded) | [systematic-debugging](../config/skills/systematic-debugging) | [Details](#skill-systematic-debugging) |
+| [`technical-writing`](#skill-technical-writing) | `productivity` | on demand | [technical-writing](../config/skills/technical-writing) | [Details](#skill-technical-writing) |
 | [`test-driven-development`](#skill-test-driven-development) | `verification-debugging` | on demand | [test-driven-development](../config/skills/test-driven-development) | [Details](#skill-test-driven-development) |
 | [`test-quality`](#skill-test-quality) | `engineering` | on demand | [test-quality](../config/skills/test-quality) | [Details](#skill-test-quality) |
 | [`thermo-nuclear-code-quality-review`](#skill-thermo-nuclear-code-quality-review) | `engineering` | on demand | [thermo-nuclear-code-quality-review](../config/skills/thermo-nuclear-code-quality-review) | [Details](#skill-thermo-nuclear-code-quality-review) |
@@ -1814,6 +1996,7 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 | [`threejs-postprocessing`](#skill-threejs-postprocessing) | `threejs` | on demand | [threejs-postprocessing](../config/skills/threejs-postprocessing) | [Details](#skill-threejs-postprocessing) |
 | [`threejs-scene-setup`](#skill-threejs-scene-setup) | `threejs` | on demand | [threejs-scene-setup](../config/skills/threejs-scene-setup) | [Details](#skill-threejs-scene-setup) |
 | [`threejs-shaders`](#skill-threejs-shaders) | `threejs` | on demand | [threejs-shaders](../config/skills/threejs-shaders) | [Details](#skill-threejs-shaders) |
+| [`token-budget-playbook`](#skill-token-budget-playbook) | `token-efficiency` | on demand | [token-budget-playbook](../config/skills/token-budget-playbook) | [Details](#skill-token-budget-playbook) |
 | [`tower-defense`](#skill-tower-defense) | `gamedev-genres` | on demand | [tower-defense](../config/skills/tower-defense) | [Details](#skill-tower-defense) |
 | [`typescript-best-practices`](#skill-typescript-best-practices) | `web-dev` | on demand | [typescript-best-practices](../config/skills/typescript-best-practices) | [Details](#skill-typescript-best-practices) |
 | [`unity-animation`](#skill-unity-animation) | `unity` | on demand | [unity-animation](../config/skills/unity-animation) | [Details](#skill-unity-animation) |
@@ -1834,6 +2017,9 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 | [`using-git-worktrees`](#skill-using-git-worktrees) | `engineering` | on demand | [using-git-worktrees](../config/skills/using-git-worktrees) | [Details](#skill-using-git-worktrees) |
 | [`verification-before-completion`](#skill-verification-before-completion) | `core` | core (auto-loaded) | [verification-before-completion](../config/skills/verification-before-completion) | [Details](#skill-verification-before-completion) |
 | [`verification-loop`](#skill-verification-loop) | `verification-debugging` | on demand | [verification-loop](../config/skills/verification-loop) | [Details](#skill-verification-loop) |
+| [`video-edit`](#skill-video-edit) | `media-audio` | on demand | [video-edit](../config/skills/video-edit) | [Details](#skill-video-edit) |
+| [`visual-design-taste`](#skill-visual-design-taste) | `design-creative` | on demand | [visual-design-taste](../config/skills/visual-design-taste) | [Details](#skill-visual-design-taste) |
+| [`visual-media-prompting`](#skill-visual-media-prompting) | `prompt-engineering` | on demand | [visual-media-prompting](../config/skills/visual-media-prompting) | [Details](#skill-visual-media-prompting) |
 | [`visual-novel`](#skill-visual-novel) | `gamedev-genres` | on demand | [visual-novel](../config/skills/visual-novel) | [Details](#skill-visual-novel) |
 | [`voxel-craft-cad`](#skill-voxel-craft-cad) | `minecraft` | on demand | [voxel-craft-cad](../config/skills/voxel-craft-cad) | [Details](#skill-voxel-craft-cad) |
 | [`web-artifacts-builder`](#skill-web-artifacts-builder) | `web-dev` | on demand | [web-artifacts-builder](../config/skills/web-artifacts-builder) | [Details](#skill-web-artifacts-builder) |
@@ -1845,7 +2031,7 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 
 ## Agent inventory
 
-23 enabled definitions and one retired alias. `explorer` replaces `explore`.
+23 active agent definitions (`explorer` replaces the retired `explore` alias).
 
 - [`architect`](../config/agents/architect.md): subagent
 - [`balanced`](../config/agents/balanced.md): primary
@@ -1858,7 +2044,6 @@ All 213 bundled skill definitions, A–Z. Domain assignments come from `config/v
 - [`doc-updater`](../config/agents/doc-updater.md): subagent
 - [`docs-lookup`](../config/agents/docs-lookup.md): subagent
 - [`e2e-runner`](../config/agents/e2e-runner.md): subagent
-- [`explore`](../config/agents/explore.md): retired
 - [`explorer`](../config/agents/explorer.md): subagent
 - [`harness-optimizer`](../config/agents/harness-optimizer.md): subagent
 - [`local`](../config/agents/local.md): all

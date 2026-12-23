@@ -49,8 +49,16 @@ def _active_model() -> str:
 
 
 EMBED_MODEL = _active_model()
-OLLAMA = "http://" + os.environ.get("OLLAMA_HOST", "127.0.0.1:11434").replace("http://", "").replace("https://", "")
+_DEFAULT_OLLAMA_HOST = os.environ.get("OLLAMA_HOST", "127.0.0.1:11434")
+OLLAMA = "http://" + _DEFAULT_OLLAMA_HOST.replace("http://", "").replace("https://", "")
 OPENCODE_DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
+
+
+def _ollama_base() -> str:
+    env_host = os.environ.get("OLLAMA_HOST")
+    if env_host:
+        return "http://" + env_host.replace("http://", "").replace("https://", "")
+    return OLLAMA
 
 # Sessions started by the harness itself (lab, sentinel probes, scratch work)
 # are noise for recall.
@@ -128,28 +136,69 @@ PREFIXES = {
 # per-model thresholds from memory-calibration.json (tools/recall_eval.py --write); the
 # plugin reads the same file. Defaults are the nomic-embed-text calibration.
 CALIBRATION_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "memory-calibration.json")
+_DEFAULT_CAL = {
+    "fact_min": 0.58, "episode_min": 0.58, "rel_gap": 0.08,
+    "duplicate": 0.895, "related": 0.643, "kw_relief": 0.0,
+    "kw_cover": 0.5, "kw_only_cover": 0.6, "kw_only_rel": 0.5,
+}
+_CAL_MTIME: float | None = None
+_CAL_RAW: dict[str, Any] = {}
 
 
-def calibration(model: str = EMBED_MODEL) -> dict:
-    cal = {"fact_min": 0.58, "episode_min": 0.58, "rel_gap": 0.08, "duplicate": 0.895, "related": 0.643,
-           "kw_relief": 0.0, "kw_cover": 0.5, "kw_only_cover": 0.6, "kw_only_rel": 0.5}
+def _load_calibration_raw() -> tuple[dict[str, Any], bool]:
+    global _CAL_MTIME, _CAL_RAW
+    try:
+        mtime = os.path.getmtime(CALIBRATION_FILE)
+    except OSError:
+        changed = _CAL_MTIME is not None
+        _CAL_MTIME = None
+        _CAL_RAW = {}
+        return _CAL_RAW, changed
+    if _CAL_MTIME == mtime:
+        return _CAL_RAW, False
     try:
         with open(CALIBRATION_FILE, encoding="utf-8") as _f:
-            allcal = json.load(_f)
-        cal.update(allcal.get("_keyword", {}))  # model-independent keyword-only thresholds
-        cal.update(allcal.get(model, {}))
+            loaded = json.load(_f)
+        _CAL_RAW = loaded if isinstance(loaded, dict) else {}
+        _CAL_MTIME = mtime
+        return _CAL_RAW, True
     except Exception:
-        pass
+        return _CAL_RAW, False
+
+
+def calibration(model: str | None = None) -> dict:
+    raw, changed = _load_calibration_raw()
+    active = os.environ.get("OPENCODE_EMBED_MODEL") or raw.get("_active") or "embeddinggemma"
+    target = model if model is not None else active
+    cal = dict(_DEFAULT_CAL)
+    cal.update(raw.get("_keyword", {}))  # model-independent keyword-only thresholds
+    cal.update(raw.get(target, {}))
+    if model is None and (changed or active != EMBED_MODEL or cal != _CAL):
+        _apply_active_calibration(active, cal)
     return cal
 
 
-_CAL = calibration()
+def _apply_active_calibration(active: str, cal: dict) -> None:
+    global EMBED_MODEL, _CAL, FACT_MIN_COS, FACT_REL_GAP, EPISODE_MIN_COS, DUPLICATE_COS, RELATED_COS
+    if active != EMBED_MODEL:
+        _QUERY_CACHE.clear()
+    EMBED_MODEL = active
+    _CAL = dict(cal)
+    FACT_MIN_COS = _CAL["fact_min"]
+    FACT_REL_GAP = _CAL["rel_gap"]
+    EPISODE_MIN_COS = _CAL["episode_min"]
+    DUPLICATE_COS = _CAL["duplicate"]
+    RELATED_COS = _CAL["related"]
+
+
+_QUERY_CACHE: dict[tuple[str, str], list[float]] = {}
+_CAL: dict[str, Any] = dict(_DEFAULT_CAL)
 FACT_MIN_COS = _CAL["fact_min"]
 FACT_REL_GAP = _CAL["rel_gap"]
 EPISODE_MIN_COS = _CAL["episode_min"]
-
-
-_QUERY_CACHE: dict[str, list[float]] = {}
+DUPLICATE_COS = _CAL["duplicate"]
+RELATED_COS = _CAL["related"]
+calibration()
 
 
 def embed(texts: list[str], kind: str = "doc", timeout: float = 60.0) -> list[list[float]] | None:
@@ -157,13 +206,17 @@ def embed(texts: list[str], kind: str = "doc", timeout: float = 60.0) -> list[li
     search over facts and then sessions embeds the question once."""
     if not texts:
         return []
-    if kind == "query" and len(texts) == 1 and texts[0] in _QUERY_CACHE:
-        return [_QUERY_CACHE[texts[0]]]
+    calibration()
+    if kind == "query" and len(texts) == 1 and (OLLAMA, texts[0]) in _QUERY_CACHE:
+        return [_QUERY_CACHE[(OLLAMA, texts[0])]]
+    ollama_url = _ollama_base()
+    if kind == "query" and len(texts) == 1 and (ollama_url, texts[0]) in _QUERY_CACHE:
+        return [_QUERY_CACHE[(ollama_url, texts[0])]]
     pq, pd = PREFIXES.get(EMBED_MODEL, ("", ""))
     prefix = pq if kind == "query" else pd
     body = json.dumps({"model": EMBED_MODEL, "input": [prefix + t[:6000] for t in texts],
                        "keep_alive": "20m", "truncate": True}).encode()
-    req = urllib.request.Request(f"{OLLAMA}/api/embed", body, {"content-type": "application/json"})
+    req = urllib.request.Request(f"{ollama_url}/api/embed", body, {"content-type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.load(r)
@@ -171,14 +224,14 @@ def embed(texts: list[str], kind: str = "doc", timeout: float = 60.0) -> list[li
         if kind == "query" and len(texts) == 1 and out:
             if len(_QUERY_CACHE) > 256:
                 _QUERY_CACHE.pop(next(iter(_QUERY_CACHE)))
-            _QUERY_CACHE[texts[0]] = out[0]
+            _QUERY_CACHE[(ollama_url, texts[0])] = out[0]
         return out
     except Exception:
         return None
 
 
 def dot(a: list[float], b: list[float]) -> float:
-    return sum(x * y for x, y in zip(a, b))
+    return sum(x * y for x, y in zip(a, b, strict=False))
 
 
 def fact_hash(title: str, content: str) -> str:
@@ -187,6 +240,7 @@ def fact_hash(title: str, content: str) -> str:
 
 def index_facts(con: sqlite3.Connection, batch: int = 32) -> int:
     """Embed active facts whose vector is missing or stale. Returns count embedded."""
+    calibration()
     ensure_schema(con)
     rows = con.execute("""
         SELECT f.id, f.title, f.content, v.hash
@@ -203,7 +257,7 @@ def index_facts(con: sqlite3.Connection, batch: int = 32) -> int:
         con.executemany(
             "INSERT INTO fact_vectors(fact_id, model, hash, vec) VALUES (?,?,?,?) "
             "ON CONFLICT(fact_id) DO UPDATE SET model=excluded.model, hash=excluded.hash, vec=excluded.vec",
-            [(fid, EMBED_MODEL, fact_hash(t, c), pack(v)) for (fid, t, c), v in zip(chunk, vecs)])
+            [(fid, EMBED_MODEL, fact_hash(t, c), pack(v)) for (fid, t, c), v in zip(chunk, vecs, strict=False)])
         done += len(chunk)
     # vectors of facts that are no longer active are dead weight
     con.execute("""DELETE FROM fact_vectors WHERE fact_id IN
@@ -345,7 +399,7 @@ def index_episodes(con: sqlite3.Connection, src_path: str = OPENCODE_DB,
         if not vecs:
             break
         con.executemany("UPDATE episodes SET vec=?, model=? WHERE session_id=?",
-                        [(pack(v), EMBED_MODEL, sid) for (sid, _), v in zip(chunk, vecs)])
+                        [(pack(v), EMBED_MODEL, sid) for (sid, _), v in zip(chunk, vecs, strict=False)])
         stats["embedded"] += len(chunk)
     con.commit()
     return stats
@@ -356,9 +410,6 @@ def index_episodes(con: sqlite3.Connection, src_path: str = OPENCODE_DB,
 GATEWAY = os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128/v1")
 EXTRACT_MODEL = os.environ.get("MEMORY_EXTRACT_MODEL", "omni-quick")
 EXTRACT_PER_PASS = 5
-# cosine above DUPLICATE: same fact, skip; between RELATED and DUPLICATE: ask the judge
-DUPLICATE_COS = _CAL["duplicate"]
-RELATED_COS = _CAL["related"]
 JUDGE_PROMPT = """Two memory entries about the same user. OLD was stored earlier; NEW comes from a later conversation.
 OLD: {old}
 NEW: {new}
@@ -456,6 +507,7 @@ def _set_source(db_path: str, fact_id: int, session_id: str) -> None:
 def extract_facts(db_path: str, src_path: str = OPENCODE_DB, per_pass: int = EXTRACT_PER_PASS) -> dict:
     """Turn finished sessions into durable facts with a small gateway model.
     Each session is processed once; duplicates of existing facts are skipped."""
+    calibration()
     stats = {"sessions": 0, "added": 0, "duplicates": 0, "rejected": 0}
     if not extraction_allowed() or not os.environ.get("OMNIROUTE_API_KEY") or not os.path.exists(src_path):
         return stats
@@ -564,6 +616,7 @@ def hybrid_facts(con: sqlite3.Connection, query: str, domain: str | None = None,
                  limit: int = 5, qvec: list[float] | None = None) -> list[dict[str, Any]]:
     """Reciprocal-rank fusion of BM25 (agy_keywords) and cosine. Without embeddings, only keyword
     matches that explain most of the query are returned, so weak hits never pad the result."""
+    calibration()
     ensure_schema(con)
     con.row_factory = sqlite3.Row
     where = "f.superseded_by IS NULL AND f.deleted = 0" + (" AND f.domain = ?" if domain else "")
@@ -591,7 +644,7 @@ def hybrid_facts(con: sqlite3.Connection, query: str, domain: str | None = None,
             rows.setdefault(d["id"], d)["cos"] = d["cos"]
             scored.append((cos, d["id"]))
         scored.sort(reverse=True)
-        for rank, (cos, fid) in enumerate(scored[:20]):
+        for rank, (_cos, fid) in enumerate(scored[:20]):
             fused[fid] = fused.get(fid, 0) + 1 / (60 + rank)
         # semantic gate: close in meaning, or slightly less close but backed by a meaningful keyword
         best = scored[0][0] if scored else 0.0
@@ -604,6 +657,7 @@ def hybrid_facts(con: sqlite3.Connection, query: str, domain: str | None = None,
 
 def search_episodes(con: sqlite3.Connection, query: str, limit: int = 3,
                     qvec: list[float] | None = None) -> list[dict[str, Any]]:
+    calibration()
     ensure_schema(con)
     con.row_factory = sqlite3.Row
     if qvec is None:
@@ -628,18 +682,27 @@ def search_episodes(con: sqlite3.Connection, query: str, limit: int = 3,
 
 def embed_fact_now(db_path: str, fact_ids: Iterable[int]) -> None:
     """Best-effort immediate embedding after a write so recall sees it at once."""
+    ids = list(fact_ids)
+    if not ids:
+        return
     try:
+        calibration()
         con = sqlite3.connect(db_path, timeout=5)
         ensure_schema(con)
-        ids = list(fact_ids)
-        rows = con.execute(f"SELECT id, title, content FROM facts WHERE id IN ({','.join('?' * len(ids))})",
-                           ids).fetchall()
-        vecs = embed([f"{t}\n{c}" for _, t, c in rows], timeout=15)
-        if vecs:
-            con.executemany(
-                "INSERT INTO fact_vectors(fact_id, model, hash, vec) VALUES (?,?,?,?) "
-                "ON CONFLICT(fact_id) DO UPDATE SET model=excluded.model, hash=excluded.hash, vec=excluded.vec",
-                [(fid, EMBED_MODEL, fact_hash(t, c), pack(v)) for (fid, t, c), v in zip(rows, vecs)])
+        placeholders = ",".join("?" * len(ids))
+        rows = con.execute(
+            f"SELECT id, title, content FROM facts WHERE id IN ({placeholders}) "
+            "AND superseded_by IS NULL AND deleted = 0",
+            ids,
+        ).fetchall()
+        if rows:
+            vecs = embed([f"{t}\n{c}" for _, t, c in rows], timeout=15)
+            if vecs:
+                con.executemany(
+                    "INSERT INTO fact_vectors(fact_id, model, hash, vec) VALUES (?,?,?,?) "
+                    "ON CONFLICT(fact_id) DO UPDATE SET model=excluded.model, hash=excluded.hash, vec=excluded.vec",
+                    [(fid, EMBED_MODEL, fact_hash(t, c), pack(v)) for (fid, t, c), v in zip(rows, vecs, strict=False)],
+                )
         con.execute("""DELETE FROM fact_vectors WHERE fact_id IN
                        (SELECT id FROM facts WHERE superseded_by IS NOT NULL OR deleted = 1)""")
         con.commit()

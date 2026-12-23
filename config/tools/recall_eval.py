@@ -21,9 +21,18 @@ import time
 import urllib.request
 
 DB = os.path.expanduser("~/.local/share/opencode/upgraded_memory/l2_memory.db")
-OLLAMA = "http://" + os.environ.get("OLLAMA_HOST", "127.0.0.1:11434").replace("http://", "")
+OLLAMA = "http://" + os.environ.get("OLLAMA_HOST", "127.0.0.1:11434").replace("http://", "").replace("https://", "")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 import agy_recall as R  # noqa: E402  (PREFIXES lives there so eval and engine agree)
+
+
+def _atomic_dump(path: str, data: object) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
 
 # query -> acceptable targets: "F<id>" for facts, last 8 chars of session id for episodes
 POSITIVE = [
@@ -165,14 +174,14 @@ def evaluate(model: str, docs) -> dict:
         scores = sorted(((R.dot(qv, v), docs[j][0]) for j, v in enumerate(dv)), reverse=True)
         ranked.append(scores)
     pos, neg = ranked[:len(POSITIVE)], ranked[len(POSITIVE):]
-    hit1 = sum(1 for (q, tg), s in zip(POSITIVE, pos) if s[0][1] in tg) / len(POSITIVE)
-    hit3 = sum(1 for (q, tg), s in zip(POSITIVE, pos) if any(x[1] in tg for x in s[:3])) / len(POSITIVE)
-    mrr = statistics.mean(next((1 / (k + 1) for k, x in enumerate(s) if x[1] in tg), 0) for (q, tg), s in zip(POSITIVE, pos))
+    hit1 = sum(1 for (q, tg), s in zip(POSITIVE, pos, strict=False) if s[0][1] in tg) / len(POSITIVE)
+    hit3 = sum(1 for (q, tg), s in zip(POSITIVE, pos, strict=False) if any(x[1] in tg for x in s[:3])) / len(POSITIVE)
+    mrr = statistics.mean(next((1 / (k + 1) for k, x in enumerate(s) if x[1] in tg), 0) for (q, tg), s in zip(POSITIVE, pos, strict=False))
     # threshold sweep on the top-1 score: accept iff score >= thr
     best = None
     for thr in [x / 1000 for x in range(50, 951, 5)]:
-        tp = sum(1 for (q, tg), s in zip(POSITIVE, pos) if s[0][0] >= thr and s[0][1] in tg)
-        fp_pos = sum(1 for (q, tg), s in zip(POSITIVE, pos) if s[0][0] >= thr and s[0][1] not in tg)
+        tp = sum(1 for (q, tg), s in zip(POSITIVE, pos, strict=False) if s[0][0] >= thr and s[0][1] in tg)
+        fp_pos = sum(1 for (q, tg), s in zip(POSITIVE, pos, strict=False) if s[0][0] >= thr and s[0][1] not in tg)
         fp_neg = sum(1 for s in neg if s[0][0] >= thr)
         prec = tp / (tp + fp_pos + fp_neg) if tp + fp_pos + fp_neg else 1.0
         rec = tp / len(POSITIVE)
@@ -183,7 +192,7 @@ def evaluate(model: str, docs) -> dict:
             best = {"thr": thr, "precision": prec, "recall": rec, "f1": f1, "f05": f05, "neg_leaks": fp_neg}
     at = {}
     for thr in (0.58, 0.60, 0.64, 0.66, 0.68):  # recall at fixed thresholds, for comparing with production
-        at[thr] = sum(1 for (q, tg), s in zip(POSITIVE, pos) if s[0][0] >= thr and s[0][1] in tg) / len(POSITIVE)
+        at[thr] = sum(1 for (q, tg), s in zip(POSITIVE, pos, strict=False) if s[0][0] >= thr and s[0][1] in tg) / len(POSITIVE)
     margin = statistics.mean(s[0][0] for s in pos) - max(s[0][0] for s in neg)
 
     # what production injects: up to 4 facts + 2 sessions above the floor AND within `gap` of the best
@@ -197,9 +206,9 @@ def evaluate(model: str, docs) -> dict:
     thr = best["thr"]
     gaps = []
     for gap in [x / 100 for x in range(2, 21)]:
-        items = [(x[1] in tg) for (q, tg), sc in zip(POSITIVE, pos) for x in injected(sc, thr, gap)]
+        items = [(x[1] in tg) for (q, tg), sc in zip(POSITIVE, pos, strict=False) for x in injected(sc, thr, gap)]
         noise_neg = sum(len(injected(sc, thr, gap)) for sc in neg)
-        found = sum(1 for (q, tg), sc in zip(POSITIVE, pos) if any(x[1] in tg for x in injected(sc, thr, gap))) / len(POSITIVE)
+        found = sum(1 for (q, tg), sc in zip(POSITIVE, pos, strict=False) if any(x[1] in tg for x in injected(sc, thr, gap))) / len(POSITIVE)
         prec = sum(items) / (len(items) + noise_neg) if items or noise_neg else 1.0
         gaps.append({"gap": gap, "item_precision": prec, "found": found, "items_per_query": len(items) / len(POSITIVE)})
     # widest gap that keeps injected items >= 90% relevant
@@ -208,13 +217,14 @@ def evaluate(model: str, docs) -> dict:
             "neg_max": max(s[0][0] for s in neg), "pos_mean_top": statistics.mean(s[0][0] for s in pos),
             "margin": margin, "lat_p50_ms": statistics.median(lat), "lat_p95_ms": sorted(lat)[int(len(lat) * .95) - 1],
             "index_s": index_s, "recall_at": at,
-            "misses": [q for (q, tg), s in zip(POSITIVE, pos) if s[0][1] not in tg]}
+            "misses": [q for (q, tg), s in zip(POSITIVE, pos, strict=False) if s[0][1] not in tg]}
 
 
 def skill_corpus() -> list[tuple[str, str]]:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import skill_examples as SE
-    ex = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skill-examples.json")))
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skill-examples.json"), encoding="utf-8") as f:
+        ex = json.load(f)
     docs = []
     for sid, desc in SE.skills().items():
         docs.append((sid, f"{sid.replace('-', ' ')}: {desc}"))
@@ -229,11 +239,12 @@ def evaluate_skills(model: str, docs) -> dict:
     def best(q):
         qv = embed(model, [q], "query")[0]
         per = {}
-        for (sid, _), v in zip(docs, dv):
+        for (sid, _), v in zip(docs, dv, strict=False):
             per[sid] = max(per.get(sid, -1), R.dot(qv, v))
         return sorted(((c, s) for s, c in per.items()), reverse=True)
     # hubness correction, identical to skills.mjs: subtract each skill's mean similarity to neutral prompts
-    neutral = json.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skill-neutral-prompts.json")))["prompts"]
+    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skill-neutral-prompts.json"), encoding="utf-8") as f:
+        neutral = json.load(f)["prompts"]
     sums: dict = {}
     for q in neutral:
         for c, sid in best(q):
@@ -259,7 +270,7 @@ def evaluate_skills(model: str, docs) -> dict:
 
 
 def calibration(r: dict, sk: dict | None) -> dict:
-    thr, margin = r["best"]["thr"], r["margin"]
+    thr = r["best"]["thr"]
     out = {
         "fact_min": round(thr, 3), "episode_min": round(thr, 3), "rel_gap": r["gap"]["gap"],
         "duplicate": round(thr + 0.75 * (1 - thr), 3), "related": round(thr + 0.15 * (1 - thr), 3),
@@ -276,9 +287,11 @@ def calibration(r: dict, sk: dict | None) -> dict:
 
 def dump_cases(path: str) -> None:
     """Export the question sets for tools/recall_e2e.mjs (end-to-end eval of the shipped plugin code)."""
-    json.dump({"positive": [[q, sorted(t)] for q, t in POSITIVE], "negative": NEGATIVE,
-               "skill_positive": [[q, sorted(t)] for q, t in SKILL_POSITIVE], "skill_negative": SKILL_NEGATIVE},
-              open(path, "w"), indent=1)
+    _atomic_dump(
+        path,
+        {"positive": [[q, sorted(t)] for q, t in POSITIVE], "negative": NEGATIVE,
+         "skill_positive": [[q, sorted(t)] for q, t in SKILL_POSITIVE], "skill_negative": SKILL_NEGATIVE},
+    )
 
 
 def main() -> int:
@@ -322,13 +335,17 @@ def main() -> int:
         r["calibration"] = calibration(r, sk)
         if "--write" in sys.argv:
             path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "memory-calibration.json")
-            cal = json.load(open(path)) if os.path.exists(path) else {}
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    cal = json.load(f)
+            else:
+                cal = {}
             # merge: keeps values set by the end-to-end sweep (kw_relief, measured_e2e)
             cal[m] = {**cal.get(m, {}), **r["calibration"], "calibrated": time.strftime("%Y-%m-%d")}
-            json.dump(cal, open(path, "w"), indent=1)
+            _atomic_dump(path, cal)
             print(f"{'':28} wrote calibration for {m} -> {path}")
     if out:
-        json.dump(results, open(out, "w"), indent=1)
+        _atomic_dump(out, results)
     return 0
 
 

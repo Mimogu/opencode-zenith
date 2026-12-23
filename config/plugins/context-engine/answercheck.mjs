@@ -66,9 +66,10 @@ export class AnswerCheck {
 
   async onIdle(ev, startedAt = this.startedAt) {
     if (!ev?.sessionID) return this.skip("no sessionID");
-    // `background` is the list of background shells still running (an empty list is falsy only
-    // in Python): with work still running, the turn is not finished yet
-    const bg = Array.isArray(ev.background) ? ev.background.length > 0 : !!ev.background;
+    // `background` is the list of background shells/subagents still running; ignore descendant-only jobs.
+    const bg = Array.isArray(ev.background)
+      ? ev.background.some((b) => !b || b.sessionID === ev.sessionID || !b.sessionID)
+      : !!ev.background;
     if (bg) return this.skip("background work still running");
     let t;
     try { t = this.turn(ev.sessionID); } catch (e) { this.log(`answer-check: read failed: ${e.message}`); return this.skip("read failed"); }
@@ -80,6 +81,7 @@ export class AnswerCheck {
     const assistants = t.rows.filter((r) => r.type === "assistant" && r.data);
     const last = assistants.at(-1);
     if (!last) return this.skip("no answer yet");
+    if (last.data.finish === "error" || last.data.error) return this.skip("assistant turn ended in error");
     if (!this.agents.has(last.data.agent)) return this.skip(`agent ${last.data.agent}`);
     const answer = (last.data.content || []).filter((p) => p?.type === "text").map((p) => p.text || "").join("\n").trim();
     if (!answer) return this.skip("empty answer");

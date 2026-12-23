@@ -165,10 +165,21 @@ export async function tryRewriteCommand(
   }
 }
 
-async function handleToolHook(tool: unknown, container: any, agent?: string) {
-  if (!container || typeof container !== "object") return
-  const rewritten = await tryRewriteCommand(String(tool ?? ""), container.command, agent)
-  if (rewritten) container.command = rewritten
+async function handleV2ToolHook(event: any) {
+  if (!event || typeof event !== "object" || !event.input || typeof event.input !== "object") return
+  const agent = typeof event.agent === "string" ? event.agent : undefined
+  const rewritten = await tryRewriteCommand(String(event.tool ?? ""), event.input.command, agent)
+  if (rewritten) {
+    event.input = { ...event.input, command: rewritten }
+  }
+}
+
+async function handleV1ToolHook(tool: unknown, output: any) {
+  if (!output || typeof output !== "object" || !output.args || typeof output.args !== "object") return
+  const rewritten = await tryRewriteCommand(String(tool ?? ""), output.args.command)
+  if (rewritten) {
+    output.args = { ...output.args, command: rewritten }
+  }
 }
 
 /**
@@ -206,9 +217,7 @@ const RtkOpenCodePlugin = {
   // OpenCode 2.x entrypoint: `{tool, sessionID, agent, messageID, id, input}`.
   async setup(ctx: any) {
     if (!(await ensureRtkUsable())) return
-    await ctx?.tool?.hook?.("execute.before", (e: any) =>
-      handleToolHook(e?.tool, e?.input, typeof e?.agent === "string" ? e.agent : undefined)
-    )
+    await ctx?.tool?.hook?.("execute.before", (e: any) => handleV2ToolHook(e))
   },
 
   // OpenCode 1.x entrypoint: `{tool, sessionID, callID}` — no agent field, so
@@ -216,8 +225,7 @@ const RtkOpenCodePlugin = {
   async server() {
     if (!(await ensureRtkUsable())) return {}
     return {
-      "tool.execute.before": (input: any, output: any) =>
-        handleToolHook(input?.tool, output?.args),
+      "tool.execute.before": (input: any, output: any) => handleV1ToolHook(input?.tool, output),
     }
   },
 }

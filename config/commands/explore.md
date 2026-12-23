@@ -1,7 +1,7 @@
 ---
 description: Explore, locate, and explain codebase features using the explorer subagent
 agent: explorer
-subtask: true
+subagent: true
 ---
 
 # Explore Codebase

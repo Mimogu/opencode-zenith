@@ -1,11 +1,14 @@
 {
   "version": 1,
   "routingProfile": "subscription-saver",
-  "providers": ["opencode"],
+  "providers": ["opencode", "nvidia", "explabs"],
   "localModels": [],
   "nonFreeModels": [],
   "paidModels": [],
   "paidActions": [],
+  "strongModels": [],
+  "weakModels": [],
+  "excludedModels": [],
   "cacheAwarePruning": true,
   "toolOutputCompression": true
 }

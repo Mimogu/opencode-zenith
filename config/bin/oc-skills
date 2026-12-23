@@ -15,9 +15,10 @@
 # ~/.agents/.skill-lock.json makes `update` work). Each skill costs ~1 catalog line per
 # request, so install the few you will use, never a whole repo.
 set -euo pipefail
-CFG="$HOME/.config/opencode"
+CFG="${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}"
 SKILLS_BIN="${SKILLS_BIN:-$HOME/.npm-global/bin/skills}" # pinned: npm i -g skills@<version ≥2 weeks old>
 AG="$HOME/.agents/skills"
+VAULT="${OPENCODE_VAULT_DIR:-$HOME/.agent-vault}"
 export DISABLE_TELEMETRY=1 DO_NOT_TRACK=1
 # strip every terminal control sequence (colours, cursor moves, spinner redraws), then keep the last
 # redraw of each line: the spinner prints hundreds of frames separated by cursor codes, not newlines
@@ -41,8 +42,13 @@ refresh_examples() {
 }
 
 scan() {
-	local s=$1 dir="$AG/$1" out
+	local s=$1 dir="$AG/$1" out d
 	[ -d "$dir" ] || dir="$CFG/skills/$1"
+	if [ ! -d "$dir" ] && [ -d "$VAULT/skills" ]; then
+		for d in "$VAULT"/skills/*/"$s"; do
+			if [ -d "$d" ]; then dir="$d"; break; fi
+		done
+	fi
 	[ -d "$dir" ] || { echo "scan: $s not found"; return 0; }
 	command -v skillspector >/dev/null || { echo "scan: skillspector missing, $s NOT scanned"; return 0; }
 	out=$(timeout 300 skillspector scan "$dir" 2>&1 | sed -E 's/\x1b\[[0-9;?]*[A-Za-z]//g' || true)

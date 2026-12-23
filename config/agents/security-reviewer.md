@@ -2,6 +2,7 @@
 description: Security vulnerability detection and remediation specialist. Use after writing code that handles user input, authentication, API endpoints, or sensitive data.
 mode: subagent
 model: opencode/muse-ember-1.1-free
+steps: 24
 permissions:
   - action: shell
     resource: "*"
@@ -104,6 +105,30 @@ permissions:
     effect: allow
   - action: shell
     resource: "git rev-parse *"
+    effect: allow
+  - action: shell
+    resource: "npm audit*"
+    effect: allow
+  - action: shell
+    resource: "pnpm audit*"
+    effect: allow
+  - action: shell
+    resource: "yarn audit*"
+    effect: allow
+  - action: shell
+    resource: "npx ecc-agentshield*"
+    effect: allow
+  - action: shell
+    resource: "npm run scan*"
+    effect: allow
+  - action: shell
+    resource: "pip-audit*"
+    effect: allow
+  - action: shell
+    resource: "cargo audit*"
+    effect: allow
+  - action: shell
+    resource: "govulncheck*"
     effect: allow
   - action: edit
     resource: "*"

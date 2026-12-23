@@ -58,7 +58,8 @@ def main() -> int:
             oclib.ledger_record(model, True)  # ok drops just this model's entry, under the lock
             print(f"Cleared {model}." if had else f"{model} had no cooldown entry.")
             return 0
-        oclib.atomic_write_json(oclib.LEDGER_PATH, {})
+        with oclib._locked(oclib.LEDGER_PATH):
+            oclib.atomic_write_json(oclib.LEDGER_PATH, {})
         print("Cooldown ledger cleared.")
         return 0
 

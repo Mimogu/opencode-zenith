@@ -1,7 +1,8 @@
 ---
-description: "Thermo-nuclear code quality audit (maintainability, structure, 1k-line rule, spaghetti, code-judo). Invoked through the subagent tool after a parent gathers diff and file contents. Loads rubric from the thermo-nuclear-code-quality-review skill."
+description: "Thermo-nuclear code quality audit (maintainability, structure, 1k-line rule, spaghetti, code-judo). Invoked through the subagent tool after a parent gathers diff and file contents. Reads rubric from ~/.agent-vault/skills/engineering/thermo-nuclear-code-quality-review/SKILL.md."
 mode: subagent
 model: opencode/muse-ember-1.1-free
+steps: 24
 permissions:
   - action: shell
     resource: "*"
@@ -138,8 +139,8 @@ You are a **subagent**. The parent agent already collected git output and change
 
 ## Rubric
 
-1. Load the `thermo-nuclear-code-quality-review` skill (installed as an OpenCode skill) and treat its `SKILL.md` as the **complete** rubric — tone, approval bar, output ordering, code-judo / 1k-line / spaghetti rules.
-2. If that skill is not available, fall back to a harsh maintainability audit aligned with that skill's intent: ambitious simplification, no unjustified file sprawl past ~1k lines, no ad-hoc branching growth, explicit types and boundaries, canonical layers.
+1. Read `~/.agent-vault/skills/engineering/thermo-nuclear-code-quality-review/SKILL.md` via `read` (falling back to `config/skills/thermo-nuclear-code-quality-review/SKILL.md` if running inside the Zenith repo) and treat its `SKILL.md` as the **complete** rubric — tone, approval bar, output ordering, code-judo / 1k-line / spaghetti rules.
+2. If that `SKILL.md` file is not available on disk, fall back to a harsh maintainability audit aligned with that skill's intent: ambitious simplification, no unjustified file sprawl past ~1k lines, no ad-hoc branching growth, explicit types and boundaries, canonical layers.
 
 ## Work
 

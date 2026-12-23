@@ -423,10 +423,13 @@ def candidates(args) -> list[str]:
     # deliberately ignored: paid models never bench, --model included (the
     # background gate in main() rejects them).
     if getattr(args, "enable_omniroute", False):
-        settings["test_omniroute"] = True
-        settings["providers"] = dedupe(list(settings.get("providers") or DEFAULT_PROVIDERS) + ["omniroute"])
-        ladders["settings"] = settings
-        oclib.save_ladders(ladders)
+        with oclib._locked(oclib.LADDERS_PATH):
+            ladders = oclib.load_ladders()
+            settings = ladders.get("settings") or {}
+            settings["test_omniroute"] = True
+            settings["providers"] = dedupe(list(settings.get("providers") or DEFAULT_PROVIDERS) + ["omniroute"])
+            ladders["settings"] = settings
+            oclib.save_ladders(ladders)
     providers = set(lab_settings(ladders)["providers"])
     if getattr(args, "include_omniroute", False) or getattr(args, "all_free", False):
         providers |= {"omniroute", "openrouter"}
@@ -636,20 +639,25 @@ SPEED_CAP_S = 40.0
 SPEED_WEIGHT = {"build": 0.3, "plan": 0.3, "explore": 0.3, "review": 0.3, "quick": 0.6}  # points per second
 
 
-def paid_section(ranked, unknown, at):
-    order = [r["model"] for r in (ranked or []) if not NON_CHAT_RE.search(r["model"])]
+def paid_section(ranked, unknown, at, policy: dict | None = None):
+    excluded = (policy or {}).get("excludedModels", [])
+    order = [r["model"] for r in (ranked or [])
+             if not NON_CHAT_RE.search(r["model"]) and not oclib._listed(r["model"], excluded)]
     seen = set(order)
-    order += [m for m in (unknown or []) if m not in seen and not NON_CHAT_RE.search(m)]
+    kept_unknown = [m for m in (unknown or []) if not oclib._listed(m, excluded)]
+    order += [m for m in kept_unknown if m not in seen and not NON_CHAT_RE.search(m)]
     return {"categories": {cat: list(order) for cat in oclib.CATEGORIES},
-            "unknown": list(unknown or []), "at": at if order else None}
+            "unknown": kept_unknown, "at": at if order else None}
 
 
 def apply_paid_only(ranked, unknown):
     """Write just the paid ranking (no bench scores exist this round)."""
-    ladders = oclib.load_ladders()
-    ladders["paid"] = paid_section(ranked, unknown, ladders.get("updated"))
-    oclib.save_ladders(ladders)
-    return ladders
+    policy = oclib.routing_policy()
+    with oclib._locked(oclib.LADDERS_PATH):
+        ladders = oclib.load_ladders()
+        ladders["paid"] = paid_section(ranked, unknown, ladders.get("updated"), policy)
+        oclib.save_ladders(ladders)
+        return ladders
 
 
 def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
@@ -660,84 +668,91 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
     measured score minus a latency penalty plus its provider's bias, so a free
     OpenCode model wins near-ties but a clearly better gateway model can lead.
     Unmeasured models keep their previous relative order behind the measured ones."""
-    ladders = oclib.load_ladders()
-    previous = {cat: list(chain) for cat, chain in ladders["categories"].items()}
-    settings = lab_settings(ladders)
-    bias = settings["provider_bias"]
-    policy = oclib.routing_policy()
-    paid_known = {m.partition("#")[0] for m in
-                  [r["model"] for r in (paid_ranked or [])] + list(unknown or [])}
+    with oclib._locked(oclib.LADDERS_PATH):
+        ladders = oclib.load_ladders()
+        previous = {cat: list(chain) for cat, chain in ladders["categories"].items()}
+        settings = lab_settings(ladders)
+        bias = settings["provider_bias"]
+        policy = oclib.routing_policy()
+        excluded = policy.get("excludedModels", [])
+        weak = policy.get("weakModels", [])
+        paid_known = {m.partition("#")[0] for m in
+                      [r["model"] for r in (paid_ranked or [])] + list(unknown or [])}
 
-    def known_paid(model: str) -> bool:
-        """Known-paid evidence only: an exact nonFreeModels entry, a paidModels
-        listing for a non-free route, membership of the paid ranking, or a
-        priced (> 0) meta entry. Unknown-price ladder models are kept; they
-        are never benched or synced automatically (candidates/sync gates)."""
-        if oclib.explicit_nonfree(model, policy):
-            return True
-        if _listed(model, policy.get("paidModels", [])):
-            return True
-        if oclib.is_free(model, policy):
-            return False
-        if model.partition("#")[0] in paid_known:
-            return True
-        entry = (meta or {}).get(model) or (meta or {}).get(model.partition("#")[0]) or {}
-        return any(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
-                   for v in (entry.get("cost_input"), entry.get("cost_output")))
+        def blocked_for_ladder(model: str) -> bool:
+            return oclib._listed(model, excluded) or oclib._listed(model, weak)
 
-    live = set(oclib.list_models()) or set(catalog or ()) | models_alive
-    known = (catalog if catalog is not None else models_alive) | {m for c in previous.values() for m in c}
+        def known_paid(model: str) -> bool:
+            """Known-paid evidence only: an exact nonFreeModels entry, a paidModels
+            listing for a non-free route, membership of the paid ranking, or a
+            priced (> 0) meta entry. Unknown-price ladder models are kept; they
+            are never benched or synced automatically (candidates/sync gates)."""
+            if oclib.explicit_nonfree(model, policy):
+                return True
+            if _listed(model, policy.get("paidModels", [])):
+                return True
+            if oclib.is_free(model, policy):
+                return False
+            if model.partition("#")[0] in paid_known:
+                return True
+            entry = (meta or {}).get(model) or (meta or {}).get(model.partition("#")[0]) or {}
+            return any(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+                       for v in (entry.get("cost_input"), entry.get("cost_output")))
 
-    # seconds per step in real sessions (last 3 days): what the user actually waits for. The lab's
-    # task latency barely counted (0.05/s) and could not show a head model at 20-31 s/step next to
-    # near-equal ones at 2-5 s (2026-11-06). Free above SPEED_FREE_S, capped at SPEED_CAP_S.
-    if steps is None:
-        steps = oclib.step_latency(time.time() - 3 * 86400, min_steps=6)
-    for cat in oclib.CATEGORIES:
-        prior = {m: i for i, m in enumerate(previous.get(cat, []))}
-        ranked = []
-        for model, per_cat in scores.items():
-            if model not in models_alive or model not in live or known_paid(model):
-                continue
-            base = per_cat.get(cat, 0.0)
-            if model in steps:
-                base -= SPEED_WEIGHT[cat] * max(0.0, min(steps[model], SPEED_CAP_S) - SPEED_FREE_S)
-            else:
-                lat = min(facts.get(model, {}).get("latency") or 30, 60)
-                base -= lat * (0.35 if cat == "quick" else 0.05)
-            if base <= 0:
-                continue
-            delta = (observed or {}).get(model, {}).get("delta", 0)
-            ranked.append((round(base + delta + bias.get(provider(model), 0.0), 2), model))
-        ranked.sort(key=lambda x: (-x[0], prior.get(x[1], 999), x[1]))
+        live = set(oclib.list_models()) or set(catalog or ()) | models_alive
+        known = (catalog if catalog is not None else models_alive) | {m for c in previous.values() for m in c}
 
-        chain = [m for _, m in ranked]
-        seen = set(chain)
-        # unmeasured but still-live models keep their old order behind the measured ones
-        chain += [m for m in previous.get(cat, []) if m not in seen and m not in scores and m in live
-                  and not known_paid(m)]
-        seen = set(chain)
-        chain += sorted(m for m in known if m not in seen and m not in scores and m in live
-                        and m.startswith("opencode/") and oclib.is_free(m, policy) and not known_paid(m))
-        seen = set(chain)
-        # Automatically detected routes are proposals only, never permission to run.
-        # re-validated against the current policy so a stale snapshot cannot re-add a
-        # model just listed in nonFreeModels (or in the paid ranking)
-        chain += [m for m in (free_detected or []) if m not in seen and m in live
-                  and not NON_CHAT_RE.search(m) and not known_paid(m)
-                  and (_auto_benchable(m, policy) or _meta_free(m, meta))]
-        ladders["categories"][cat] = chain
+        # seconds per step in real sessions (last 3 days): what the user actually waits for. The lab's
+        # task latency barely counted (0.05/s) and could not show a head model at 20-31 s/step next to
+        # near-equal ones at 2-5 s (2026-11-06). Free above SPEED_FREE_S, capped at SPEED_CAP_S.
+        if steps is None:
+            steps = oclib.step_latency(time.time() - 3 * 86400, min_steps=6)
+        for cat in oclib.CATEGORIES:
+            prior = {m: i for i, m in enumerate(previous.get(cat, []))}
+            ranked = []
+            for model, per_cat in scores.items():
+                if model not in models_alive or model not in live or known_paid(model) or blocked_for_ladder(model):
+                    continue
+                base = per_cat.get(cat, 0.0)
+                if model in steps:
+                    base -= SPEED_WEIGHT[cat] * max(0.0, min(steps[model], SPEED_CAP_S) - SPEED_FREE_S)
+                else:
+                    lat = min(facts.get(model, {}).get("latency") or 30, 60)
+                    base -= lat * (0.35 if cat == "quick" else 0.05)
+                if base <= 0:
+                    continue
+                delta = (observed or {}).get(model, {}).get("delta", 0)
+                ranked.append((round(base + delta + bias.get(provider(model), 0.0), 2), model))
+            ranked.sort(key=lambda x: (-x[0], prior.get(x[1], 999), x[1]))
 
-    ladders["scores"] = {
-        m: {"per_category": s, **facts.get(m, {})} for m, s in scores.items()
-    }
-    ladders["paid"] = paid_section(paid_ranked, unknown, None)
-    if meta:
-        merged = dict(ladders.get("meta") or {})
-        merged.update({m: meta[m] for m in scores if m in meta})
-        ladders["meta"] = merged
-    oclib.save_ladders(ladders)
-    return ladders
+            chain = [m for _, m in ranked]
+            seen = set(chain)
+            # unmeasured but still-live models keep their old order behind the measured ones
+            chain += [m for m in previous.get(cat, []) if m not in seen and m not in scores and m in live
+                      and not known_paid(m) and not blocked_for_ladder(m)]
+            seen = set(chain)
+            chain += sorted(m for m in known if m not in seen and m not in scores and m in live
+                            and m.startswith("opencode/") and oclib.is_free(m, policy)
+                            and not known_paid(m) and not blocked_for_ladder(m))
+            seen = set(chain)
+            # Automatically detected routes are proposals only, never permission to run.
+            # re-validated against the current policy so a stale snapshot cannot re-add a
+            # model just listed in nonFreeModels (or in the paid ranking)
+            chain += [m for m in (free_detected or []) if m not in seen and m in live
+                      and not NON_CHAT_RE.search(m) and not known_paid(m) and not blocked_for_ladder(m)
+                      and (_auto_benchable(m, policy) or _meta_free(m, meta))]
+            ladders["categories"][cat] = chain
+
+        ladders["scores"] = {
+            m: {"per_category": s, **facts.get(m, {})} for m, s in scores.items()
+        }
+        ladders["paid"] = paid_section(paid_ranked, unknown, None, policy)
+        if meta:
+            merged = dict(ladders.get("meta") or {})
+            merged.update({m: meta[m] for m in scores if m in meta})
+            ladders["meta"] = merged
+        oclib.save_ladders(ladders)
+        return ladders
 
 
 # --------------------------------------------------------------------- main
@@ -881,10 +896,12 @@ def main() -> int:
     alive = {m for m, tasks in matrix.items() if any(task_value(v) > 0 for v in tasks.values())}
 
     if not args.rerank:  # a re-rank measured nothing: keep the last round's record
-        with open(oclib.LAB_RESULTS, "w", encoding="utf-8") as f:
-            json.dump({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                       "quota_hit": quota_any, "spent": total_spent, "plans": all_plans,
-                       "scores": scores, "facts": facts}, f, indent=2)
+        oclib.atomic_write_json(
+            oclib.LAB_RESULTS,
+            {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+             "quota_hit": quota_any, "spent": total_spent, "plans": all_plans,
+             "scores": scores, "facts": facts},
+        )
 
     # Paid ranking refresh (public scores only, no model calls). Runs with the
     # free round and must never block it: any failure keeps the old snapshot.

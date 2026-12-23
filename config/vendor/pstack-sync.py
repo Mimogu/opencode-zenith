@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Port selected pstack skills (MIT, github.com/michael-denyer/pstack-claude) to OpenCode.
 
-    python3 vendor/pstack-sync.py            # clone/update vendor/pstack, regenerate
+    python3 vendor/pstack-sync.py            # clone/update vendor/pstack, regenerate into vault
     python3 vendor/pstack-sync.py --offline  # regenerate from the existing checkout
 
 Writes:
-  skills/<name>/                 ported skills (Claude/Codex/Muse plumbing stripped,
-                                 Agent/subagent_type calls mapped to OpenCode's subagent tool)
-  skills/engineering-principles/ the 30 principle-* skills as one indexed skill
-                                 (one catalog entry instead of 30)
+  ~/.agent-vault/skills/<domain>/<name>/    ported skills installed via vault_sync.py
+                                            (without polluting ~/.config/opencode/skills/)
   agents/{thermo-review,thermo-quality-review,comment-sicko}.md
-                                 read-only reviewer subagents (sandbox copied from code-reviewer.md)
+                                            read-only reviewer subagents
 Re-run after updating upstream; hand edits to generated files are overwritten.
 """
 from __future__ import annotations
@@ -20,8 +18,10 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
-CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CFG = os.path.expanduser(os.environ.get("OPENCODE_CONFIG_DIR") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+VAULT = os.path.expanduser(os.environ.get("OPENCODE_VAULT_DIR") or "~/.agent-vault")
 SRC = os.path.join(CFG, "vendor", "pstack")
 REPO = "https://github.com/michael-denyer/pstack-claude"
 SKILLS = ["thermo-nuclear-code-quality-review", "thermo-nuclear-review", "thermos", "deslop",
@@ -70,35 +70,35 @@ def port(text: str) -> str:
     return f"{m.group(1)}\n{STAMP}\n{m.group(2).lstrip()}" if m else f"{STAMP}\n{text}"
 
 
-def port_skill(name: str) -> None:
+def port_skill(name: str, bundle_dir: str) -> None:
     src = os.path.join(SRC, "plugins", "pstack", "skills", name)
-    dst = os.path.join(CFG, "skills", name)
+    dst = os.path.join(bundle_dir, name)
     if os.path.lexists(dst):
         shutil.rmtree(dst)
     shutil.copytree(src, dst)
     p = os.path.join(dst, "SKILL.md")
-    with open(p) as f:
+    with open(p, encoding="utf-8") as f:
         body = port(f.read())
-    with open(p, "w") as f:
+    with open(p, "w", encoding="utf-8") as f:
         f.write(body)
 
 
-def principles() -> None:
+def principles(bundle_dir: str) -> None:
     root = os.path.join(SRC, "plugins", "pstack", "skills")
-    dst = os.path.join(CFG, "skills", "engineering-principles")
+    dst = os.path.join(bundle_dir, "engineering-principles")
     if os.path.exists(dst):
         shutil.rmtree(dst)
     os.makedirs(os.path.join(dst, "references"))
     rows = []
     for name in sorted(n for n in os.listdir(root) if n.startswith("principle-")):
-        with open(os.path.join(root, name, "SKILL.md")) as f:
+        with open(os.path.join(root, name, "SKILL.md"), encoding="utf-8") as f:
             text = f.read()
         desc = re.search(r"(?m)^description:\s*\"?(.*?)\"?\s*$", text)
         short = name.removeprefix("principle-")
-        with open(os.path.join(dst, "references", f"{short}.md"), "w") as f:
+        with open(os.path.join(dst, "references", f"{short}.md"), "w", encoding="utf-8") as f:
             f.write(port(text))
         rows.append(f"- **{short}** — {desc.group(1) if desc else ''} → `references/{short}.md`")
-    with open(os.path.join(dst, "SKILL.md"), "w") as f:
+    with open(os.path.join(dst, "SKILL.md"), "w", encoding="utf-8") as f:
         f.write("---\nname: engineering-principles\n"
                 "description: \"Engineering principles for clean, debloated code: subtract before you add, fix root causes, "
                 "prove it works, boundary discipline, minimize reader load, type-system discipline, idempotency, and more. "
@@ -112,33 +112,44 @@ AGENT_TEMPLATE = "code-reviewer.md"
 
 
 def agents() -> None:
-    with open(os.path.join(CFG, "agents", AGENT_TEMPLATE)) as f:
+    with open(os.path.join(CFG, "agents", AGENT_TEMPLATE), encoding="utf-8") as f:
         tmpl = f.read()
-    perms = re.search(r"(?ms)^permissions:\n.*?(?=^---$)", tmpl).group(0)
-    model = re.search(r"(?m)^model:.*$", tmpl).group(0)
+    perms_m = re.search(r"(?ms)^permissions:\n.*?(?=^---$)", tmpl)
+    model_m = re.search(r"(?m)^model:.*$", tmpl)
+    if not perms_m or not model_m:
+        raise RuntimeError(f"Invalid agent template: {AGENT_TEMPLATE}")
+    perms, model = perms_m.group(0), model_m.group(0)
     for up, oc in AGENTS.items():
-        with open(os.path.join(SRC, "plugins", "pstack", "agents", f"{up}.md")) as f:
+        with open(os.path.join(SRC, "plugins", "pstack", "agents", f"{up}.md"), encoding="utf-8") as f:
             text = f.read()
         fm = re.match(r"(?s)^---\n(.*?)\n---\n(.*)$", text)
-        desc = re.search(r"(?m)^description:\s*(.*)$", fm.group(1)).group(1).strip().strip('"')
+        if not fm:
+            continue
+        desc_m = re.search(r"(?m)^description:\s*(.*)$", fm.group(1))
+        desc = (desc_m.group(1) if desc_m else "").strip().strip('"')
         desc = desc.replace("Invoked through the `Agent` tool", "Invoked through the subagent tool").replace(" in this plugin", "")
         body = port(fm.group(2))
         for u, o in AGENTS.items():
             body = body.replace(f"pstack:{u}", o)
         body = body.replace(STAMP + "\n", "").replace("an **`subagent` subagent**", "a **subagent**").replace("through the `Explore` agent", "through the `explorer` subagent")
         body = body.replace("(shipped in this plugin)", "(installed as an OpenCode skill)").replace("in this plugin", "in OpenCode's skills")
-        with open(os.path.join(CFG, "agents", f"{oc}.md"), "w") as f:
+        target = os.path.join(CFG, "agents", f"{oc}.md")
+        tmp = f"{target}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write(f"---\ndescription: \"{desc}\"\nmode: subagent\n{model}\n{perms}---\n\n{STAMP}\n{body.lstrip()}")
+        os.replace(tmp, target)
 
 
 def main() -> int:
     if "--offline" not in sys.argv:
         fetch()
-    for s in SKILLS:
-        port_skill(s)
-    principles()
+    with tempfile.TemporaryDirectory(prefix="pstack-vault-sync-") as bundle_dir:
+        for s in SKILLS:
+            port_skill(s, bundle_dir)
+        principles(bundle_dir)
+        subprocess.run([sys.executable, os.path.join(CFG, "vault_sync.py"), CFG, bundle_dir, VAULT], check=True)
     agents()
-    print(f"ported {len(SKILLS)} skills + engineering-principles + {len(AGENTS)} agents from {SRC}")
+    print(f"ported {len(SKILLS)} skills + engineering-principles into {VAULT} and {len(AGENTS)} agents from {SRC}")
     return 0
 
 

@@ -10,12 +10,15 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { createRequire } from "module";
+import { fileURLToPath } from "url";
 
 const require = createRequire(import.meta.url);
+const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const configDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
 const DB = process.env.OPENCODE_DB_PATH || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "opencode/opencode.db");
-const LOG = path.join(os.homedir(), ".config/opencode/context-engine.log");
+const logFile = () => path.join(configDir(), "context-engine.log");
 export const TAG = "[harness tab guard";
-function log(msg) { try { fs.appendFileSync(LOG, `[${new Date().toISOString()}] tab-guard ${msg}\n`); } catch {} }
+function log(msg) { try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] tab-guard ${msg}\n`); } catch {} }
 
 const CALL = /tools\s*(?:\[\s*["'`](my-browser|my-firefox|browse)["'`]\s*\]|\.(my_browser|my_firefox|browse))\s*\.\s*(\w+)\s*\(/g;
 // the user asking for work in their current tab lifts the guard for that turn; a negation near it does not

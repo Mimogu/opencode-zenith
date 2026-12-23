@@ -381,7 +381,7 @@ if (-not $oc -or ($oc.Version.Major -lt 2)) {
 if (-not $oc) { Fail 'OpenCode is not on PATH after installing. Open a new window and run install.bat again.' }
 
 # Zenith is tested on this OpenCode version; an older 2.x install is updated (a warning if that fails)
-$OcTested = [version]'2.6.1'
+$OcTested = [version]'2.6.7'
 if ($oc.Version.Major -ge 2 -and $oc.Version -lt $OcTested) {
     Info "Updating OpenCode $($oc.Version) -> latest (Zenith is tested on $OcTested) ..."
     if (Have 'winget') {
@@ -446,6 +446,7 @@ Ok "config folder: $ConfigDir"
 
 # ----------------------------------------------------------------- config files
 Step 'Installing rules, agents, skills and plugins'
+$backup = ''
 if ((Test-Path $ConfigDir) -and (Get-ChildItem $ConfigDir -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
     $backup = "$ConfigDir.backup-$Stamp"
     Copy-Item -Path $ConfigDir -Destination $backup -Recurse -Force -ErrorAction Stop
@@ -531,19 +532,17 @@ shell.Run Trim(cmd), 0, False
     $tpl = Join-Path $ConfigDir 'opencode.json.template'
     if (Test-Path $tpl) {
         $posixConfig = $ConfigDir.Replace('\', '/')
-        $targetJson = (Join-Path $ConfigDir 'opencode.json').Replace('\', '/')
-        $posixTpl = $tpl.Replace('\', '/')
+        $targetJson = Join-Path $ConfigDir 'opencode.json'
+        $backupJson = if ($backup) { Join-Path $backup 'opencode.json' } else { '' }
 
-        $pyCode = @"
-import json, os, urllib.request
+        $pyCode = @'
+import json, os, shutil, sys
 
-p = r'$targetJson'
-tpl = r'$posixTpl'
+p, tpl, backup_p, posix_cfg = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 with open(tpl, 'r', encoding='utf-8') as f:
-    text = f.read().replace('{{CONFIG_DIR}}', r'$posixConfig').replace('\"python3\"', '\"python\"')
+    escaped_cfg = json.dumps(posix_cfg)[1:-1]
+    text = f.read().replace('{{CONFIG_DIR}}', escaped_cfg).replace('"python3"', '"python"')
     data = json.loads(text)
-
-import shutil
 
 def servers(cfg):
     m = cfg.get('mcp')
@@ -579,9 +578,10 @@ def merge_settings(data, old):
     return data
 
 # On update keep the user's MCP servers, preferences and own providers/models; template settings update
-if os.path.isfile(p):
+old_src = p if os.path.isfile(p) else (backup_p if backup_p and os.path.isfile(backup_p) else '')
+if old_src:
     try:
-        with open(p, 'r', encoding='utf-8') as ef:
+        with open(old_src, 'r', encoding='utf-8') as ef:
             old_data = json.load(ef)
         user_mcp = servers(old_data)
         merge_settings(data, old_data)
@@ -608,9 +608,9 @@ for name, cfg in mcp.items():
 
 with open(p, 'w', encoding='utf-8') as f:
     json.dump(data, f, indent=2)
-"@
+'@
         try {
-            & $Python -c $pyCode
+            & $Python -c $pyCode $targetJson $tpl $backupJson $posixConfig
         } catch {}
 
         $targetConfig = Join-Path $ConfigDir 'opencode.json'

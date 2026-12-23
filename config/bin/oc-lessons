@@ -21,17 +21,20 @@ FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 
 def load():
     try:
-        with open(FILE) as f:
+        with open(FILE, encoding="utf-8") as f:
             d = json.load(f)
     except (OSError, ValueError):
         d = {}
-    d.setdefault("lessons", []); d.setdefault("turns", {}); d.setdefault("curated", 0)
+    d.setdefault("lessons", [])
+    d.setdefault("turns", {})
+    d.setdefault("curated", 0)
     return d
 
 
 def save(d):
-    tmp = FILE + ".tmp"
-    with open(tmp, "w") as f:
+    os.makedirs(os.path.dirname(FILE), exist_ok=True)
+    tmp = f"{FILE}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(d, f, indent=1)
     os.replace(tmp, FILE)
 
@@ -40,31 +43,31 @@ def show(ls, retired=False):
     if not ls:
         print("no lessons yet" if not retired else "nothing here")
         return
-    for l in sorted(ls, key=lambda x: (x["scope"], -x.get("created", 0))):
-        day = time.strftime("%Y-%m-%d", time.localtime(l.get("created", 0) / 1000))
-        extra = f"  [retired: {l.get('retired_why', '?')}]" if l.get("status") != "active" else ""
-        print(f"{l['id']}  {l['scope']:<22} {day}  used {l.get('hits', 0)}x, right {l.get('good', 0)} / wrong {l.get('bad', 0)}, seen {l.get('support', 1)}x{extra}\n    {l['rule']}")
+    for item in sorted(ls, key=lambda x: (x["scope"], -x.get("created", 0))):
+        day = time.strftime("%Y-%m-%d", time.localtime(item.get("created", 0) / 1000))
+        extra = f"  [retired: {item.get('retired_why', '?')}]" if item.get("status") != "active" else ""
+        print(f"{item['id']}  {item['scope']:<22} {day}  used {item.get('hits', 0)}x, right {item.get('good', 0)} / wrong {item.get('bad', 0)}, seen {item.get('support', 1)}x{extra}\n    {item['rule']}")
 
 
 def main(argv):
     d = load()
     cmd = argv[1] if len(argv) > 1 else "list"
     if cmd in ("list", "ls"):
-        show([l for l in d["lessons"] if l.get("status") == "active"])
+        show([item for item in d["lessons"] if item.get("status") == "active"])
     elif cmd == "all":
         show(d["lessons"], retired=True)
     elif cmd in ("retire", "restore") and len(argv) > 2:
-        hit = [l for l in d["lessons"] if l["id"] == argv[2]]
+        hit = [item for item in d["lessons"] if item["id"] == argv[2]]
         if not hit:
             sys.exit(f"no lesson {argv[2]}")
-        l = hit[0]
+        item = hit[0]
         if cmd == "retire":
-            l.update(status="retired", retired_why="retired by the user", retired_at=int(time.time() * 1000))
+            item.update(status="retired", retired_why="retired by the user", retired_at=int(time.time() * 1000))
         else:
-            l.update(status="active", last_hit=int(time.time() * 1000), bad=0)
-            l.pop("retired_why", None)
+            item.update(status="active", last_hit=int(time.time() * 1000), bad=0)
+            item.pop("retired_why", None)
         save(d)
-        print(f"{cmd}d {l['id']}: {l['rule']}")
+        print(f"{cmd}d {item['id']}: {item['rule']}")
     elif cmd == "add" and len(argv) > 3:
         scope, rule = argv[2], " ".join(argv[3:]).strip()
         now = int(time.time() * 1000)
@@ -73,7 +76,7 @@ def main(argv):
         save(d)
         print(f"added {lid}")
     else:
-        print(__doc__.strip())
+        print((__doc__ or "").strip())
         sys.exit(1)
 
 

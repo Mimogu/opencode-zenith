@@ -1,28 +1,35 @@
 // Subagent dedupe: a subagent call that repeats an earlier identical one, with nothing changed in
 // between, is replaced by a note pointing at the answer that is already coming.
 //
-// Why: OpenCode runs subagents in the background ("working in the background … you will receive a
-// <subagent> message"). Weak models do not wait: 2026-11-18 one wallpaper image went to the vision
-// subagent 16 times and a 3-slide deck check 13 times (taskbench "slides", 55 steps, 446 s), each copy
-// finishing and answering. A hint on the result did not stop it, so this is mechanical, like the
-// approval gate: on `execute.before` the repeated call becomes an `execute` call that prints why.
-// A repeat after a file edit or a shell command is allowed: "fix the slides, then check again" is real.
 // Off: OPENCODE_NO_SUBAGENT_DEDUPE=1.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 
-const LOG = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "context-engine.log");
-function log(msg) { try { fs.appendFileSync(LOG, `[${new Date().toISOString()}] subagent-dedupe ${msg}\n`); } catch {} }
+const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const configDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
+const logFile = () => path.join(configDir(), "context-engine.log");
+function log(msg) { try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] subagent-dedupe ${msg}\n`); } catch {} }
 
 const CHANGES = /^(write|edit|patch|multiedit|shell|bash)$/; // tools after which a re-check is legitimate
 const sessions = new Map(); // sessionID -> { changes: n, seen: Map(key -> { changes, at }), byCall: Map(call id -> key) }
+const MAX_PER_SESSION = 200;
 
-import crypto from "node:crypto";
-// the whole request: agent, full prompt and any other field (files, images, attachments). 2026-11-18 review: the
-// first 600 prompt characters only, so two vision checks of different images with one long preamble collided
-const canon = (x) => x === null || typeof x !== "object" ? JSON.stringify(x) : Array.isArray(x) ? `[${x.map(canon).join(",")}]`
-  : `{${Object.keys(x).sort().map((k) => `${JSON.stringify(k)}:${canon(x[k])}`).join(",")}}`;
+function capMap(map, k, v, max = MAX_PER_SESSION) {
+  if (map.has(k)) map.delete(k);
+  map.set(k, v);
+  while (map.size > max) map.delete(map.keys().next().value);
+}
+
+// the whole request: agent, full prompt and any other field (files, images, attachments).
+const canon = (x) =>
+  x === null || typeof x !== "object"
+    ? JSON.stringify(x)
+    : Array.isArray(x)
+      ? `[${x.map(canon).join(",")}]`
+      : `{${Object.keys(x).sort().map((k) => `${JSON.stringify(k)}:${canon(x[k])}`).join(",")}}`;
 const keyOf = (input) => {
   const { description, prompt, ...rest } = input || {};
   return crypto.createHash("sha1").update(`${String(prompt || "").replace(/\s+/g, " ").trim()}\n${canon(rest)}`).digest("hex");
@@ -42,13 +49,14 @@ export function decide(e) {
   const tool = String(e.tool || "").toLowerCase();
   if (CHANGES.test(tool)) { s.changes += 1; return null; }
   if (tool !== "subagent" && tool !== "task") return null;
+  const agentName = e.input?.agent || e.input?.subagent_type;
   const key = keyOf(e.input);
   const prev = s.seen.get(key);
   if (prev && prev.changes === s.changes && Date.now() - prev.at < RETRY_AFTER_MS) {
-    return `[harness subagent dedupe (harness, not the user)] Not started again: you already sent this exact request to the ${e.input?.agent || "subagent"} subagent and nothing has changed since. Subagents run in the background; its answer arrives (or already arrived) as a <subagent> message in this conversation — read that and use it. Continue with other work or end your step; do not send this request again unless you have changed the files it looks at.`;
+    return `[harness subagent dedupe (harness, not the user)] Not started again: you already sent this exact request to the ${agentName || "subagent"} subagent and nothing has changed since. Subagents run in the background; its answer arrives (or already arrived) as a <subagent> message in this conversation — read that and use it. Continue with other work or end your step; do not send this request again unless you have changed the files it looks at.`;
   }
-  s.seen.set(key, { changes: s.changes, at: Date.now() });
-  if (e.id) s.byCall.set(e.id, key);
+  capMap(s.seen, key, { changes: s.changes, at: Date.now() });
+  if (e.id) capMap(s.byCall, e.id, key);
   return null;
 }
 
@@ -62,26 +70,62 @@ export function settle(e) {
   if (e.error || /"type":"error"|\bstate="(failed|error)"|^"?Error\b/.test(out)) s.seen.delete(key);
 }
 
-import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
+export function configuredAgentModel(agentName) {
+  if (!agentName || typeof agentName !== "string" || /[/\\]/.test(agentName)) return null;
+  const dir = configDir();
+  const bases = dir === SELF_DIR ? [dir] : [dir, SELF_DIR];
+  for (const base of bases) {
+    const file = path.join(base, "agents", `${agentName}.md`);
+    try {
+      if (!fs.existsSync(file)) continue;
+      const raw = fs.readFileSync(file, "utf8");
+      const fm = raw.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+      const m = (fm ? fm[1] : raw).match(/^model:\s*["']?([^\s"']+)["']?/m);
+      return m ? m[1].trim() : "";
+    } catch {}
+  }
+  return null;
+}
 
 export function routeChild(e, cfg = loadZenithConfig()) {
-  if (!["subagent", "task"].includes(e.tool) || !e.input) return null;
-  if (e.input.model && allowed(e.input.model, "subagent", cfg)) return null;
+  const tool = String(e?.tool || "").toLowerCase();
+  if (!["subagent", "task"].includes(tool) || !e.input || typeof e.input !== "object") return null;
+  const agentName = e.input?.agent || e.input?.subagent_type;
+  if (e.input.model) {
+    if (allowed(e.input.model, "subagent", cfg)) return null;
+  } else {
+    const agentModel = configuredAgentModel(agentName);
+    if (agentModel && allowed(agentModel, "subagent", cfg)) return null;
+  }
   let chain = [];
   let cooldown = {};
-  const root = path.dirname(LOG);
+  const root = configDir();
+  const laddersPath = fs.existsSync(path.join(root, "ladders.json"))
+    ? path.join(root, "ladders.json")
+    : path.join(SELF_DIR, "ladders.json");
   try {
-    const { categories } = JSON.parse(fs.readFileSync(path.join(root, "ladders.json"), "utf8"));
-    const category = { explorer: "explore", architect: "plan", planner: "plan",
-      verifier: "review", "code-reviewer": "review", "security-reviewer": "review" }[e.input.agent];
-    chain = categories[category] ?? categories.build ?? [];
+    const { categories } = JSON.parse(fs.readFileSync(laddersPath, "utf8"));
+    const category = {
+      explorer: "explore",
+      explore: "explore",
+      "docs-lookup": "explore",
+      "doc-updater": "explore",
+      architect: "plan",
+      planner: "plan",
+      verifier: "review",
+      review: "review",
+      "code-reviewer": "review",
+      "security-reviewer": "review",
+      "database-reviewer": "review",
+    }[agentName];
+    chain = categories?.[category] ?? categories?.build ?? [];
   } catch {}
   try { cooldown = JSON.parse(fs.readFileSync(path.join(root, ".cooldown_state.json"), "utf8")); } catch {}
   const now = Date.now() / 1000;
-  const candidates = [...cfg.localModels, ...chain, "opencode/muse-ember-1.1-free"];
-  const free = { ...cfg, paidActions: [] };
-  const eligible = m => allowed(m, "subagent", cfg) && !(cooldown[m]?.cooldown_until > now);
-  const choice = candidates.find(m => eligible(m) && allowed(m, "subagent", free));
+  const candidates = [...(cfg.localModels || []), ...chain, "opencode/muse-ember-1.1-free", ...(cfg.paidModels || [])];
+  const free = { ...cfg, routingProfile: "free-only", paidActions: [] };
+  const eligible = (m) => allowed(m, "subagent", cfg) && !(cooldown[m]?.cooldown_until > now);
+  const choice = candidates.find((m) => eligible(m) && allowed(m, "subagent", free)) ?? candidates.find(eligible);
   if (!choice) return "Delegation blocked: no permitted child model in zenith-config.json.";
   e.input = { ...e.input, model: choice };
   return null;
@@ -89,7 +133,8 @@ export function routeChild(e, cfg = loadZenithConfig()) {
 
 export default {
   id: "subagent-dedupe",
-  async setup(ctx, { routingPolicy } = {}) {
+  async setup(ctx, opts = {}) {
+    const routingPolicy = opts?.routingPolicy ?? ctx?.options?.routingPolicy;
     await ctx?.tool?.hook?.("execute.before", (e) => {
       try {
         const note = routeChild(e, routingPolicy) || decide(e);
@@ -100,7 +145,7 @@ export default {
         }
       } catch {
         log("delegation hook error");
-        if (["subagent", "task"].includes(e.tool)) {
+        if (["subagent", "task"].includes(String(e?.tool || "").toLowerCase())) {
           e.tool = "execute";
           e.input = { code: 'console.log("Delegation blocked: policy check failed.")' };
         }

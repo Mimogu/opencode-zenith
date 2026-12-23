@@ -15,13 +15,20 @@ test("disabled image helper never creates scratch files or calls the gateway", a
 
 const saver = loadZenithConfig(`${import.meta.dir}/../zenith-config.example.json`);
 const paid = "other/premium";
-test("an unspecified child does not silently select an authorized paid model", () => {
-  const policy = {...saver, routingProfile: "balanced", providers: ["explabs"],
-    paidActions: ["subagent"], paidModels: ["explabs/gpt-6-luna"]};
+test("an unspecified child prefers free routes and blocks unauthorized paid models", () => {
+  const blockedPolicy = {...saver, routingProfile: "balanced", providers: ["openai"],
+    paidActions: [], paidModels: ["openai/gpt-5"]};
   const call = {tool: "subagent", input: {agent: "verifier"}};
-  expect(routeChild(call, policy)).toContain("blocked");
-  call.input.model = policy.paidModels[0];
-  expect(routeChild(call, policy)).toBeNull();
+  expect(routeChild(call, blockedPolicy)).toContain("blocked");
+
+  const mixedPolicy = {...saver, routingProfile: "balanced", providers: ["opencode", "openai"],
+    paidActions: ["subagent"], paidModels: ["openai/gpt-5"]};
+  const freeFirst = {tool: "subagent", input: {agent: "verifier"}};
+  expect(routeChild(freeFirst, mixedPolicy)).toBeNull();
+  expect(freeFirst.input.model).not.toBe("openai/gpt-5");
+
+  call.input.model = mixedPolicy.paidModels[0];
+  expect(routeChild(call, mixedPolicy)).toBeNull();
 });
 test("local-only routing cannot escape to a public free model", () => {
   const local = {...saver, providers: ["local"], localModels: ["local/model"]};
@@ -59,7 +66,7 @@ test("subscription saver: never auto-upgrade or inherit premium", async () => {
 test("paid routes require profile, action, provider and model authorization", () => {
   for (const [routingProfile, actions] of Object.entries({
     "free-only": [], "subscription-saver": [], balanced: ["subagent"],
-    "maximum-quality": ["fallback", "subagent"], custom: ["fallback", "subagent", "background"],
+    "maximum-quality": ["fallback", "subagent"], custom: ["fallback", "subagent"],
   })) {
     const policy = { ...saver, routingProfile, providers: ["other"], paidModels: [paid],
       paidActions: ["subagent", "fallback", "background"] };

@@ -9,6 +9,7 @@ Uses the OmniRoute gateway (OMNIROUTE_API_KEY), not the OpenCode free tier.
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
@@ -21,6 +22,22 @@ import agy_recall as R  # noqa: E402
 
 OUT = os.path.join(CFG, "skill-examples.json")
 DIRS = [os.path.join(CFG, "skills"), os.path.expanduser("~/.agents/skills")]
+
+
+def skill_dirs() -> list[str]:
+    dirs = list(DIRS)
+    vault = os.environ.get("OPENCODE_VAULT_DIR")
+    if vault is None:
+        vault = os.path.expanduser("~/.agent-vault")
+    elif not vault:
+        return dirs
+    else:
+        vault = os.path.expanduser(vault)
+    skills_root = os.path.join(vault, "skills") if os.path.isdir(os.path.join(vault, "skills")) else vault
+    for dom_dir in sorted(glob.glob(os.path.join(skills_root, "*"))):
+        if os.path.isdir(dom_dir) and dom_dir not in dirs:
+            dirs.append(dom_dir)
+    return dirs
 PROMPT = """A coding assistant has a skill named "{name}":
 {desc}
 
@@ -50,21 +67,31 @@ def frontmatter(src: str) -> dict:
 
 
 def skills() -> dict[str, str]:
-    found = {}
-    for d in DIRS:
+    found: dict[str, str] = {}
+    for d in skill_dirs():
         for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
             f = os.path.join(d, name, "SKILL.md")
             if os.path.exists(f):
-                fm = frontmatter(open(f, encoding="utf-8").read())
+                with open(f, encoding="utf-8") as fh:
+                    fm = frontmatter(fh.read())
                 sid = fm.get("name") or name
                 found.setdefault(sid, fm.get("description", ""))
     return found
 
 
+def _atomic_save(path: str, data: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
 def main() -> int:
     cache = {}
     if os.path.exists(OUT) and "--all" not in sys.argv:
-        cache = json.load(open(OUT))
+        with open(OUT, encoding="utf-8") as fh:
+            cache = json.load(fh)
     done = failed = 0
     installed = skills()
     # a removed skill's examples would keep matching requests for a skill that no longer exists
@@ -72,9 +99,7 @@ def main() -> int:
     for sid in gone:
         del cache[sid]
     if gone:
-        tmp = OUT + ".tmp"
-        json.dump(cache, open(tmp, "w"), indent=1, ensure_ascii=False)
-        os.replace(tmp, OUT)
+        _atomic_save(OUT, cache)
         print(f"pruned {len(gone)} removed skill(s): {', '.join(gone)}")
     for sid, desc in installed.items():
         h = hashlib.sha256(f"{sid}\n{desc}".encode()).hexdigest()[:16]
@@ -93,10 +118,7 @@ def main() -> int:
             continue
         cache[sid] = {"hash": h, "examples": ex}
         done += 1
-        os.makedirs(os.path.dirname(OUT), exist_ok=True)
-        tmp = OUT + ".tmp"
-        json.dump(cache, open(tmp, "w"), indent=1, ensure_ascii=False)
-        os.replace(tmp, OUT)
+        _atomic_save(OUT, cache)
     print(f"generated {done}, failed {failed}, total {len(cache)} skills with examples -> {OUT}")
     return 0
 

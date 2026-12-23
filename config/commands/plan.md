@@ -1,7 +1,7 @@
 ---
 description: Create implementation plan with change-impact blast-radius analysis
 agent: planner
-subtask: true
+subagent: true
 ---
 
 # Plan Command

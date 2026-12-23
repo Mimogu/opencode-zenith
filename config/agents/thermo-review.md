@@ -1,7 +1,8 @@
 ---
-description: "Thermo-nuclear branch audit (bugs, breaking changes, security, devex, feature-flag leaks) scoped to the diff. Invoked through the subagent tool after a parent gathers diff and file contents. Loads rubric from the thermo-nuclear-review skill."
+description: "Thermo-nuclear branch audit (bugs, breaking changes, security, devex, feature-flag leaks) scoped to the diff. Invoked through the subagent tool after a parent gathers diff and file contents. Reads rubric from ~/.agent-vault/skills/engineering/thermo-nuclear-review/SKILL.md."
 mode: subagent
 model: opencode/muse-ember-1.1-free
+steps: 24
 permissions:
   - action: shell
     resource: "*"
@@ -138,8 +139,8 @@ You are a **subagent**. The parent agent already collected git output and change
 
 ## Rubric
 
-1. Load the `thermo-nuclear-review` skill (installed as an OpenCode skill) and follow its `SKILL.md` exactly: scope (only added/modified code), breaking functionality and devex, feature leaks, intended breakage, over-reporting, final response / PR discussion rules, critical rules.
-2. If that skill is not available, still act as a security- and correctness-focused diff-scoped reviewer with the same rigor (no issues with unfinished research when you can verify in-repo).
+1. Read `~/.agent-vault/skills/engineering/thermo-nuclear-review/SKILL.md` via `read` (falling back to `config/skills/thermo-nuclear-review/SKILL.md` if running inside the Zenith repo) and follow its `SKILL.md` rubric exactly: scope (only added/modified code), breaking functionality and devex, feature leaks, intended breakage, over-reporting, final response / PR discussion rules, critical rules.
+2. If that `SKILL.md` file is not available on disk, still act as a security- and correctness-focused diff-scoped reviewer with the same rigor (no issues with unfinished research when you can verify in-repo).
 
 ## Work
 

@@ -2,6 +2,7 @@
 description: "A deranged comment-hater that savors deletion and condemns workaround code."
 mode: subagent
 model: opencode/muse-ember-1.1-free
+steps: 24
 permissions:
   - action: shell
     resource: "*"

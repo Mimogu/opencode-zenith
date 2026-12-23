@@ -94,6 +94,46 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(unknown, ["omniroute/blocked"])
         self.assertEqual(ranked, [])
 
+    def test_excluded_models_never_enter_is_free_or_adaptive_lists(self):
+        policy = {
+            "version": 1, "routingProfile": "subscription-saver",
+            "providers": ["opencode", "openrouter", "omniroute"],
+            "localModels": ["omniroute/local-ex"],
+            "nonFreeModels": [], "paidModels": [], "paidActions": [],
+            "excludedModels": ["openrouter/google/gemma-4-31b-it:free", "omniroute/local-ex", "openai/ex-paid"],
+        }
+        self.assertFalse(oclib.is_free("openrouter/google/gemma-4-31b-it:free", policy))
+        self.assertFalse(oclib.is_free("omniroute/local-ex", policy))
+        meta = {"openrouter/google/gemma-4-31b-it:free": {"cost_input": 0, "cost_output": 0}}
+        ranked, unknown, free = adaptive.rank_catalog(
+            ["openrouter/google/gemma-4-31b-it:free", "omniroute/local-ex", "openai/ex-paid", "opencode/ok-free"],
+            {"terminal": {"scores": {"ex-paid": 88.0}}},
+            policy,
+            meta=meta,
+        )
+        self.assertEqual(free, ["opencode/ok-free"])
+        self.assertEqual(ranked, [])
+        self.assertEqual(unknown, [])
+
+    def test_public_scores_falls_back_to_curl_on_http_403(self):
+        import email.message
+        import subprocess
+        import urllib.error
+
+        html = "".join(
+            f'{{"rank":{i},"model_id":"model-{i}","score":0.{70 + i},'
+            for i in range(1, 7)
+        )
+        err = urllib.error.HTTPError(adaptive.SOURCES["swe"], 403, "Forbidden", email.message.Message(), None)
+        self.addCleanup(err.close)
+        cp = subprocess.CompletedProcess(["curl"], 0, html, "")
+        with patch("urllib.request.urlopen", side_effect=err), \
+                patch.object(adaptive.subprocess, "run", return_value=cp) as run_mock:
+            res = adaptive.public_scores({"terminal": {"at": 1000, "scores": {"a": 50}}}, now=1050)
+        self.assertIn("swe", res)
+        self.assertGreaterEqual(len(res["swe"]["scores"]), 5)
+        self.assertTrue(run_mock.called)
+
 
 def custom_policy(**over):
     policy = {"version": 1, "routingProfile": "custom",
@@ -162,7 +202,7 @@ class PaidLadderTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         original = {}
-        for name in ("LADDERS_PATH", "CONFIG_PATH", "STATE_DIR", "LEDGER_PATH", "LOG_DIR", "LOG_MAX_FILES"):
+        for name in ("LADDERS_PATH", "CONFIG_PATH", "STATE_DIR", "LEDGER_PATH", "CONFIG_DIR", "LOG_DIR", "LOG_MAX_FILES"):
             if hasattr(oclib, name):
                 original[name] = getattr(oclib, name)
         self.addCleanup(lambda: [setattr(oclib, k, v) for k, v in original.items()])
@@ -171,10 +211,10 @@ class PaidLadderTest(unittest.TestCase):
         oclib.STATE_DIR = str(self.root)
         if hasattr(oclib, "LEDGER_PATH"):
             oclib.LEDGER_PATH = str(self.root / "ledger.json")
-        if hasattr(oclib, "LOG_DIR"):
-            oclib.LOG_DIR = str(self.root)
-        if hasattr(oclib, "LOG_MAX_FILES"):
-            oclib.LOG_MAX_FILES = 1
+        for opt_attr, opt_val in (("LOG_DIR", str(self.root)), ("LOG_MAX_FILES", 1)):
+            if hasattr(oclib, opt_attr):
+                setattr(oclib, opt_attr, opt_val)
+        oclib.CONFIG_DIR = str(self.root)
         policy = {"version": 1, "routingProfile": "subscription-saver", "providers": ["opencode"],
                   "localModels": [], "paidModels": [], "paidActions": []}
         (self.root / "zenith-config.json").write_text(json.dumps(policy))
@@ -280,6 +320,61 @@ class PaidLadderTest(unittest.TestCase):
         self.assertEqual(cfg["model"], "openai/manual-choice")
         # the small model syncs automatically, so it must skip the paid head
         self.assertEqual(cfg["small_model"], "opencode/q2-free")
+
+    def test_apply_ladders_excludes_excluded_and_weak_models(self):
+        good = "opencode/muse-ember-1.1-free"
+        excl = "openrouter/google/gemma-4-31b-it:free"
+        weak = "omniroute/auto/best-reasoning"
+        policy = custom_policy(excludedModels=[excl], weakModels=[weak])
+        catalog = {good, excl, weak}
+        with patch.object(oclib, "routing_policy", return_value=policy), \
+                patch.object(oclib, "list_models", return_value=sorted(catalog)):
+            after = model_lab.apply_ladders(
+                {good: {c: 80.0 for c in oclib.CATEGORIES},
+                 excl: {c: 95.0 for c in oclib.CATEGORIES},
+                 weak: {c: 90.0 for c in oclib.CATEGORIES}},
+                {}, {good, excl, weak}, catalog=catalog, steps={},
+                free_detected=[excl, weak, good],
+            )
+        for cat in oclib.CATEGORIES:
+            self.assertEqual(after["categories"][cat], [good])
+
+    def test_sync_agents_enforces_author_verifier_model_diversity(self):
+        agents = self.root / "agents"
+        agents.mkdir(exist_ok=True)
+        for name in ("verifier.md", "code-reviewer.md", "tdd-guide.md"):
+            (agents / name).write_text("---\nmodel: opencode/old-free\n---\nbody\n")
+        m_build = "opencode/muse-ember-1.1-free"
+        m_weak = "omniroute/auto/best-reasoning"
+        m_cooling = "opencode/flint-v1.1-free"
+        m_review = "omniroute/omni-review"
+        policy = {
+            "version": 1, "routingProfile": "subscription-saver",
+            "providers": ["opencode", "omniroute"],
+            "localModels": [], "nonFreeModels": [], "paidModels": [], "paidActions": [],
+            "excludedModels": [], "weakModels": [m_weak],
+        }
+        oclib.atomic_write_json(oclib.CONFIG_PATH, {"model": m_build})
+        oclib.atomic_write_json(oclib.LEDGER_PATH, {m_cooling: {"cooldown_until": 9999999999.0}})
+        ladders = {"categories": {
+            "build": [m_build, m_review],
+            "review": [m_build, m_weak, m_cooling, m_review],
+            "plan": [], "explore": [], "quick": [],
+        }}
+        with patch.object(oclib, "AGENTS_DIR", str(agents)), \
+                patch.object(oclib, "routing_policy", return_value=policy):
+            oclib.sync_agents(ladders)
+            self.assertIn(f"model: {m_build}", (agents / "tdd-guide.md").read_text())
+            self.assertIn(f"model: {m_review}", (agents / "verifier.md").read_text())
+            self.assertIn(f"model: {m_review}", (agents / "code-reviewer.md").read_text())
+
+            # When only 1 healthy allowed model exists, review falls back to it rather than breaking.
+            single_ladders = {"categories": {
+                "build": [m_build], "review": [m_build, m_cooling],
+                "plan": [], "explore": [], "quick": [],
+            }}
+            oclib.sync_agents(single_ladders)
+            self.assertIn(f"model: {m_build}", (agents / "verifier.md").read_text())
 
 
 if __name__ == "__main__":

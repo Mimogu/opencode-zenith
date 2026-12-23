@@ -15,7 +15,7 @@ If no PR is specified, review the current branch's PR. If no focus is specified,
 1. Identify the PR:
    - use `gh pr view` to get PR details, changed files, and diff
 2. Find project guidance:
-   - look for `CLAUDE.md`, lint config, TypeScript config, repo conventions
+   - look for `AGENTS.md` (and `CLAUDE.md` if present in the repo), lint config, TypeScript config, repo conventions
 3. Use the requested focus. For a full pass, group checks by specialist:
    - `code-reviewer`: correctness, comments, types and simplification
    - `verifier`: tests, edge cases and silent failures

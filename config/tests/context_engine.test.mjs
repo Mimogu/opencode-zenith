@@ -2,6 +2,7 @@
 // Ollama is pointed at a closed port, so this also covers the keyword-only fallback.
 process.env.OLLAMA_HOST = "127.0.0.1:9";
 delete process.env.OPENCODE_PRUNE_KEEP;
+delete process.env.OPENCODE_PRUNE_CHUNK;
 delete process.env.OPENCODE_SILENT_EVERY;
 import { test, expect } from "bun:test";
 import fs from "fs";
@@ -192,8 +193,8 @@ test("prune: large stale noisy output is cut to head and tail; reasoning-only me
     user("u2", "thanks, next"),
   ];
   const opts = { keepRecent: 0, chunk: 1, hasCache: true };
-  expect(prune(msgs, { ...opts, contextUtilization: .84 }).messages).toBe(msgs);
-  const { messages, stats } = prune(msgs, { ...opts, contextUtilization: .85 });
+  expect(prune(msgs, { ...opts, contextUtilization: .34 }).messages).toBe(msgs);
+  const { messages, stats } = prune(msgs, { ...opts, contextUtilization: .35 });
   const v = messages[3].content[0].result.value;
   expect(v.startsWith("HEAD")).toBe(true);
   expect(v.endsWith("TAIL")).toBe(true);
@@ -399,19 +400,22 @@ test("paths do not route skills: a file named poster.jpg is not a poster request
 test("a compaction that is the last user message gets a continue-the-task note (2026-11-06 SSD search)", async () => {
   process.env.OPENCODE_NO_SKILL_ROUTER = "1"; process.env.OPENCODE_NO_RECALL = "1"; process.env.OPENCODE_NO_LINKCHECK = "1";
   process.env.OPENCODE_NO_ANSWER_CHECK = "1"; process.env.OPENCODE_NO_VISION = "1"; process.env.OPENCODE_NO_PLAYBOOKS = "1";
-  const plugin = (await import("../plugins/context-engine/index.js")).default;
-  const hooks = {};
-  plugin.setup({ session: { hook: (name, fn) => { hooks[name] = fn; }, switchModel: async () => {} } });
-  const ckpt = { id: "c1", role: "user", content: [{ type: "text", text: "<conversation-checkpoint>\nThe following is a summary...\n<summary>\n## Objective\n- Find the cheapest 1 TB SSD\n</summary>\n</conversation-checkpoint>" }] };
-  const ev = { sessionID: "s-ckpt", agent: "build", system: [], messages: [ckpt] };
-  await hooks.context(ev);
-  const texts = ev.messages[0].content.map((p) => p.text).join("\n");
-  expect(texts).toContain("Continue that task now");
-  expect(ckpt.content.length).toBe(1); // stored message untouched
-  const ev2 = { sessionID: "s-ckpt", agent: "build", system: [], messages: [ckpt, { id: "u2", role: "user", content: [{ type: "text", text: "thanks, now what about RAM?" }] }] };
-  await hooks.context(ev2);
-  expect(JSON.stringify(ev2.messages)).not.toContain("Continue that task now"); // a real request after it wins
-  for (const k of ["OPENCODE_NO_SKILL_ROUTER", "OPENCODE_NO_RECALL", "OPENCODE_NO_LINKCHECK", "OPENCODE_NO_ANSWER_CHECK", "OPENCODE_NO_VISION", "OPENCODE_NO_PLAYBOOKS"]) delete process.env[k];
+  try {
+    const plugin = (await import("../plugins/context-engine/index.js")).default;
+    const hooks = {};
+    await plugin.setup({ session: { hook: (name, fn) => { hooks[name] = fn; }, switchModel: async () => {} } });
+    const ckpt = { id: "c1", role: "user", content: [{ type: "text", text: "<conversation-checkpoint>\nThe following is a summary...\n<summary>\n## Objective\n- Find the cheapest 1 TB SSD\n</summary>\n</conversation-checkpoint>" }] };
+    const ev = { sessionID: "s-ckpt", agent: "build", system: [], messages: [ckpt] };
+    await hooks.context(ev);
+    const texts = ev.messages[0].content.map((p) => p.text).join("\n");
+    expect(texts).toContain("Continue that task now");
+    expect(ckpt.content.length).toBe(1); // stored message untouched
+    const ev2 = { sessionID: "s-ckpt", agent: "build", system: [], messages: [ckpt, { id: "u2", role: "user", content: [{ type: "text", text: "thanks, now what about RAM?" }] }] };
+    await hooks.context(ev2);
+    expect(JSON.stringify(ev2.messages)).not.toContain("Continue that task now"); // a real request after it wins
+  } finally {
+    for (const k of ["OPENCODE_NO_SKILL_ROUTER", "OPENCODE_NO_RECALL", "OPENCODE_NO_LINKCHECK", "OPENCODE_NO_ANSWER_CHECK", "OPENCODE_NO_VISION", "OPENCODE_NO_PLAYBOOKS"]) delete process.env[k];
+  }
 });
 
 test("judgement playbooks (own machine, research/shopping) are marked strong; coding ones are not", async () => {

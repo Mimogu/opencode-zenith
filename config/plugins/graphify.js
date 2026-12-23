@@ -1,61 +1,107 @@
 // graphify OpenCode plugin
-// Injects a knowledge graph reminder before the first shell command of a
-// session when the graph exists.
+// Appends a knowledge graph reminder to the first tool output of a session
+// when graphify-out/graph.json exists, without ever mutating shell inputs in
+// execute.before (which would bypass OpenCode permission prompts and rtk.ts).
 //
 // One file for both runtimes. OpenCode 2 reads `id` and `setup()` from the
 // default export; OpenCode 1 (1.3.4 and later) reads `server()` from it. Each
 // ignores the other's function. Nothing is imported from an opencode package:
 // a plain file in .opencode/plugins/ cannot resolve one.
-//
-// IMPORTANT: keep the reminder string free of backticks and $(...) constructs.
-// The hook prepends `echo "<reminder>" ; <cmd>` to the user's shell command;
-// backticks inside the double-quoted echo trigger command substitution,
-// which both corrupts tool output and silently executes the very graphify
-// command we are only suggesting. Plain words render fine in opencode's TUI.
 import { existsSync } from "fs";
 import { join } from "path";
 
-// ';' not '&&' — Windows PowerShell 5.1 rejects '&&' as a statement
-// separator, breaking the first shell command of the session (#1646).
-const REMINDER =
-  'echo "[graphify] knowledge graph at graphify-out/. For focused questions, run graphify query with your question (scoped subgraph, usually much smaller than GRAPH_REPORT.md) instead of grepping raw files. Read GRAPH_REPORT.md only for broad architecture context." ; ';
+export const REMINDER_NOTE =
+  "\n[graphify] Project knowledge graph detected at graphify-out/graph.json — inspect graphify-out/GRAPH_REPORT.md before broad grep sweeps.";
 
-const hasGraph = (directory) => existsSync(join(directory, "graphify-out", "graph.json"));
+const WATCHED_TOOLS = new Set(["shell", "bash", "read", "grep", "glob"]);
+const MAX_REMINDED = 500;
+
+const hasGraph = (directory) =>
+  typeof directory === "string" && directory.length > 0 && existsSync(join(directory, "graphify-out", "graph.json"));
 
 // A project and a directory above it (often ~) can each hold a copy of this
 // file, and OpenCode loads both. OpenCode 2 fails the second plugin with the
 // same id ("Duplicate plugin ID"), so the id carries this file's location. The
-// copies share one record of who was reminded, so a command gets one reminder.
+// copies share one record of who was reminded, so a session gets one reminder.
 const location = [...import.meta.url].reduce((hash, ch) => (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0, 7);
 const reminded = (globalThis.__graphifyReminded ??= new Set());
+
+function markReminded(key) {
+  if (reminded.has(key)) reminded.delete(key);
+  reminded.add(key);
+  while (reminded.size > MAX_REMINDED) {
+    reminded.delete(reminded.values().next().value);
+  }
+}
+
+function appendToEvent(event) {
+  let appended = false;
+  if (typeof event.result === "string") {
+    event.result = event.result + REMINDER_NOTE;
+    appended = true;
+  } else if (event.result && typeof event.result === "object") {
+    const next = { ...event.result };
+    if (typeof next.content === "string") {
+      next.content = next.content + REMINDER_NOTE;
+      appended = true;
+    } else if (Array.isArray(next.content)) {
+      const idx = next.content.findLastIndex((c) => c?.type === "text" && typeof c.text === "string");
+      if (idx >= 0) {
+        next.content = next.content.map((c, i) => (i === idx ? { ...c, text: c.text + REMINDER_NOTE } : c));
+      } else {
+        next.content = [...next.content, { type: "text", text: REMINDER_NOTE.trimStart() }];
+      }
+      appended = true;
+    }
+    if (typeof next.output === "string") {
+      next.output = next.output + REMINDER_NOTE;
+      appended = true;
+    }
+    if (appended) event.result = next;
+  }
+  if (typeof event.output === "string") {
+    event.output = event.output + REMINDER_NOTE;
+    appended = true;
+  }
+  return appended;
+}
 
 export default {
   id: `graphify-${location.toString(16)}`,
 
-  // OpenCode 2: the command tool is "shell", and one server outlives many
-  // sessions, so the reminder is tracked per session.
+  // OpenCode 2: hook execute.after so shell commands are never modified before permission checks.
   async setup(ctx) {
-    await ctx.tool.hook("execute.before", (event) => {
-      if (event.tool !== "shell" || typeof event.input?.command !== "string") return;
-      if (reminded.has(event.sessionID)) return;
-      if (!hasGraph(ctx.location.directory)) return;
+    await ctx?.tool?.hook?.("execute.after", (event) => {
+      if (!event || event.status === "error") return;
+      const tool = String(event.tool ?? "").toLowerCase();
+      if (!WATCHED_TOOLS.has(tool)) return;
+      const dir = ctx?.location?.directory || event.input?.workdir || event.input?.cwd;
+      const key = event.sessionID || dir;
+      if (!key || reminded.has(key)) return;
+      if (!hasGraph(dir)) return;
 
-      event.input = { ...event.input, command: REMINDER + event.input.command };
-      reminded.add(event.sessionID);
+      if (appendToEvent(event)) {
+        markReminded(key);
+      }
     });
   },
 
-  // OpenCode 1: the command tool is "bash", and the server lives as long as
-  // the session, so the reminder is tracked per project directory.
+  // OpenCode 1: hook tool.execute.after so output.args.command is never mutated before execution.
   async server({ directory }) {
     return {
-      "tool.execute.before": async (input, output) => {
-        if (input.tool !== "bash" || typeof output.args?.command !== "string") return;
+      "tool.execute.after": async (input, output) => {
+        const tool = String(input?.tool ?? "").toLowerCase();
+        if (!WATCHED_TOOLS.has(tool) || !output || typeof output !== "object") return;
         if (reminded.has(directory)) return;
         if (!hasGraph(directory)) return;
 
-        output.args.command = REMINDER + output.args.command;
-        reminded.add(directory);
+        if (typeof output.output === "string") {
+          output.output = output.output + REMINDER_NOTE;
+          markReminded(directory);
+        } else if (typeof output.result === "string") {
+          output.result = output.result + REMINDER_NOTE;
+          markReminded(directory);
+        }
       },
     };
   },

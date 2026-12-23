@@ -16,17 +16,20 @@
 import { execFile } from "child_process";
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { embedDocs, embedQuery, dot } from "./embed.mjs";
+import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 
-const DEFAULTS = {
+export const DEFAULTS = {
   enabled: true,
   min_installs: 200,         // popularity floor (every install is also security-scanned)
   min_similarity: 0.30,      // request vs skill description (cosine); only a coarse filter, the judge decides
   max_candidates: 4,
   max_per_day: 8,
-  plan_model: "auto/best-fast",       // gateway models (OmniRoute routes and fails over itself)
-  judge_model: "auto/best-fast",
+  plan_model: "omni-quick",  // gateway models (with fallback to "omni-explore")
+  judge_model: "omni-quick",
+  fallback_model: "omni-explore",
   search_timeout_ms: 4000,
   install_timeout_ms: 90000,
   min_words: 5,
@@ -34,28 +37,56 @@ const DEFAULTS = {
 const GITHUB_SOURCE = /^[\w.-]+\/[\w.-]+$/;
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
 
-function gatewayKey() {
-  if (process.env.OMNIROUTE_API_KEY) return process.env.OMNIROUTE_API_KEY;
-  try {
-    const env = fs.readFileSync(path.join(process.env.HOME, ".config/opencode/free-models.env"), "utf-8");
-    return (env.match(/^OMNIROUTE_API_KEY=(.*)$/m)?.[1] || "").trim().replace(/^["']|["']$/g, "");
-  } catch { return ""; }
+export function omnirouteChatUrl() {
+  const base = (process.env.OMNIROUTE_URL || "http://127.0.0.1:20128").replace(/\/+$/, "");
+  if (base.endsWith("/v1/chat/completions")) return base;
+  if (base.endsWith("/v1")) return `${base}/chat/completions`;
+  return `${base}/v1/chat/completions`;
 }
 
-import { allowed } from "../../lib/zenith-config.mjs";
+function gatewayKey(configDir) {
+  if (process.env.OMNIROUTE_API_KEY) return process.env.OMNIROUTE_API_KEY;
+  const dirs = [
+    process.env.OPENCODE_CONFIG_DIR,
+    configDir,
+    ...(process.env.OPENCODE_CONFIG_DIR ? [] : [path.join(os.homedir(), ".config/opencode")]),
+  ].filter(Boolean);
+  for (const d of dirs) {
+    try {
+      const env = fs.readFileSync(path.join(d, "free-models.env"), "utf-8");
+      const val = (env.match(/^OMNIROUTE_API_KEY=(.*)$/m)?.[1] || "").trim().replace(/^["']|["']$/g, "");
+      if (val) return val;
+    } catch {}
+  }
+  return "";
+}
 
 export class SkillFinder {
-  constructor({ dir, routesPath, statePath, log, policy }) {
+  constructor({ dir, routesPath, statePath, log, policy } = {}) {
+    const resolvedDir = dir || process.env.OPENCODE_CONFIG_DIR || path.join(os.homedir(), ".config/opencode");
     this.policy = policy;
-    this.dir = dir;
-    this.routesPath = routesPath;
-    this.statePath = statePath;
+    this.dir = resolvedDir;
+    this.routesPath = routesPath || path.join(resolvedDir, "skill-routes.json");
+    this.statePath = statePath || path.join(resolvedDir, "state/skill-finder.json");
     this.log = log || (() => {});
-    try { this.state = JSON.parse(fs.readFileSync(statePath, "utf-8")); } catch { this.state = { negative: {}, installs: [] }; }
+    try { this.state = JSON.parse(fs.readFileSync(this.statePath, "utf-8")); } catch { this.state = { negative: {}, installs: [] }; }
+  }
+
+  resolvePolicy() {
+    if (this.policy) return this.policy;
+    const cfgDir = process.env.OPENCODE_CONFIG_DIR || this.dir;
+    const cfgFile = cfgDir ? path.join(cfgDir, "zenith-config.json") : undefined;
+    return cfgFile && fs.existsSync(cfgFile) ? loadZenithConfig(cfgFile) : loadZenithConfig();
   }
 
   settings() {
-    try { return { ...DEFAULTS, ...(JSON.parse(fs.readFileSync(this.routesPath, "utf-8")).auto_install || {}) }; } catch { return DEFAULTS; }
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.routesPath, "utf-8")).auto_install || {};
+      const merged = { ...DEFAULTS, ...raw };
+      if (merged.plan_model === "auto/best-fast") merged.plan_model = DEFAULTS.plan_model;
+      if (merged.judge_model === "auto/best-fast") merged.judge_model = DEFAULTS.judge_model;
+      return merged;
+    } catch { return { ...DEFAULTS }; }
   }
 
   save() {
@@ -75,18 +106,31 @@ export class SkillFinder {
     return true;
   }
 
-  async chat(model, prompt, maxTokens, timeoutMs) {
-    if (!allowed(`omniroute/${model}`, "background", this.policy)) throw new Error("background model disabled by routing policy");
-    const key = gatewayKey();
+  async chat(model, prompt, maxTokens, timeoutMs, fallbackModel = DEFAULTS.fallback_model) {
+    const policy = this.resolvePolicy();
+    const candidates = [...new Set([model, fallbackModel].filter(Boolean))];
+    const permitted = candidates.filter((m) => allowed(`omniroute/${m}`, "background", policy));
+    if (!permitted.length) throw new Error("background model disabled by routing policy");
+    const key = gatewayKey(this.dir);
     if (!key) throw new Error("no gateway key");
-    const r = await fetch("http://127.0.0.1:20128/v1/chat/completions", {
-      method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model, max_tokens: maxTokens, temperature: 0, messages: [{ role: "user", content: prompt }] }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!r.ok) throw new Error(`${model} ${r.status}`);
-    const d = await r.json();
-    return String(d?.choices?.[0]?.message?.content || "");
+    const url = omnirouteChatUrl();
+    let lastErr = null;
+    for (const m of permitted) {
+      try {
+        const r = await fetch(url, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ model: m, max_tokens: maxTokens, temperature: 0, messages: [{ role: "user", content: prompt }] }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!r.ok) { lastErr = new Error(`${m} ${r.status}`); continue; }
+        const d = await r.json();
+        return String(d?.choices?.[0]?.message?.content || "");
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    throw lastErr || new Error("gateway chat failed");
   }
 
   // One fast call: does this request need specialised instructions, and what would a skill for it
@@ -95,7 +139,7 @@ export class SkillFinder {
     const out = await this.chat(cfg.plan_model, `Request to a coding/computer assistant:\n"""${text.slice(0, 1200)}"""\n\n` +
       `Would an expert instruction package ("skill") for a specific technology, tool, file format or workflow materially help with this request? ` +
       `Answer no for general knowledge, chit-chat, simple edits, or anything a capable assistant does well without special instructions.\n` +
-      `Reply with JSON only: {"needs_skill": true|false, "query": "2-4 keywords: the technology/tool + the task, e.g. 'stripe webhooks' or 'terraform aws s3'"}`, 80, 12000);
+      `Reply with JSON only: {"needs_skill": true|false, "query": "2-4 keywords: the technology/tool + the task, e.g. 'stripe webhooks' or 'terraform aws s3'"}`, 80, 12000, cfg.fallback_model);
     try { return JSON.parse(out.match(/\{[\s\S]*\}/)[0]); } catch { return { needs_skill: false }; }
   }
 
@@ -118,14 +162,15 @@ export class SkillFinder {
     const out = await this.chat(cfg.judge_model, `A coding/computer assistant got this request:\n"""${text.slice(0, 1200)}"""\n\nInstallable skills (instruction packages):\n${list}\n\n` +
       `Which ONE skill is specifically about the technology/tool and task of this request? It must cover the same technology ` +
       `(a React Native/Expo skill does not fit a SwiftUI request; a skill for another stack or a loosely related topic does not fit). ` +
-      `Reply with the number only, or 0 if none clearly fits.`, 5, 20000);
+      `Reply with the number only, or 0 if none clearly fits.`, 5, 20000, cfg.fallback_model);
     const n = parseInt(out.match(/\d+/)?.[0] || "0", 10);
     return n >= 1 && n <= cands.length ? n : 0;
   }
 
   install(c, cfg) {
+    const baseDir = process.env.OPENCODE_CONFIG_DIR || this.dir;
     return new Promise((resolve) => {
-      execFile(path.join(this.dir, "bin/oc-skills"), ["add", c.source, c.skillId], {
+      execFile(path.join(baseDir, "bin/oc-skills"), ["add", c.source, c.skillId], {
         timeout: cfg.install_timeout_ms, env: { ...process.env, OC_SKILLS_AUTO: "1" },
       }, (err, out, errOut) => resolve({ ok: !err, out: `${out}${errOut}`.slice(-600) }));
     });
@@ -146,7 +191,6 @@ export class SkillFinder {
     try {
       const plan = await this.plan(text, cfg);
       if (!plan.needs_skill || !plan.query) { this.state.negative[key] = Date.now(); this.save(); stamp("no skill needed"); return null; }
-      // skills.sh returns nothing for over-specific queries: drop the last word until something comes back
       const ok = (c) => !installedIds.has(c.skillId) && !installedIds.has(c.name) && GITHUB_SOURCE.test(c.source) && (c.installs || 0) >= cfg.min_installs;
       let words = String(plan.query).toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
       let found = [];

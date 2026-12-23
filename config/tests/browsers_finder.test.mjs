@@ -1,11 +1,12 @@
 // bun test tests/browsers_finder.test.mjs: browser choice (browsers.mjs) and skills.sh auto-install
 // (skill-finder.mjs), with a fake browser list and a mocked network.
-import { test, expect, afterEach } from "bun:test";
+import { test, expect, beforeEach, afterEach, afterAll } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import { Browsers, browserSheet, browserServers, browserToolNames } from "../plugins/context-engine/browsers.mjs";
-import { SkillFinder } from "../plugins/context-engine/skill-finder.mjs";
+import { SkillFinder, DEFAULTS } from "../plugins/context-engine/skill-finder.mjs";
+import { _testing as embedTesting } from "../plugins/context-engine/embed.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bf-test-"));
 const LIST = [
@@ -66,15 +67,30 @@ test("the list is re-read, so a newly installed browser is recognised", async ()
 
 // ------------------------------------------------------------------ skill finder
 const realFetch = globalThis.fetch;
-afterEach(() => { globalThis.fetch = realFetch; });
+const origOmniKey = process.env.OMNIROUTE_API_KEY;
+const origOmniUrl = process.env.OMNIROUTE_URL;
+beforeEach(() => { process.env.OMNIROUTE_API_KEY = "test"; });
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  embedTesting.reset();
+  if (origOmniUrl === undefined) delete process.env.OMNIROUTE_URL;
+  else process.env.OMNIROUTE_URL = origOmniUrl;
+});
+afterAll(() => {
+  globalThis.fetch = realFetch;
+  embedTesting.reset();
+  if (origOmniKey === undefined) delete process.env.OMNIROUTE_API_KEY;
+  else process.env.OMNIROUTE_API_KEY = origOmniKey;
+});
+
 const routes = path.join(tmp, "routes.json");
 fs.writeFileSync(routes, JSON.stringify({ auto_install: { min_similarity: -1 } })); // no Ollama in tests
-process.env.OMNIROUTE_API_KEY = "test";
 
-function mockNet({ needs = true, query = "stripe webhooks", results = [], pick = "1", searchStatus = 200 }) {
-  const calls = { search: [], chat: 0 };
+function mockNet({ needs = true, query = "stripe webhooks", results = [], pick = "1", searchStatus = 200, failModel = "" }) {
+  const calls = { search: [], chat: 0, chatModels: [], urls: [] };
   globalThis.fetch = async (url, opts) => {
     url = String(url);
+    calls.urls.push(url);
     if (url.includes("/api/search")) {
       calls.search.push(new URL(url).searchParams.get("q"));
       return new Response(JSON.stringify({ skills: calls.search.length === 1 && results.length > 1 ? [] : results }), { status: searchStatus });
@@ -83,6 +99,8 @@ function mockNet({ needs = true, query = "stripe webhooks", results = [], pick =
     if (url.includes("/chat/completions")) {
       calls.chat++;
       const body = JSON.parse(opts.body);
+      calls.chatModels.push(body.model);
+      if (failModel && body.model === failModel) return new Response("fail", { status: 503 });
       const content = body.max_tokens > 10 ? JSON.stringify({ needs_skill: needs, query }) : pick;
       return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
     }
@@ -91,9 +109,31 @@ function mockNet({ needs = true, query = "stripe webhooks", results = [], pick =
   };
   return calls;
 }
-const mkFinder = () => new SkillFinder({ dir: tmp, routesPath: routes, statePath: path.join(tmp, `state-${Math.random()}.json`),
-  policy: { version: 1, routingProfile: "free-only", providers: ["omniroute"], localModels: ["omniroute/auto/best-fast"] } });
+const mkFinder = (extraPolicy = {}) => new SkillFinder({
+  dir: tmp,
+  routesPath: routes,
+  statePath: path.join(tmp, `state-${Math.random()}.json`),
+  policy: {
+    version: 1,
+    routingProfile: "free-only",
+    providers: ["omniroute"],
+    localModels: [],
+    excludedModels: ["omniroute/auto/best-fast"],
+    ...extraPolicy,
+  },
+});
 const STRIPE = { id: "hookdeck/webhook-skills/stripe-webhooks", source: "hookdeck/webhook-skills", skillId: "stripe-webhooks", name: "stripe-webhooks", installs: 598 };
+
+test("defaults use omni-quick (never excluded auto/best-fast), fall back to omni-explore, and respect OMNIROUTE_URL", async () => {
+  expect(DEFAULTS.plan_model).toBe("omni-quick");
+  expect(DEFAULTS.judge_model).toBe("omni-quick");
+  process.env.OMNIROUTE_URL = "http://127.0.0.1:29999";
+  const calls = mockNet({ needs: false, failModel: "omni-quick" });
+  const f = mkFinder();
+  expect(await f.find("explain what a mutex is in simple words please", new Set(), { dryRun: true })).toBeNull();
+  expect(calls.chatModels).toEqual(["omni-quick", "omni-explore"]);
+  expect(calls.urls[0]).toBe("http://127.0.0.1:29999/v1/chat/completions");
+});
 
 test("a request that needs no skill stops after the plan call and is cached", async () => {
   const calls = mockNet({ needs: false });

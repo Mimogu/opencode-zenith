@@ -69,7 +69,7 @@ def new_project(d: Path):
 
 def import_errors(d: Path):
     _, out = sh([GODOT, "--headless", "--path", str(d), "--import"], timeout=240)
-    return [l.strip() for l in out.splitlines() if re.search(r"\b(ERROR|SCRIPT ERROR|Parse Error|Failed to)\b", l)][:6]
+    return [line.strip() for line in out.splitlines() if re.search(r"\b(ERROR|SCRIPT ERROR|Parse Error|Failed to)\b", line)][:6]
 
 def script_errors(d: Path):
     bad = {}
@@ -79,7 +79,7 @@ def script_errors(d: Path):
         rel = "res://" + str(f.relative_to(d))
         _, out = sh([GODOT, "--headless", "--path", str(d), "--check-only", "--script", rel], timeout=120)
         # only the script's own errors: add-ons may print shutdown noise (Effekseer: "Attempt to disconnect a nonexistent connection")
-        errs = [l.strip() for l in out.splitlines() if re.search(r"(SCRIPT ERROR|Parse Error|Compile Error|Identifier .* not declared)", l)]
+        errs = [line.strip() for line in out.splitlines() if re.search(r"(SCRIPT ERROR|Parse Error|Compile Error|Identifier .* not declared)", line)]
         if errs:
             bad[rel] = errs[:3]
     return bad
@@ -101,7 +101,8 @@ def plugin_enabled(d: Path, cfg: str) -> bool:
 def grade(job: str, d: Path) -> list:
     """[(check, ok, detail)]"""
     c = []
-    add = lambda name, ok, detail="": c.append((name, bool(ok), detail))
+    def add(name: str, ok: object, detail: str = "") -> None:
+        c.append((name, bool(ok), detail))
     if job == "effekseer":
         add("add-on installed", (d / "addons/effekseer/plugin.cfg").exists())
         add("plugin enabled", plugin_enabled(d, "res://addons/effekseer/plugin.cfg"))
@@ -117,7 +118,8 @@ def grade(job: str, d: Path) -> list:
         add("floor snap 0.2-0.5 for slopes", snap and 0.2 <= float(snap.group(1)) <= 0.5, snap.group(1) if snap else "not set")
         add("uses move_and_slide", "move_and_slide()" in src)
     elif job == "navigation":
-        src = read(d, "enemy.gd"); scn = scene_with_resources(d, "nav_level.tscn")
+        src = read(d, "enemy.gd")
+        scn = scene_with_resources(d, "nav_level.tscn")
         add("enemy.gd uses NavigationAgent3D", "NavigationAgent3D" in src and "get_next_path_position" in src)
         add("scene has NavigationRegion3D + NavigationMesh", "NavigationRegion3D" in scn and "NavigationMesh" in scn)
         add("scene has the enemy and a target", "enemy.gd" in scn and scn.count("[node") >= 4)
@@ -156,12 +158,17 @@ def session_stats(title: str, skill: str, since: float) -> dict:
         return st
     sid = row[0]
     for (d,) in db.execute("select data from session_part where session_id=?", (sid,)):
-        try: p = json.loads(d)
-        except Exception: continue
+        try:
+            p = json.loads(d)
+        except Exception:
+            continue
         if p.get("type") == "tool":
-            n = p.get("tool") or p.get("name"); st["tools"] += 1
-            if n == "webfetch": st["webfetch"] += 1
-            if n == "skill" and skill in json.dumps(p.get("state", {}).get("input", {})): st["skill_loaded"] = True
+            n = p.get("tool") or p.get("name")
+            st["tools"] += 1
+            if n == "webfetch":
+                st["webfetch"] += 1
+            if n == "skill" and skill in json.dumps(p.get("state", {}).get("input", {})):
+                st["skill_loaded"] = True
     try:
         for line in LOG.read_text(errors="replace").splitlines()[-4000:]:
             if sid in line and f"+{skill}(" in line:
@@ -201,12 +208,14 @@ def report(results: list, out: Path):
 
 def main(argv):
     if argv[:1] == ["--grade"]:
-        out = Path(argv[1]); res = []
+        out = Path(argv[1])
+        res = []
         for job in JOBS:
             if (out / job).exists():
                 checks = grade(job, out / job)
                 res.append({"job": job, "skill": JOBS[job][0], "passed": sum(ok for _, ok, _ in checks), "total": len(checks), "checks": checks})
-        report(res, out); return
+        report(res, out)
+        return
     jobs = [j for j in argv if j in JOBS] or list(JOBS)
     out = Path(os.environ.get("BENCH_OUT") or HOME / "Videos/skill-tests/godot-bench" / time.strftime("%Y%m%d-%H%M"))
     out.mkdir(parents=True, exist_ok=True)

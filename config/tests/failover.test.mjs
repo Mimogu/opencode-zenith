@@ -184,15 +184,17 @@ test("ChatGPT subscription usage limit and Model is unavailable are detected and
 
 test("auto-failover hooks switch away from openai/gpt-6.3-astra on provider.chatgpt-limit (retry and idle)", async () => {
   const fs = await import("fs");
-  const cfgPath = new URL("../zenith-config.json", import.meta.url);
-  const hadCfg = fs.existsSync(cfgPath);
-  if (!hadCfg) {
-    fs.writeFileSync(cfgPath, JSON.stringify({
-      version: 1, routingProfile: "subscription-saver",
-      providers: ["opencode", "omniroute", "openrouter"],
-      localModels: [], nonFreeModels: [], paidModels: [], paidActions: [],
-    }));
-  }
+  const os = await import("os");
+  const path = await import("path");
+  const prevConfigDir = process.env.OPENCODE_CONFIG_DIR;
+  const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), "failover-chatgpt-"));
+  process.env.OPENCODE_CONFIG_DIR = tmpCfgDir;
+  fs.writeFileSync(path.join(tmpCfgDir, "zenith-config.json"), JSON.stringify({
+    version: 1, routingProfile: "subscription-saver",
+    providers: ["opencode", "omniroute", "openrouter"],
+    localModels: [], nonFreeModels: [], paidModels: [], paidActions: [],
+  }));
+  fs.copyFileSync(new URL("../ladders.json", import.meta.url), path.join(tmpCfgDir, "ladders.json"));
   try {
     const mod = (await import("../plugins/auto-failover/index.js")).default;
     const hooks = new Map();
@@ -250,7 +252,9 @@ test("auto-failover hooks switch away from openai/gpt-6.3-astra on provider.chat
     expect(switched.length).toBe(2);
     expect(synthetics.length).toBe(1);
   } finally {
-    if (!hadCfg) fs.rmSync(cfgPath, { force: true });
+    if (prevConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevConfigDir;
+    fs.rmSync(tmpCfgDir, { recursive: true, force: true });
   }
 });
 
@@ -368,6 +372,8 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
   const os = await import("os");
   const path = await import("path");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "failover-noroute-"));
+  const prevConfigDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = dir;
   try {
     for (const folder of ["plugins/auto-failover", "plugins/context-engine", "lib", "state"])
       fs.mkdirSync(path.join(dir, folder), { recursive: true });
@@ -376,6 +382,7 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
       "plugins/auto-failover/index.js",
       "plugins/context-engine/strong-model.mjs",
       "plugins/context-engine/media.mjs",
+      "plugins/context-engine/nudge-gate.mjs",
       "lib/zenith-config.mjs",
       "lib/balanced.mjs",
     ]) {
@@ -506,6 +513,8 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
     expect(synthetics[1].text).toContain("Seamless continuation");
   } finally {
     delete process.env.OPENCODE_NO_GATEWAY_WAKE;
+    if (prevConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevConfigDir;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

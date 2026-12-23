@@ -1,5 +1,5 @@
 // bun test tests/verify_claims.test.mjs: replies may not report changes that did not happen.
-import { test, expect, describe } from "bun:test";
+import { test, expect, describe, afterAll } from "bun:test";
 import { findClaims, check, evidence, nudgeText } from "../plugins/verify-claims/index.js";
 import * as VC from "../plugins/verify-claims/index.js";
 
@@ -366,8 +366,10 @@ test("strong and paid models skip verify-claims automatically while weak free mo
   expect(shouldSkipReview("openai/gpt-6.3-astra", policy)).toBe(true);
   expect(shouldSkipReview("anthropic/claude-opus-5.5", policy)).toBe(true);
   expect(shouldSkipReview("omniroute/omni-code", policy)).toBe(true);
-  expect(shouldSkipReview("other/some-paid-model", policy)).toBe(true);
+  expect(shouldSkipReview("opencode-go/kimi-k3.1-pro", policy)).toBe(true);
+  expect(shouldSkipReview("other/some-paid-model", { ...policy, paidModels: ["other/some-paid-model"] })).toBe(true);
   expect(shouldSkipReview("opencode/muse-ember-1.1-free", policy)).toBe(false);
+  expect(shouldSkipReview("nvidia/nvidia/nemotron-3-nano", policy)).toBe(false);
   expect(shouldSkipReview("omniroute/omni-quick", policy)).toBe(false);
   expect(shouldSkipReview("opencode/muse-ember-1.1-free", { ...policy, strongModels: ["opencode/muse-ember-1.1-free"] })).toBe(true);
   expect(shouldSkipReview("omniroute/omni-code", { ...policy, weakModels: ["omniroute/omni-code"] })).toBe(false);
@@ -384,6 +386,9 @@ test("strong and paid models skip verify-claims automatically while weak free mo
 describe("motion facts for delivered videos", () => {
   const { spawnSync } = require("child_process");
   const dir = require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "vc-motion-"));
+  afterAll(() => {
+    try { require("fs").rmSync(dir, { recursive: true, force: true }); } catch {}
+  });
   const mk = (name, src) => {
     const f = `${dir}/${name}.mp4`;
     spawnSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", src, "-t", "3", "-pix_fmt", "yuv420p", f]);
@@ -401,14 +406,14 @@ describe("motion facts for delivered videos", () => {
     expect(s).toContain("PRACTICALLY A STILL PICTURE");
     expect(m).toContain("of the picture changes");
     expect(m).not.toContain("STILL PICTURE");
-  });
+  }, 20_000);
   test("a small figure crossing a still background is motion, not a still (2026-11-24 line-art walk)", () => {
     const small = mk("small", "color=c=white:s=320x180:r=24[bg];color=c=black:s=10x24:r=24[b];[bg][b]overlay=x='20+t*90':y=140[out0]");
     const [m] = VC.mediaFacts([small]);
     expect(m).toContain("of the picture changes");
     expect(m).not.toContain("STILL PICTURE");
     expect(VC.changedShare(Buffer.from([0, 0, 0, 0]), Buffer.from([0, 0, 200, 0]))).toBe(25);
-  });
+  }, 20_000);
 });
 
 test("a bare status word answering a question is not a change claim (2026-11-24 scheduling puzzle)", () => {

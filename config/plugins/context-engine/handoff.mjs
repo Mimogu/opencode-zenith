@@ -1,11 +1,7 @@
-// Deterministic single-model continuity & handoff (<1 ms, zero LLM calls).
+// Deterministic single-model continuity, model-switch handoff & ground-truth compaction anchoring (<1 ms, zero LLM calls).
 // When a session swaps models mid-conversation (failover, failback, or manual switch),
-// this module keeps the experience indistinguishable from chatting with one continuous model:
-//   1. Extracts concrete recent state (last assistant reply, active checklist items,
-//      modified/inspected files, commands run, and recent user instructions).
-//   2. Enforces seamless single-persona continuity (never mention switches/failovers).
-//   3. Strips provider-specific foreign reasoning/thought-signature parts when crossing
-//      providers so incoming models never fail with 400 thought_signature errors.
+// or compacts its context window, this module extracts deterministic workspace facts and
+// enforces seamless continuity without losing modified files, exit codes, todos, or dead-ends.
 
 const HANDOFF_DOC_RE = /(?:^|\/)(?:AGENTS|STATUS|STUDY|SCREENPLAY|PLAN|README)\.md$|(?:^|\/)(?:takes|board)\.tsv$/i;
 const CHECKPOINT_RE = /^\s*(?:<system-reminder>|<subagent\b|\[The conversation was compacted|Instructions from: )/;
@@ -43,6 +39,29 @@ function pushUnique(arr, val, max) {
   if (arr.length > max) arr.shift();
 }
 
+function collectToolResultExits(messages) {
+  const exits = new Map();
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (m?.role !== "tool" || !Array.isArray(m.content)) continue;
+    for (const p of m.content) {
+      if (p?.type !== "tool-result" || !p.id) continue;
+      const metaExit = p.state?.metadata?.exit ?? p.state?.exit ?? p.metadata?.exit;
+      if (metaExit !== undefined && metaExit !== null) {
+        exits.set(p.id, metaExit);
+        continue;
+      }
+      if (p.result?.type === "error" || p.result?.type === "error-text" || p.isError || p.error) {
+        exits.set(p.id, "error");
+        continue;
+      }
+      const val = typeof p.result?.value === "string" ? p.result.value : "";
+      const em = val.match(/\b(?:exit(?:ed with)? code|Exit code:?)\s+(\d+)\b/i);
+      if (em) exits.set(p.id, Number(em[1]));
+    }
+  }
+  return exits;
+}
+
 export function extractSessionState(messages) {
   const modified = [];
   const inspected = [];
@@ -52,6 +71,7 @@ export function extractSessionState(messages) {
   let lastAssistant = "";
   let lastAssistantModel = "";
   let activeTodos = [];
+  const resultExits = collectToolResultExits(messages);
 
   for (const m of Array.isArray(messages) ? messages : []) {
     if (!m) continue;
@@ -87,7 +107,7 @@ export function extractSessionState(messages) {
       const filePath = inp.path || inp.filePath || inp.file_path || inp.target || "";
       if (filePath && typeof filePath === "string") {
         if (HANDOFF_DOC_RE.test(filePath)) pushUnique(handoffDocs, filePath, 6);
-        if (/^(write|edit|patch|apply_patch|create|delete)/.test(name)) {
+        if (/^(write|edit|patch|multiedit|apply_patch|create|delete)/.test(name)) {
           pushUnique(modified, filePath, 10);
         } else if (/^read/.test(name)) {
           pushUnique(inspected, filePath, 8);
@@ -96,14 +116,111 @@ export function extractSessionState(messages) {
       if (/^(shell|bash|run_command|execute)$/.test(name)) {
         const cmd = inp.command || inp.cmd || inp.code || "";
         if (cmd && typeof cmd === "string") {
-          const exit = p.state?.metadata?.exit;
+          const exit = p.state?.metadata?.exit ?? (p.id ? resultExits.get(p.id) : undefined);
           const tag = exit !== undefined ? ` [exit ${exit}]` : "";
-          pushUnique(commands, `${clip(cmd, 110)}${tag}`, 5);
+          pushUnique(commands, `${clip(cmd, 110)}${tag}`, 6);
         }
       }
     }
   }
   return { modified, inspected, handoffDocs, commands, userMsgs, lastAssistant, lastAssistantModel, activeTodos };
+}
+
+function scrubTextSecrets(text, secrets = []) {
+  let out = String(text || "");
+  for (const entry of Array.isArray(secrets) ? secrets : []) {
+    const [value, name] = Array.isArray(entry) ? entry : [];
+    if (!value || typeof value !== "string" || !out.includes(value)) continue;
+    out = out.split(value).join(`<redacted:${name || "SECRET"}>`);
+  }
+  return out;
+}
+
+function inferDeadEndsFromMessages(messages) {
+  const counts = new Map();
+  const calls = new Map();
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!Array.isArray(m?.content)) continue;
+    for (const p of m.content) {
+      if (m.role === "assistant" && (p?.type === "tool-call" || p?.type === "tool") && p.id) {
+        calls.set(p.id, { name: String(p.name || p.tool || ""), input: p.input || p.state?.input || {} });
+      } else if (m.role === "tool" && p?.type === "tool-result" && p.id) {
+        const call = calls.get(p.id);
+        if (!call) continue;
+        const exit = p.state?.metadata?.exit ?? p.state?.exit ?? p.metadata?.exit;
+        const txt = typeof p.result?.value === "string" ? p.result.value : String(p.result?.value?.error?.message || "");
+        const failed =
+          p.isError ||
+          p.error ||
+          p.result?.type === "error" ||
+          p.result?.type === "error-text" ||
+          (typeof exit === "number" && exit !== 0) ||
+          /\b(?:exit(?:ed with)? code [1-9]\d*|command not found|Traceback \(most recent call last\)|### Error)\b/.test(txt.slice(0, 2000));
+        if (!failed) continue;
+        const target = clip(
+          call.input.command || call.input.filePath || call.input.path || call.input.code || call.name,
+          90
+        );
+        const key = `${call.name}:${target}`;
+        counts.set(key, { label: `${call.name}(${target})`, count: (counts.get(key)?.count || 0) + 1 });
+      }
+    }
+  }
+  return [...counts.values()]
+    .filter((d) => d.count >= 2)
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 6)
+    .map((d) => `${d.label} (failed ${d.count}x)`);
+}
+
+function inferSkillsAndFacts(messages) {
+  const skills = new Set();
+  const facts = new Set();
+  for (const m of Array.isArray(messages) ? messages : []) {
+    const raw = typeof m?.content === "string" ? m.content : JSON.stringify(m?.content ?? "");
+    for (const sm of raw.matchAll(/<skill_content name="([^"]+)">/g)) {
+      if (sm[1]) skills.add(sm[1]);
+    }
+    for (const fm of raw.matchAll(/\[fact \d+ · [^\]]+\]\s*([^:\n\\"]+)/g)) {
+      if (fm[1]?.trim()) facts.add(clip(fm[1].trim(), 80));
+    }
+    if (m?.role === "assistant" && Array.isArray(m.content)) {
+      for (const p of m.content) {
+        if ((p?.type === "tool-call" || p?.type === "tool") && p.name === "skill") {
+          const id = p.input?.name || p.input?.id || p.input?.skill;
+          if (id) skills.add(String(id));
+        }
+      }
+    }
+  }
+  return { skills: [...skills], facts: [...facts] };
+}
+
+export function buildCompactionAnchor(
+  messages,
+  { deadEnds = [], loadedSkills = [], recalledFacts = [], secrets = [] } = {}
+) {
+  const { modified, inspected, handoffDocs, commands, activeTodos } = extractSessionState(messages);
+  const inferred = inferSkillsAndFacts(messages);
+  const mergedDeadEnds = [...new Set([...(deadEnds || []), ...inferDeadEndsFromMessages(messages)])].slice(0, 8);
+  const mergedSkills = [...new Set([...(loadedSkills || []), ...inferred.skills])].slice(0, 12);
+  const mergedFacts = [...new Set([...(recalledFacts || []), ...inferred.facts])].slice(0, 10);
+
+  const lines = [
+    "# Deterministic Ground-Truth Compaction Anchor",
+    "CRITICAL REQUIREMENT: Your summary MUST include a verbatim `## Verified Workspace Ledger` section containing the exact file paths, commands + exit codes, active todos, dead-end commands, loaded skills, and recalled memory facts below. Never drop, generalize, or invent file paths.",
+    "## Verified Workspace Ledger (Ground-Truth Source)",
+    `- Modified files: ${modified.length ? modified.join(", ") : "(none)"}`,
+    `- Inspected files: ${inspected.length ? inspected.join(", ") : "(none)"}`,
+    ...(handoffDocs.length ? [`- Handoff/state docs: ${handoffDocs.join(", ")}`] : []),
+    `- Active todos: ${activeTodos.length ? activeTodos.join(" | ") : "(none)"}`,
+    `- Recent commands & exit codes: ${commands.length ? commands.join(" ; ") : "(none)"}`,
+    `- Dead-end commands (failed >=2x, do NOT retry unchanged): ${mergedDeadEnds.length ? mergedDeadEnds.join(" ; ") : "(none)"}`,
+    `- Loaded skills: ${mergedSkills.length ? mergedSkills.join(", ") : "(none)"}`,
+    `- Recalled memory facts: ${mergedFacts.length ? mergedFacts.join(" | ") : "(none)"}`,
+  ];
+
+  return scrubTextSecrets(lines.join("\n"), secrets);
 }
 
 /** Strip provider-specific reasoning / thought-signature blocks from assistant messages

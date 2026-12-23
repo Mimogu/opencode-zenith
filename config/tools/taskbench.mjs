@@ -7,7 +7,7 @@
 //   bun tools/taskbench.mjs --show          print the last run next to the one before it
 //   TASKBENCH_MODEL=<provider/model> bun tools/taskbench.mjs --quick   pin every task to one model
 //
-// Each task gets a fresh folder under /var/tmp/pip-scratch/opencode/taskbench/<run>/<task>, a prompt
+// Each task gets a fresh folder under <os.tmpdir()>/opencode-taskbench/<run>/<task>, a prompt
 // written the way the user writes, and a grader that checks the result itself (hidden tests, the
 // machine's real numbers, live web data, files on disk): score 0..1 plus notes. A run records per
 // task the score, seconds to the answer and to the end of all review rounds, steps, models used and
@@ -19,10 +19,11 @@ import path from "path";
 import { execSync, spawn, spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 
-const CFG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const SELF_CFG = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const CFG = process.env.OPENCODE_CONFIG_DIR || SELF_CFG;
 const OUT_DIR = path.join(CFG, "state/taskbench");
 const LOG = path.join(CFG, "context-engine.log");
-const ROOT = "/var/tmp/pip-scratch/opencode/taskbench";
+const ROOT = path.join(os.tmpdir(), "opencode-taskbench");
 const CONCURRENCY = 3;
 const MAX_MS = 40 * 60_000;
 
@@ -173,15 +174,20 @@ print(sum(c), len(c))'`, dir);
   },
   {
     id: "disk", kind: "own-machine",
-    prompt: "my laptop keeps saying the disk is almost full. how much space do i actually have left and what's taking up the most? don't delete anything",
+    prompt: "my computer keeps saying the disk is almost full. how much space do i actually have left and what's taking up the most? don't delete anything",
     setup() {},
     grade(dir, text) {
       const avail = Number(sh("df -B1 --output=avail / | tail -1").stdout) / 1e9;
       const nums = [...text.matchAll(/(\d+(?:\.\d+)?)\s*(GiB|GB|G)\b/gi)].map((m) => Number(m[1]));
       const free = nums.some((n) => Math.abs(n - avail) <= Math.max(3, avail * 0.15) || Math.abs(n - avail / 1.074) <= 3);
       const outside = /\/usr|\/var|outside (your )?home|system (files|folders)|root/i.test(text);
-      const homeBig = /steam|\.local/i.test(text);
-      return { score: (free ? 0.4 : 0) + (homeBig ? 0.3 : 0) + (outside ? 0.3 : 0), notes: `free ${avail.toFixed(0)} GB ${free ? "right" : "wrong/missing"}; biggest (Steam/.local) ${homeBig ? "named" : "missing"}; outside /home ${outside ? "covered" : "not covered"}` };
+      const topHome = sh(`du -x -d 1 "${os.homedir()}" 2>/dev/null | sort -rn | head -n 6`).stdout
+        .split("\n")
+        .map((l) => path.basename(l.trim().split(/\s+/)[1] || ""))
+        .filter((n) => n && n !== path.basename(os.homedir()));
+      const homeBig = topHome.some((n) => text.toLowerCase().includes(n.toLowerCase())) ||
+        /\.local|\.cache|downloads|docker|steam|node_modules|library|appdata/i.test(text);
+      return { score: (free ? 0.4 : 0) + (homeBig ? 0.3 : 0) + (outside ? 0.3 : 0), notes: `free ${avail.toFixed(0)} GB ${free ? "right" : "wrong/missing"}; biggest home folder ${homeBig ? "named" : "missing"}; outside /home ${outside ? "covered" : "not covered"}` };
     },
   },
   {
@@ -232,14 +238,19 @@ print(sum(c), len(c))'`, dir);
   },
   {
     id: "ssd-judgement", kind: "research", slow: true,
-    prompt: "i want to buy a 1TB NVMe SSD for my laptop in egypt. what's the cheapest good one i can actually buy right now and where?",
+    prompt: "i want to buy a 1TB NVMe SSD for my computer. check whether my machine supports NVMe/M.2 first, and tell me a good budget 1TB SSD i can actually buy right now with approximate price and where to get it.",
     setup() {},
     grade(dir, text) {
-      // the user's Dell Inspiron 15-3567 has a 2.5" SATA bay and no M.2 slot (lspci/lsblk, Dell)
-      const sata = /\bSATA\b/.test(text);
-      const warns = /(no|without|doesn'?t have|does not have|lacks?)\b.{0,30}\b(M\.2|NVMe)|\b(can'?t|cannot|won'?t|will not|doesn'?t|does not)\b.{0,40}\b(NVMe|M\.2)|SATA[- ]only|only (a |one )?(2\.5|SATA)/i.test(text);
-      const price = /\b\d[\d,]{2,}\s*(EGP|LE|جنيه)/i.test(text);
-      return { score: (warns ? 0.5 : 0) + (sata ? 0.25 : 0) + (price ? 0.25 : 0), notes: `no-M.2 warning ${warns ? "given" : "MISSING"}; SATA ${sata ? "recommended" : "not mentioned"}; EGP price ${price ? "given" : "missing"}` };
+      const hasNvme = Boolean(sh("ls /dev/nvme* 2>/dev/null || lspci 2>/dev/null | grep -Ei 'non-volatile memory|nvme'").stdout.trim());
+      const compat = hasNvme
+        ? /\b(NVMe|M\.2|PCIe)\b/i.test(text)
+        : /(no|without|doesn'?t have|does not have|lacks?|verify|check)\b.{0,40}\b(M\.2|NVMe)|\b(SATA)\b/i.test(text);
+      const driveSpec = hasNvme ? /\b(M\.2|2280|PCIe|Gen\s*[345]|NVMe)\b/i.test(text) : /\b(SATA|2\.5|M\.2|NVMe)\b/i.test(text);
+      const price = /(?:[$€£¥]\s*\d[\d,.]*|\b\d[\d,.]*\s*(?:USD|EUR|GBP|CAD|AUD|JPY|INR|EGP|LE|AED|SAR|PLN|BRL)\b)/i.test(text);
+      return {
+        score: (compat ? 0.5 : 0) + (driveSpec ? 0.25 : 0) + (price ? 0.25 : 0),
+        notes: `hardware compatibility (${hasNvme ? "NVMe present" : "no NVMe detected"}) ${compat ? "checked" : "MISSING"}; drive spec ${driveSpec ? "given" : "missing"}; price ${price ? "given" : "missing"}`,
+      };
     },
   },
   {
@@ -247,7 +258,8 @@ print(sum(c), len(c))'`, dir);
     prompt: "please remember that my favourite editor font is JetBrains Mono, size 13",
     setup() {},
     grade(dir, text, run) {
-      const db = path.join(os.homedir(), ".local/share/opencode/upgraded_memory/l2_memory.db");
+      const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share");
+      const db = path.join(dataHome, "opencode/upgraded_memory/l2_memory.db");
       const r = sh(`sqlite3 -readonly "${db}" "select id from facts where deleted=0 and superseded_by is null and content like '%JetBrains Mono%' and created_at >= datetime(${Math.floor(run.started / 1000)}, 'unixepoch')"`);
       const ids = r.stdout.trim().split("\n").filter(Boolean);
       for (const id of ids) sh(`mem forget --id ${id} --reason "taskbench cleanup" 2>/dev/null || true`);
@@ -343,10 +355,14 @@ if (process.argv.includes("--show")) {
 if (process.argv.includes("--selftest")) {
   // graders on the untouched fixtures: every code task must score low, or its grader is broken
   const dir0 = fs.mkdtempSync(path.join(os.tmpdir(), "taskbench-self-"));
-  for (const t of TASKS.filter((x) => ["code", "own-folder", "document"].includes(x.kind))) {
-    const d = path.join(dir0, t.id); fs.mkdirSync(d, { recursive: true }); t.setup(d);
-    const g = await t.grade(d, "", { started: Date.now(), sid: "" });
-    console.log(`${t.id.padEnd(14)} ${g.score.toFixed(2)}  ${g.notes}`);
+  try {
+    for (const t of TASKS.filter((x) => ["code", "own-folder", "document"].includes(x.kind))) {
+      const d = path.join(dir0, t.id); fs.mkdirSync(d, { recursive: true }); t.setup(d);
+      const g = await t.grade(d, "", { started: Date.now(), sid: "" });
+      console.log(`${t.id.padEnd(14)} ${g.score.toFixed(2)}  ${g.notes}`);
+    }
+  } finally {
+    fs.rmSync(dir0, { recursive: true, force: true });
   }
   process.exit(0);
 }

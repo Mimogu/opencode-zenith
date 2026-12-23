@@ -2,6 +2,7 @@
 description: PostgreSQL database specialist for query optimization, schema design, security, and performance. Incorporates Supabase best practices.
 mode: subagent
 model: opencode/muse-ember-1.1-free
+steps: 24
 permissions:
   - action: shell
     resource: "*"

@@ -1,7 +1,7 @@
 [Unit]
 Description=OpenCode Zenith Daily Model Benchmark & Ladder Recalibration
-After=network-online.target
-Wants=network-online.target
+After=network-online.target omniroute.service
+Wants=network-online.target omniroute.service
 
 [Service]
 Type=oneshot
