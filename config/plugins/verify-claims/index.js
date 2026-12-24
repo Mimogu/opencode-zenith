@@ -35,7 +35,12 @@ const getDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
 const logFile = () => path.join(getDir(), "context-engine.log");
 const MAX_ROUNDS = 3;      // nudges that ask for more work; from round 2 on, a stronger model does it
 const ESCALATE_AT = 2;     // the round at which the session switches to a stronger model
-const SKIP_AGENTS = new Set(["plan", "title", "summary", "compaction", "explore", "explorer", "vision", "docs-lookup"]);
+const SKIP_AGENTS = new Set([
+  "plan", "planner", "architect", "title", "summary", "compaction",
+  "explore", "explorer", "vision", "docs-lookup", "quick",
+  "code-reviewer", "security-reviewer", "database-reviewer", "comment-sicko",
+  "thermo-review", "thermo-quality-review", "verifier",
+]);
 
 function log(msg) {
   try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] verify-claims ${msg}\n`); } catch {}
@@ -524,7 +529,8 @@ export function reviewerEndpoint(id) {
   if (d) return { url: d.url, key: envKey(d.env), model: m[2], maxTokens: 12000 };
   const base = (process.env.OMNIROUTE_URL || "http://127.0.0.1:20128").replace(/\/+$/, "");
   const url = base.endsWith("/v1") ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
-  return { url, key: gatewayKey(), model: id, maxTokens: 2000 };
+  const gwModel = String(id).replace(/^omniroute\//, "");
+  return { url, key: gatewayKey(), model: gwModel, maxTokens: 12000 };
 }
 
 function gatewayKey() {
@@ -639,12 +645,16 @@ export function reviewerPool() {
 }
 
 export function permittedReviewer(id, policy) {
-  const match = /^([a-z]+):(.+)$/.exec(id);
-  const model = match && DIRECT[match[1]] ? `${match[1]}/${match[2]}` : `omniroute/${id}`;
+  const s = String(id);
+  const match = /^([a-z]+):(.+)$/.exec(s);
+  const model = match && DIRECT[match[1]]
+    ? `${match[1]}/${match[2]}`
+    : (s.startsWith("omniroute/") ? s : `omniroute/${s}`);
   return allowed(model, "background", policy);
 }
 
 export async function review(turn, models = null, policy = loadZenithConfig()) {
+  if (!Array.isArray(turn) || !turn.length) return null;
   const key = gatewayKey();
   if (!key) return null;
   const prompt = `You review an AI agent's work on the user's own machine and its final reply to the user. Judge only from the tool calls and outputs below.\n\n` +
@@ -679,7 +689,10 @@ export async function review(turn, models = null, policy = loadZenithConfig()) {
       });
       if (!r.ok) { if (r.status === 429 || r.status >= 500) coolDown(model); throw new Error(`HTTP ${r.status}`); }
       const d = await r.json();
-      const raw = String(d?.choices?.[0]?.message?.content || "");
+      const content = d?.choices?.[0]?.message?.content;
+      const raw = Array.isArray(content)
+        ? content.map((p) => (typeof p === "string" ? p : p?.text || "")).join("")
+        : String(content || "");
       const v = parseVerdict(raw);
       if (!v) throw new Error(`no usable verdict in the reply (${d?.model || "?"}, finish ${d?.choices?.[0]?.finish_reason || "?"}: ${JSON.stringify(raw.slice(0, 120))})`);
       if (["done", "continue", "revise"].includes(v.verdict)) return { ...v, model, unsupported: Array.isArray(v.unsupported) ? v.unsupported.slice(0, 6) : [] };
@@ -716,6 +729,7 @@ export async function firstOrBoth(slots, { onSettle = () => {}, minGraceMs = Num
 /** Two strong reviewers in parallel; the stricter verdict wins (continue > revise > done) and their
  *  reasons merge. One reviewer alone gave "continue" and "done" on the same session (2026-11-05). */
 export async function reviewEnsemble(turn, policy = loadZenithConfig()) {
+  if (!Array.isArray(turn) || !turn.length) return null;
   // two slots in parallel, a slot whose reviewer fails takes the next one. Slot A prefers gateway
   // (Antigravity) reviewers, slot B direct-provider ones ("nvidia:…", own quota): one of each instead of
   // two from the Claude pool, which the strong work needs (2026-11-17: Opus+omni-review on every

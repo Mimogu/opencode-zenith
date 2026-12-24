@@ -535,7 +535,10 @@ describe("approval-gate + tab-guard refund, subagent-dedupe, godot-headless, ver
 
   test("verify-claims aborts idle on assistant error, respects OMNIROUTE_URL, and reviewer_eval never overwrites non-empty ranking with []", async () => {
     process.env.OMNIROUTE_URL = "http://127.0.0.1:29999";
-    expect(reviewerEndpoint("omni-review").url).toBe("http://127.0.0.1:29999/v1/chat/completions");
+    const ep = reviewerEndpoint("omniroute/gemini/gemini-3-flash-preview");
+    expect(ep.url).toBe("http://127.0.0.1:29999/v1/chat/completions");
+    expect(ep.model).toBe("gemini/gemini-3-flash-preview"); // stripped leading omniroute/
+    expect(ep.maxTokens).toBe(12000); // high enough for reasoning models
     expect(omnirouteModelsUrl(process.env)).toBe("http://127.0.0.1:29999/v1/models");
 
     const hooks = new Map();
