@@ -628,12 +628,23 @@ $pathsJson = @{
 # Windows PowerShell's -Encoding UTF8 adds a BOM; write plain UTF-8 instead
 [IO.File]::WriteAllText((Join-Path $ConfigDir 'paths.json'), $pathsJson, (New-Object System.Text.UTF8Encoding $false))
 
-# Install opencode and opencode2 command shims in $ConfigDir\bin
+# Install opencode, opencode2, and zenith-* command shims in $ConfigDir\bin
 $binDir = Join-Path $ConfigDir 'bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $shimContent = "@echo off`r`n`"$OpenCodeExe`" %*`r`n"
 [IO.File]::WriteAllText((Join-Path $binDir 'opencode.cmd'), $shimContent, [System.Text.Encoding]::ASCII)
 [IO.File]::WriteAllText((Join-Path $binDir 'opencode2.cmd'), $shimContent, [System.Text.Encoding]::ASCII)
+$zenithShims = @{
+    'zenith-dream.cmd'  = 'zenith_dream.py'
+    'zenith-loop.cmd'   = 'zenith_loop.py'
+    'zenith-race.cmd'   = 'zenith_race.py'
+    'zenith-evolve.cmd' = 'zenith_evolve.py'
+}
+foreach ($shimName in $zenithShims.Keys) {
+    $scriptPath = Join-Path $ConfigDir "scripts\$($zenithShims[$shimName])"
+    $pyShim = "@echo off`r`n`"$Python`" `"$scriptPath`" %*`r`n"
+    [IO.File]::WriteAllText((Join-Path $binDir $shimName), $pyShim, [System.Text.Encoding]::ASCII)
+}
 Add-UserPath $binDir -Prepend
 $env:Path = "$binDir;" + $env:Path
 
@@ -1029,6 +1040,34 @@ try {
 } catch {
     & schtasks.exe /Create /F /SC DAILY /ST 04:00 /TN $taskName /TR "`"$PythonW`" `"$(Join-Path $ConfigDir 'model_lab.py')`"" | Out-Null
     if ($LASTEXITCODE -eq 0) { Ok "scheduled task '$taskName' (daily 04:00)" } else { Warn "could not create the daily benchmark task: $($_.Exception.Message)" }
+}
+
+$dreamTask = 'OpenCode Dream'
+$dreamScript = Join-Path $ConfigDir 'scripts\zenith_dream.py'
+try {
+    $dreamAction = New-ScheduledTaskAction -Execute $PythonW -Argument "`"$dreamScript`" --consolidate" -WorkingDirectory $ConfigDir
+    $dreamTrigger = New-ScheduledTaskTrigger -Once -At 1am -RepetitionInterval (New-TimeSpan -Hours 6)
+    $dreamSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+    Register-ScheduledTask -TaskName $dreamTask -Action $dreamAction -Trigger $dreamTrigger -Settings $dreamSettings -Description 'Consolidates OpenCode Zenith episodic and semantic memory every 6 hours.' -Force | Out-Null
+    Ok "scheduled task '$dreamTask' (every 6h, catches up if the PC was off)"
+} catch {
+    & schtasks.exe /Create /F /SC HOURLY /MO 6 /TN $dreamTask /TR "`"$PythonW`" `"$dreamScript`" --consolidate" | Out-Null
+    if ($LASTEXITCODE -eq 0) { Ok "scheduled task '$dreamTask' (every 6h)" } else { Warn "could not create the dream consolidation task: $($_.Exception.Message)" }
+}
+
+$evolveTask = 'OpenCode Evolve'
+$evolveScript = Join-Path $ConfigDir 'scripts\zenith_evolve.py'
+try {
+    $evolveMine = New-ScheduledTaskAction -Execute $PythonW -Argument "`"$evolveScript`" mine" -WorkingDirectory $ConfigDir
+    $evolveRun  = New-ScheduledTaskAction -Execute $PythonW -Argument "`"$evolveScript`" run" -WorkingDirectory $ConfigDir
+    $evolveTrigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At 5am
+    $evolveSettings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+    Register-ScheduledTask -TaskName $evolveTask -Action @($evolveMine, $evolveRun) -Trigger $evolveTrigger -Settings $evolveSettings -Description 'Weekly OpenCode Zenith failure mining and GEPA self-evolution report.' -Force | Out-Null
+    Ok "scheduled task '$evolveTask' (weekly Sun 05:00, catches up if the PC was off)"
+} catch {
+    $evolveFallback = "cmd.exe /c `"`"$Python`" `"$evolveScript`" mine && `"$Python`" `"$evolveScript`" run`""
+    & schtasks.exe /Create /F /SC WEEKLY /D SUN /ST 05:00 /TN $evolveTask /TR $evolveFallback | Out-Null
+    if ($LASTEXITCODE -eq 0) { Ok "scheduled task '$evolveTask' (weekly Sun 05:00)" } else { Warn "could not create the weekly evolve task: $($_.Exception.Message)" }
 }
 
 # ----------------------------------------------------------------- verify

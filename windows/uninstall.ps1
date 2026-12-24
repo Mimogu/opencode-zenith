@@ -14,8 +14,10 @@ function Ask-YesNo([string]$q) { (Read-Host "    $q [y/N]").Trim().ToLower() -in
 Write-Host '==> Stopping background parts' -ForegroundColor Cyan
 $launcher = Join-Path ([Environment]::GetFolderPath('Startup')) 'OpenCode-background.vbs'
 if (Test-Path $launcher) { Remove-Item $launcher -Force; Write-Host '    removed login launcher' }
-& schtasks.exe /Delete /F /TN 'OpenCode Model Lab' 2>$null | Out-Null
-Write-Host '    removed daily benchmark task (if present)'
+foreach ($tn in @('OpenCode Model Lab', 'OpenCode Dream', 'OpenCode Evolve')) {
+    & schtasks.exe /Delete /F /TN $tn 2>$null | Out-Null
+}
+Write-Host '    removed scheduled tasks (Model Lab, Dream, Evolve; if present)'
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -match 'sentinel\.py|omniroute\.mjs' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Host "    stopped $($_.Name) ($($_.ProcessId))" }

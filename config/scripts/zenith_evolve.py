@@ -32,11 +32,27 @@ from typing import Any
 # Default Paths
 # ---------------------------------------------------------------------------
 
+def _resolve_db_path(cfg_dir: Path) -> Path:
+    """Resolve OpenCode SQLite DB path from env -> paths.json['db'] -> default."""
+    env_db = os.environ.get("OPENCODE_DB_PATH")
+    if env_db:
+        return Path(env_db).expanduser()
+    paths_file = cfg_dir / "paths.json"
+    if paths_file.exists():
+        try:
+            data = json.loads(paths_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                db_val = data.get("db")
+                if isinstance(db_val, str) and db_val.strip():
+                    return Path(db_val.strip()).expanduser()
+        except (OSError, json.JSONDecodeError):
+            pass
+    return Path("~/.local/share/opencode/opencode.db").expanduser()
+
+
 OPENCODE_CFG_DIR = Path(os.environ.get("OPENCODE_CFG_DIR", "~/.config/opencode")).expanduser()
 OPENCODE_STATE_DIR = OPENCODE_CFG_DIR / "state"
-OPENCODE_DB_PATH = Path(
-    os.environ.get("OPENCODE_DB_PATH", "~/.local/share/opencode/opencode.db")
-).expanduser()
+OPENCODE_DB_PATH = _resolve_db_path(OPENCODE_CFG_DIR)
 
 DEFAULT_LESSONS_PATH = OPENCODE_STATE_DIR / "lessons.json"
 DEFAULT_SKILL_ROUTES_PATH = OPENCODE_CFG_DIR / "skill-routes.json"
@@ -220,7 +236,7 @@ def _mine_sqlite_db(db_path: Path, limit: int = 4000) -> tuple[dict[str, list[st
 
     conn: sqlite3.Connection | None = None
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)
         cur = conn.cursor()
         tables = {
             row[0]
@@ -1629,6 +1645,8 @@ def run_mutation_test(
             env=run_env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout_s,
         )
     except subprocess.TimeoutExpired:
@@ -1683,6 +1701,8 @@ def run_mutation_test(
                     env=run_env,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=timeout_s,
                 )
                 is_killed = proc.returncode != 0

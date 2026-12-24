@@ -12,10 +12,14 @@ What this installs
   auto-loaded under skills\ and domain skills indexed in INDEX.md), and an
   auto-failover plugin (switches to the next model on rate limits, missing keys,
   or retired models).
-- Automatic model ranking: every day at 04:00 (or as soon as the PC is on
-  after that) a short benchmark tests the free models and ranks them for
-  each kind of task. A small background helper moves back to the better
-  model when it recovers.
+- Automatic background tasks:
+  * OpenCode Model Lab (daily 04:00): benchmarks and ranks free models.
+  * OpenCode Dream (every 6 hours): consolidates episodic/semantic memory.
+  * OpenCode Evolve (weekly Sunday 05:00): mines failure traces and builds
+    the self-evolution report.
+  A small background helper moves back to the better model when it recovers.
+- Zenith CLI commands on your PATH: zenith-dream, zenith-loop, zenith-race,
+  and zenith-evolve (installed alongside opencode / opencode2).
 - OmniRoute, a local AI gateway on http://localhost:20128, used as a
   fallback when the free OpenCode models run out.
 
@@ -55,6 +59,7 @@ Then open a new terminal.
 Useful
 ------
 - Model ranking status:   python "%USERPROFILE%\.config\opencode\oc-status.py"
+- Zenith harness CLIs:    zenith-dream, zenith-loop, zenith-race, zenith-evolve
 - OmniRoute dashboard:    http://localhost:20128
 - Setup log:              shown at the end of setup (in your TEMP folder)
 

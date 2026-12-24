@@ -131,12 +131,33 @@ def resolve_default_models(
     return selected, critic
 
 
+def _resolve_opencode_cmd(config_dir: Path = OPENCODE_CONFIG_DIR) -> list[str]:
+    """Resolve the OpenCode CLI command across POSIX and Windows."""
+    if os.name != "nt":
+        return ["opencode"]
+    paths_file = config_dir / "paths.json"
+    if paths_file.exists():
+        try:
+            data = json.loads(paths_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cmd_val = data.get("cmd")
+                if isinstance(cmd_val, str) and cmd_val.strip():
+                    return [cmd_val.strip()]
+                if isinstance(cmd_val, list) and cmd_val:
+                    return [str(x) for x in cmd_val]
+        except (OSError, json.JSONDecodeError):
+            pass
+    return [shutil.which("opencode") or "opencode"]
+
+
 def git_run(args: list[str], cwd: Path, check: bool = False) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
         cwd=str(cwd),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=check,
     )
 
@@ -185,13 +206,15 @@ def default_worker_fn(
     env: dict[str, str],
     timeout: int,
 ) -> subprocess.CompletedProcess[str]:
-    cmd = ["opencode", "run", "--archived", "--format", "json", "--auto", "--model", model, prompt]
+    cmd = [*_resolve_opencode_cmd(), "run", "--archived", "--format", "json", "--auto", "--model", model, prompt]
     return subprocess.run(
         cmd,
         cwd=str(worktree_dir),
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         check=False,
     )
@@ -203,12 +226,14 @@ def default_critic_fn(
     repo_dir: Path,
     timeout: int,
 ) -> subprocess.CompletedProcess[str]:
-    cmd = ["opencode", "run", "--archived", "--format", "json", "--model", critic_model, critic_prompt]
+    cmd = [*_resolve_opencode_cmd(), "run", "--archived", "--format", "json", "--model", critic_model, critic_prompt]
     return subprocess.run(
         cmd,
         cwd=str(repo_dir),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         check=False,
     )
@@ -370,6 +395,8 @@ def run_candidate(
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )

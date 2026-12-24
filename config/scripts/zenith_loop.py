@@ -251,8 +251,56 @@ def build_worker_prompt(
     return "\n".join(lines)
 
 
+def _resolve_opencode_cmd(config_dir: Path | None = None) -> list[str]:
+    """Resolve the OpenCode CLI command across POSIX and Windows."""
+    if os.name != "nt":
+        return ["opencode"]
+    cfg_dir = config_dir or Path(os.environ.get("OPENCODE_CFG_DIR", "~/.config/opencode")).expanduser()
+    paths_file = cfg_dir / "paths.json"
+    if paths_file.exists():
+        try:
+            data = json.loads(paths_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cmd_val = data.get("cmd")
+                if isinstance(cmd_val, str) and cmd_val.strip():
+                    return [cmd_val.strip()]
+                if isinstance(cmd_val, list) and cmd_val:
+                    return [str(x) for x in cmd_val]
+        except (OSError, json.JSONDecodeError):
+            pass
+    return [shutil.which("opencode") or "opencode"]
+
+
+def _find_bash() -> str | None:
+    """Locate a usable bash executable (preferring Git Bash on Windows)."""
+    if os.name == "nt":
+        candidates: list[Path] = []
+        git_exe = shutil.which("git")
+        if git_exe:
+            git_root = Path(git_exe).resolve().parent.parent
+            candidates.extend([git_root / "bin" / "bash.exe", git_root / "usr" / "bin" / "bash.exe"])
+        for env_var in ("ProgramFiles", "ProgramFiles(x86)"):
+            base = os.environ.get(env_var)
+            if base:
+                candidates.extend([
+                    Path(base) / "Git" / "bin" / "bash.exe",
+                    Path(base) / "Git" / "usr" / "bin" / "bash.exe",
+                ])
+        local_app = os.environ.get("LOCALAPPDATA")
+        if local_app:
+            candidates.extend([
+                Path(local_app) / "Programs" / "Git" / "bin" / "bash.exe",
+                Path(local_app) / "Programs" / "Git" / "usr" / "bin" / "bash.exe",
+            ])
+        for cand in candidates:
+            if cand.is_file():
+                return str(cand)
+        return shutil.which("bash")
+    return shutil.which("bash") or "bash"
+
+
 def build_opencode_cmd(prompt: str, model: str | None = None) -> list[str]:
-    cmd = ["opencode", "run", "--archived", "--format", "json", "--auto"]
+    cmd = [*_resolve_opencode_cmd(), "run", "--archived", "--format", "json", "--auto"]
     if model:
         cmd.extend(["--model", model])
     cmd.append(prompt)
@@ -287,6 +335,8 @@ def is_git_repo(repo_dir: Path) -> bool:
         cwd=str(repo_dir),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     return proc.returncode == 0 and proc.stdout.strip() == "true"
@@ -300,6 +350,8 @@ def git_checkpoint_commit(repo_dir: Path, feature: dict[str, Any]) -> str | None
         cwd=str(repo_dir),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if status.returncode != 0 or not status.stdout.strip():
@@ -320,6 +372,8 @@ def git_checkpoint_commit(repo_dir: Path, feature: dict[str, Any]) -> str | None
         cwd=str(repo_dir),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if add_proc.returncode != 0:
@@ -330,6 +384,8 @@ def git_checkpoint_commit(repo_dir: Path, feature: dict[str, Any]) -> str | None
         cwd=str(repo_dir),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if staged.returncode == 0:
@@ -341,6 +397,8 @@ def git_checkpoint_commit(repo_dir: Path, feature: dict[str, Any]) -> str | None
         cwd=str(repo_dir),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if commit_proc.returncode != 0:
@@ -351,6 +409,8 @@ def git_checkpoint_commit(repo_dir: Path, feature: dict[str, Any]) -> str | None
         cwd=str(repo_dir),
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     return sha_proc.stdout.strip() if sha_proc.returncode == 0 else None
@@ -372,6 +432,8 @@ def default_worker_runner(
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         check=False,
     )
@@ -387,6 +449,8 @@ def run_verify_cmd(verify_cmd: str, repo_dir: Path, timeout: int) -> subprocess.
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         check=False,
     )
@@ -446,30 +510,40 @@ def run_loop(
         if dry_run:
             init_result = {"ran": False, "dry_run_cmd": str(init_sh_path), "exit_code": 0}
         else:
-            proc = subprocess.run(
-                ["bash", str(init_sh_path)],
-                cwd=str(repo_dir),
-                capture_output=True,
-                text=True,
-                timeout=verify_timeout,
-                check=False,
-            )
-            init_result = {
-                "ran": True,
-                "exit_code": proc.returncode,
-                "stdout": proc.stdout[-1000:],
-                "stderr": proc.stderr[-1000:],
-            }
-            if proc.returncode != 0:
-                return {
-                    "ok": False,
-                    "error": f"init.sh failed with exit code {proc.returncode}",
-                    "init": init_result,
-                    "completed": [],
-                    "blocked": [],
-                    "pending": [f["id"] for f in features if not f["passes"]],
-                    "features": features,
+            bash_exe = _find_bash()
+            if bash_exe is None:
+                print(
+                    "[zenith-loop] Warning: bash not found; skipping init.sh health check.",
+                    file=sys.stderr,
+                )
+                init_result = {"ran": False, "skipped": "bash not found", "exit_code": 0}
+            else:
+                proc = subprocess.run(
+                    [bash_exe, str(init_sh_path)],
+                    cwd=str(repo_dir),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=verify_timeout,
+                    check=False,
+                )
+                init_result = {
+                    "ran": True,
+                    "exit_code": proc.returncode,
+                    "stdout": proc.stdout[-1000:],
+                    "stderr": proc.stderr[-1000:],
                 }
+                if proc.returncode != 0:
+                    return {
+                        "ok": False,
+                        "error": f"init.sh failed with exit code {proc.returncode}",
+                        "init": init_result,
+                        "completed": [],
+                        "blocked": [],
+                        "pending": [f["id"] for f in features if not f["passes"]],
+                        "features": features,
+                    }
 
     has_bwrap = (shutil.which("bwrap") is not None) if bwrap_available is None else bwrap_available
     if sandbox and not has_bwrap:
@@ -567,6 +641,8 @@ def run_loop(
                         cwd=str(repo_dir),
                         capture_output=True,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         check=False,
                     )
                     subprocess.run(
@@ -574,6 +650,8 @@ def run_loop(
                         cwd=str(repo_dir),
                         capture_output=True,
                         text=True,
+                        encoding="utf-8",
+                        errors="replace",
                         check=False,
                     )
             else:

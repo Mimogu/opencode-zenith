@@ -27,7 +27,9 @@ function expandHome(p) {
   if (typeof p !== "string") return "";
   const trimmed = p.trim();
   if (trimmed === "~") return os.homedir();
-  if (trimmed.startsWith("~/")) return path.join(os.homedir(), trimmed.slice(2));
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
   return trimmed;
 }
 
@@ -434,12 +436,15 @@ export function runRlmAnalyze({
       }
     }
 
-    const child = spawn("python3", ["-u", "-c", RLM_PYTHON_WRAPPER], {
+    const pythonBin = process.platform === "win32" ? "python" : "python3";
+    const child = spawn(pythonBin, ["-u", "-c", RLM_PYTHON_WRAPPER], {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
       env: {
         ...process.env,
         PYTHONDONTWRITEBYTECODE: "1",
+        PYTHONIOENCODING: "utf-8",
         RLM_TARGET_PATH: resolvedTarget,
         RLM_CODE: snippet,
       },
@@ -519,7 +524,7 @@ export function runRlmAnalyze({
       });
     };
 
-    child.on("error", (err) => finish(1, `Failed to spawn python3: ${err.message}`));
+    child.on("error", (err) => finish(1, `Failed to spawn ${pythonBin}: ${err.message}`));
     child.on("close", (code) => finish(code, null));
   });
 }
