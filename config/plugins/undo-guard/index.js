@@ -350,7 +350,7 @@ export function onTool(e) {
     if (!/\b(rm|shred|unlink|find|tee|sed|perl|truncate|cp|mv|install|ln|rsync)\b|>/.test(command)) return null;
     files = rmTargets(command, input.workdir || input.cwd || sessionDir(e.sessionID) || HOME);
     why = command;
-  } else if (/^(write|edit|patch|multiedit)$/.test(tool)) {
+  } else if (/^(write|edit|patch|multiedit|hashline_edit)$/.test(tool)) {
     const p = input.path ?? input.filePath ?? input.file_path;
     if (!p) return null;
     const f = expandHome(String(p), input.workdir || sessionDir(e.sessionID) || HOME);

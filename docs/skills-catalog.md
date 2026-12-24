@@ -44,6 +44,10 @@ Slash commands are powerful operational modes that guide the agent through struc
 | **`/update-docs`** | **Documentation Synchronizer:** Automatically inspects recent codebase changes and synchronizes `README.md` and API documentation. | Use after major pull requests or breaking API changes. | `/update-docs synchronize README with new CLI flags` |
 | **`/img <prompt>`** | **AI Image Generation:** Uses native generate_image. | Use for raster creation and editing. | `/img sunrise logo, 16:9` |
 | **`/video <prompt>`** | **AI Video Generation:** Uses native generate_video. | Use for short generated clips. | `/video waves rolling in, 5s` |
+| **`/ralph-loop [args]`** | **Fresh-Context Autonomous Outer Loop:** Guides invoking `zenith-loop` (`feature_list.json` + `init.sh` + optional `bwrap` sandbox) so every feature builds in a clean session with deterministic test gating. | Use for multi-feature builds where a single chat session would suffer context rot. | `/ralph-loop initialize a 3-feature checklist and run with --sandbox` |
+| **`/race [args]`** | **Best-of-N Parallel Worktree Tournament:** Guides invoking `zenith-race` to race 2–3 distinct model families in isolated `git worktree`s, verify independently, and let a cross-model critic pick the winner. | Use on hard bugs or tricky refactors where single-shot attempts struggle. | `/race fix the deadlock in worker.py verified by pytest` |
+| **`/dream [args]`** | **Obsidian Vault & Sleep-Time Consolidation:** Guides invoking `zenith-dream` (`--export`, `--import`, `--consolidate`) to sync `l2_memory.db` with your Obsidian `.md` vault and rebuild PPR graph edges. | Use to inspect/edit memories in Obsidian, import notes, or run consolidation on demand. | `/dream consolidate and show summary` |
+| **`/evolve [args]`** | **Offline Self-Improvement & Mutation Testing:** Guides invoking `zenith-evolve` (`mine`, `init-bench`, `run`, `mutate`) to mine failure traces, run GEPA Pareto evals, or check test strength via mutation testing. | Use to audit harness health, review proposed improvements, or verify test quality. | `/evolve run a dry-run evolution report` |
 
 ---
 

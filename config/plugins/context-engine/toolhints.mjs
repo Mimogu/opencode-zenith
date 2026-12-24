@@ -87,6 +87,14 @@ const RULES = [
     when: (name, text) => /^(shell|bash)$/.test(name) && /command not found|No such file or directory.*\/bin\//i.test(text),
     hint: "Find the real command before trying again: `command -v <name>`, `pacman -Qo <path>`, `pacman -F <name>` or `<tool> --help`. Do not guess a different command name.",
   },
+  {
+    when: (name, text) => /^(edit|patch|multiedit)$/.test(name) && /oldString not found|not found in content|multiple matches|found multiple times|mismatch/i.test(text),
+    hint: "Switch to `hashline_read` + `hashline_edit` for deterministic hash-anchored line edits without whitespace or uniqueness mismatches.",
+  },
+  {
+    when: (name, text) => /^read$/.test(name) && /too large|exceeds|truncated|bytes\)/i.test(text) && text.length > 4000,
+    hint: "For very large files/logs, use `rlm_analyze` to run a bounded read-only Python query instead of pulling raw chunks into context.",
+  },
 ];
 
 // A failed Code Mode call gets discovery instructions for the namespaces it used.

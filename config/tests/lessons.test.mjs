@@ -3,7 +3,17 @@ import { test, expect } from "bun:test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { Lessons, CORRECTION, ruleProblem, similar, turnTranscript } from "../plugins/context-engine/lessons.mjs";
+import {
+  Lessons,
+  CORRECTION,
+  MAX_PER_SCOPE,
+  SUB_SCOPES,
+  classifyScope,
+  utilityScore,
+  ruleProblem,
+  similar,
+  turnTranscript,
+} from "../plugins/context-engine/lessons.mjs";
 
 const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), "lessons-")), "lessons.json");
 const reply = (rules) => async () => JSON.stringify({ rules });
@@ -143,3 +153,99 @@ test("real embeddings: the reworded test rule from the live run counts as the sa
   const added = await L.learn({ key: "r2", turn: "x", scopes: ["pb:fix-bug"] });
   expect(added.map((a) => a.rule.slice(0, 25))).toEqual(["Read the full traceback a"]);
 }, 60_000);
+
+
+test("auto-classifies general lessons into specific sub-scopes and retrieves them on matching prompts", async () => {
+  expect(SUB_SCOPES).toContain("git");
+  expect(SUB_SCOPES).toContain("python");
+  expect(classifyScope("Always run pytest with -q on the modified test module before pushing.")).toBe("python");
+  expect(classifyScope("Check git status and git diff before creating a new commit or rebase.")).toBe("git");
+
+  const L = new Lessons({
+    file: tmp(),
+    notify: false,
+    chat: reply([
+      { scope: "general", rule: "Run pytest on the targeted Python module before reporting a fix complete." },
+      { scope: "general", rule: "Inspect git diff --stat before staging or committing refactored files." },
+    ]),
+  });
+  const added = await L.learn({ key: "sub1", turn: "x", scopes: [] });
+  expect(added.map((l) => l.scope).sort()).toEqual(["git", "python"]);
+
+  const pySel = L.select({ scopes: [], text: "fix the python module and run pytest", turnKey: "sub-t1" });
+  expect(pySel?.block).toContain("pytest");
+  expect(pySel?.block).not.toContain("git diff");
+});
+
+test("utility-weighted retention keeps high-value recurring rules past MAX_PER_SCOPE=20 instead of FIFO eviction", () => {
+  expect(MAX_PER_SCOPE).toBe(20);
+  const now = 1_800_000_000_000;
+  const L = new Lessons({ file: tmp(), notify: false, now: () => now });
+
+  // Add 1 older high-value recurring guardrail
+  const star = L.add({
+    scope: "general",
+    kind: "guardrail",
+    severity: 3,
+    rule: "Always verify observed tool outputs directly before reporting completion status to the user.",
+  }, []).lesson;
+  star.created = now - 10 * 86_400_000;
+  star.hits = 40;
+  star.good = 12;
+  star.last_hit = now - 86_400_000;
+
+  // Add 24 distinct newer low-utility transient facts in the same scope
+  const topics = [
+    ["invoices", "billing", "vendors"], ["calendar", "appointments", "timezones"], ["podcasts", "episodes", "chapters"],
+    ["recipes", "ingredients", "servings"], ["bookmarks", "folders", "annotations"], ["shipping", "parcels", "carriers"],
+    ["weather", "forecasts", "humidity"], ["flights", "itineraries", "layovers"], ["tickets", "venues", "seating"],
+    ["playlists", "albums", "tracks"], ["contacts", "addresses", "nicknames"], ["expenses", "categories", "reimbursements"],
+    ["receipts", "merchants", "subtotals"], ["mileage", "odometer", "commutes"], ["reminders", "deadlines", "alarms"],
+    ["journals", "reflections", "milestones"], ["catalogs", "skus", "inventories"], ["ledgers", "debits", "credits"],
+    ["budgets", "allocations", "ceilings"], ["agendas", "attendees", "minutes"], ["manuals", "appendices", "glossaries"],
+    ["outlines", "headings", "sections"], ["donations", "charities", "pledges"], ["warranties", "serials", "renewals"],
+  ];
+  for (let i = 0; i < topics.length; i++) {
+    const [a, b, c] = topics[i];
+    const res = L.add({
+      scope: "general",
+      kind: "fact",
+      severity: 1,
+      rule: `Record ${a} alongside ${b} and ${c} whenever organizing archived ${a} records.`,
+    }, []);
+    if (res.ok) res.lesson.created = now - (24 - i) * 1000;
+  }
+
+  L.curate();
+  const active = L.active("general");
+  expect(active.length).toBe(MAX_PER_SCOPE);
+  expect(active.some((l) => l.id === star.id)).toBe(true);
+  expect(utilityScore(star, now)).toBeGreaterThan(utilityScore(active[active.length - 1], now));
+});
+
+test("procedural failure-guardrails store pitfall/avoid/instead and render [GUARDRAIL] guidance", async () => {
+  const L = new Lessons({
+    file: tmp(),
+    notify: false,
+    chat: reply([{
+      scope: "pb:fix-bug",
+      kind: "guardrail",
+      severity: 3,
+      rule: "Re-read edited files before claiming a patch succeeded so stale edits are caught immediately.",
+      pitfall: "Edit tool silently mismatched indentation",
+      avoid: "claiming success from memory",
+      instead: "call read on the edited block",
+    }]),
+  });
+  const [g] = await L.learn({ key: "g1", turn: "x", scopes: ["pb:fix-bug"] });
+  expect(g.kind).toBe("guardrail");
+  expect(g.severity).toBe(3);
+  expect(g.pitfall).toContain("indentation");
+  expect(g.avoid).toBe("claiming success from memory");
+  expect(g.instead).toBe("call read on the edited block");
+
+  const sel = L.select({ scopes: ["pb:fix-bug"], text: "patch the bug", turnKey: "g-t1" });
+  expect(sel?.block).toContain("[GUARDRAIL]");
+  expect(sel?.block).toContain("Avoid: claiming success from memory");
+  expect(sel?.block).toContain("Instead: call read on the edited block");
+});

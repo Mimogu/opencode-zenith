@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenCode Zenith Weekly Offline Self-Evolution Report (GEPA)
+After=default.target
+
+[Service]
+Type=oneshot
+ExecStartPre=-%h/.local/bin/zenith-evolve mine
+ExecStart=%h/.local/bin/zenith-evolve run
+StandardOutput=journal
+StandardError=journal
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+UMask=0077
+TimeoutStartSec=600
+Nice=15
+IOSchedulingClass=idle

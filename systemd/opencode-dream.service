@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenCode Zenith Sleep-Time Memory Consolidation & Obsidian Vault Sync
+After=default.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/zenith-dream --consolidate
+StandardOutput=journal
+StandardError=journal
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+UMask=0077
+TimeoutStartSec=600
+Nice=15
+IOSchedulingClass=idle

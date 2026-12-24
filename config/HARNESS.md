@@ -1,6 +1,16 @@
 # OpenCode Harness Internals
 
-Reference for working on `~/.config/opencode` itself. Not auto-loaded into sessions; `AGENTS.md` points here.
+Technical reference for working on `~/.config/opencode` itself. Not auto-loaded into sessions; `AGENTS.md` points here.
+
+> **Looking for plain-English guides?** Start with [README.md](../README.md) or the step-by-step [User Guide](../docs/GUIDE.md).
+
+## 3-Layer Hybrid Meta-Harness
+
+OpenCode Zenith separates responsibilities across three layers:
+
+1. **Layer 1 — OpenCode v2.6.7+ Kernel:** Native V2 hooks (`experimental.step`, `experimental.idle`, `session.execution.failed`, `compaction`), Code Mode MCP, and tool execution.
+2. **Layer 2 — In-Process Micro-Harness (`plugins/`):** 11 plugins (`context-engine`, `hashline-edit`, `auto-failover`, `verify-claims`, `undo-guard`, `approval-gate`, `tab-guard`, `subagent-dedupe`, `godot-headless.js`, `graphify.js`, `rtk.ts`) handling KV-cache prefix locking, 2-tier body-aware skill routing, procedural guardrails (`lessons.mjs`), tail-recitation progress, adaptive effort, `<2 ms` post-edit sensing, `LINE#HASH` edits, and zero-key safe failover.
+3. **Layer 3 — Out-of-Process Macro-Harness & Sleep-Time Daemons (`scripts/`, `systemd/`):** Fresh-context outer loops (`zenith-loop`), parallel `git worktree` tournaments (`zenith-race`), weekly offline GEPA evolution + mutation testing (`zenith-evolve`), 6-hour sleep-time Obsidian memory consolidation (`zenith-dream`), daily model benchmarking (`model_lab.py`), health probing (`sentinel.py`), and on-demand lifecycle management (`opencode-stack-watch.service`).
 
 ## Overview
 
@@ -436,3 +446,12 @@ yay -Syu opencode-desktop-bin     # or: sudo pacman -Syu
   5. **Cache-Safe Adaptive Reasoning Effort Router (`effort-router.mjs`):** Per-step `<0.2 ms` `low`/`medium`/`high` effort routing via `ev.options`, keeping Claude thinking active so signed thinking blocks remain cache-valid.
   6. **Post-Edit Syntax & Symbol Micro-Sensor (`post-edit-sensor.mjs`):** `<2 ms` in-process `Bun.Transpiler` / `JSON` / `TOML` + `ruff` / `bash -n` check in `execute.after` (0 bytes appended when clean).
   7. **SWE-Agent ACI Viewport & Structural Symbol-Outline Guard (`read-viewport.mjs`):** Converts unbounded giant `read` outputs (`> 28 KB`) into `L1–120 Head + Line-Numbered Symbol/Heading Outline + Tail + exact read(offset, limit) coordinates`.
+
+### Frontier Harness Wave 2: Hashline, Hybrid Memory, Macro-Harness & Self-Evolution (2026-12-24)
+
+- **Hashline Edit & RLM Analyzer (`plugins/hashline-edit/`):** Content-hashed line anchors (`LINE#HASH`) verify exact line hashes before mutating files, eliminating silent drift errors, alongside an RLM-style chunked analyzer for inspecting oversized files without flooding context.
+- **2-Tier Body-Aware SkillRouter & Procedural Guardrails (`plugins/context-engine/skills.mjs`, `skill-finder.mjs`, `lessons.mjs`, `toolhints.mjs`):** Upgrades skill routing to a 2-tier body-aware scorer across the 290-skill vault and pairs it with structured procedural guardrails in `lessons.mjs` that inject failure-derived rules before recurring mistakes happen.
+- **Tail-Recitation Progress, Coupled `/rewind` & Adaptive Effort (`plugins/context-engine/progress.mjs`, `effort-router.mjs`, `index.js`, `plugins/undo-guard/index.js`):** Tracks multi-step execution via cache-safe tail recitation, couples `/rewind` recovery with `undo-guard` filesystem snapshots, and expands per-step adaptive reasoning effort routing.
+- **Obsidian Hybrid Memory, Bi-Temporal PPR & Sleep-Time `zenith-dream` (`lib/agy_memory_engine.py`, `lib/agy_recall.py`, `scripts/zenith_dream.py`, `commands/dream.md`, `systemd/opencode-dream.{service,timer}`):** Combines SQLite L2 memory with an Obsidian Markdown vault, bi-temporal Personalized PageRank (PPR) entity/episode recall, and 6-hour background consolidation (`zenith-dream --consolidate`).
+- **Macro-Harness Outer Loops & Worktree Tournaments (`scripts/zenith_loop.py`, `scripts/zenith_race.py`, `commands/ralph-loop.md`, `commands/race.md`):** Adds `zenith-loop` (fresh-context-per-task Ralph outer loop with deterministic `verify_cmd` gating and optional Bubblewrap `--sandbox`) and `zenith-race` (Best-of-N parallel `git worktree` tournament with a cross-model adversarial critic).
+- **Offline Self-Evolution & Mutation Testing (`scripts/zenith_evolve.py`, `commands/evolve.md`, `systemd/opencode-evolve.{service,timer}`, `plugins/verify-claims/index.js`):** Adds weekly report-only GEPA offline harness evolution (`zenith-evolve mine` + `zenith-evolve run` on Sundays at 05:00) and lightweight mutation-testing verification in `verify-claims`.

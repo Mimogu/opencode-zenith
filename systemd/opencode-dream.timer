@@ -1,0 +1,13 @@
+[Unit]
+Description=Run OpenCode Zenith Sleep-Time Memory Consolidation every 6 hours
+RefuseManualStart=no
+RefuseManualStop=no
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

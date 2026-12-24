@@ -1,0 +1,7 @@
+{
+  "name": "opencode-hashline-edit",
+  "version": "1.0.0",
+  "description": "Hash-anchored line editing (hashline_read, hashline_edit) and RLM-style bounded Python analyzer (rlm_analyze)",
+  "main": "index.js",
+  "type": "module"
+}

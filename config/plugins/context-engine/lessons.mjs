@@ -1,20 +1,15 @@
 // Learning loop: short rules learned from the harness's own sessions, added to later turns of the same kind.
-// Idea from Hermes Agent's background review + curator (MIT, Nous Research) and ACE (ICLR 2026: grow a
-// playbook by small itemised additions; rewriting it whole loses detail, "context collapse").
+// Idea from Hermes Agent's background review + curator (MIT, Nous Research), ACE (ICLR 2026: grow a
+// playbook by small itemised additions), and ReasoningBank (procedural failure-guardrails with pitfall/avoid/instead).
 //
 // When: a turn the reviewer or answer check sent back (the fix shows what was missed), or a user message
 //   that corrects the previous turn ("no, …", "I said …", "that's wrong"). Never subagents or benchmark runs.
-// What: one model call reads that turn and returns at most 3 rules, each scoped to the playbook or skill
-//   that was in use (or "general"). Mechanical filters drop session narratives, dates, negative claims
-//   about tools ("X is broken" hardens into refusals) and environment one-offs (Hermes's do-not-capture list).
-// Use: active rules for the turn's playbooks/skills (max 6) go into the turn's context block, decided once
-//   per user message so the prompt prefix stays stable.
-// Duplicates by meaning (local embeddings, embed.mjs), word overlap when Ollama is down. Measured on rule
-//   pairs 2026-11-18: same meaning 0.64-0.89, different rules 0.39-0.65 (embeddinggemma), so: a rule close to
-//   one retired as wrong or by the user (>= 0.70) is refused, two active rules merge only at >= 0.80.
-// Outcome: every turn a rule was injected into records the turn's final review verdict. A rule whose turns
-//   go wrong much more often than right is retired automatically; so is one unused for 45 days. Retired
-//   rules stay in the file (status "retired") and `oc-lessons restore <id>` brings one back.
+// What: one model call reads that turn and returns at most 3 rules, each scoped to the playbook/skill in use
+//   or auto-classified into a specific sub-scope (git, python, js-ts, shell, testing, editing, routing, ui, general).
+// Use: active rules for the turn's playbooks/skills/sub-scopes (max 6) go into the turn's context block,
+//   decided once per user message so the prompt prefix stays stable.
+// Retention: utility-weighted retention `severity * (1 + log(1 + hits)) * recencyDecay` with MAX_PER_SCOPE=20
+//   so high-value recurring rules are never evicted by transient noise.
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
@@ -30,8 +25,83 @@ const BAD_RULE = [
 ];
 const MAX_RULE = 280;
 export const SEM_REJECT = 0.70, SEM_MERGE = 0.80;
-const MAX_PER_SCOPE = 8;
+export const MAX_PER_SCOPE = 20;
+export const MAX_TOTAL_ACTIVE = 120;
 const STALE_DAYS = 45;
+const RECENCY_TAU_DAYS = 30;
+
+export const SUB_SCOPES = ["git", "python", "js-ts", "shell", "testing", "editing", "routing", "ui", "general"];
+const SUB_SCOPE_SET = new Set(SUB_SCOPES);
+export const LESSON_KINDS = ["guardrail", "preference", "fact"];
+
+const SUB_SCOPE_PATTERNS = [
+  ["git", /\b(git|commit|branch|rebase|merge conflict|cherry[- ]pick|worktree|pull request|git diff|git stash)\b/i],
+  ["python", /\b(python|pytest|pip|venv|virtualenv|pyproject|__pycache__|mypy|ruff|\.py\b)\b/i],
+  ["js-ts", /\b(javascript|typescript|node\.?js|bun|npm|pnpm|yarn|eslint|tsconfig|package\.json|\.(?:m?js|cjs|tsx?)\b)\b/i],
+  ["testing", /\b(test suite|unit test|regression test|integration test|test cases?|test file|vitest|jest|coverage|spec file|unexecuted tests?)\b/i],
+  ["ui", /\b(ui|ux|css|html|layout|browser|viewport|screenshot|rendered images?|video frames?|ffmpeg|vision tool|debug window|dialog|button|compositor)\b/i],
+  ["routing", /\b(skill|mcp server|subagent|playbook|skill router|tool inventory|background subagents?|asynchronous tasks?)\b/i],
+  ["editing", /\b(write\/edit|edit tool|re-read|line numbers?|read tool|dead code|grep the whole codebase|codebase|code locations?|refactor)\b/i],
+  ["shell", /\b(bash|zsh|shell|systemd|pacman|docker|ssh|curl|grep|sed|awk|chmod|lspci|lsblk|stdout|stderr|desktop entry|background process|launch flags?)\b/i],
+];
+
+/** Auto-classify a lesson rule into a specific sub-scope when no playbook/skill scope applies. */
+export function classifyScope(rule) {
+  const text = String(rule || "");
+  for (const [scope, re] of SUB_SCOPE_PATTERNS) {
+    if (re.test(text)) return scope;
+  }
+  return "general";
+}
+
+/** Infer relevant sub-scopes from a user prompt for lesson retrieval. */
+export function inferSubScopes(text) {
+  const s = String(text || "");
+  const matched = [];
+  for (const [scope, re] of SUB_SCOPE_PATTERNS) {
+    if (re.test(s)) matched.push(scope);
+  }
+  return matched;
+}
+
+/** Classify lesson kind ("guardrail" | "preference" | "fact"). */
+export function classifyKind(rule, explicitKind = "", { pitfall = "", avoid = "", instead = "" } = {}) {
+  const k = String(explicitKind || "").toLowerCase().trim();
+  if (LESSON_KINDS.includes(k)) return k;
+  if (pitfall || avoid || instead) return "guardrail";
+  const r = String(rule || "");
+  if (/\b(never|do not|don'?t|avoid|rather than|instead of|before .*\b(verify|check|re-read|run|confirm|inspect)|without .*\b(verify|check))\b/i.test(r)) {
+    return "guardrail";
+  }
+  if (/\b(prefer|always use|keep .*\b(short|brief|concise)|formatting|style)\b/i.test(r)) {
+    return "preference";
+  }
+  return "fact";
+}
+
+/**
+ * Utility-weighted retention score:
+ *   score = severity * (1 + log(1 + hits)) * recencyDecay
+ * where severity reflects lesson criticality (guardrail > preference > fact) adjusted by
+ * support and outcome track record (good vs bad).
+ */
+export function utilityScore(lesson, now = Date.now()) {
+  const kind = lesson.kind || classifyKind(lesson.rule || "", "", lesson);
+  const baseSev = typeof lesson.severity === "number" && Number.isFinite(lesson.severity)
+    ? Math.max(0.5, Math.min(3, lesson.severity))
+    : (kind === "guardrail" ? 2.0 : kind === "preference" ? 1.2 : 1.0);
+  const support = Math.max(1, lesson.support || 1);
+  const good = Math.max(0, lesson.good || 0);
+  const bad = Math.max(0, lesson.bad || 0);
+  const outcomeFactor = Math.max(0.25, 1 + 0.2 * ((support - 1) + good - 1.5 * bad));
+  const severity = baseSev * outcomeFactor;
+  const hits = Math.max(0, lesson.hits || 0);
+  const last = lesson.last_hit || lesson.created || now;
+  const ageDays = Math.max(0, (now - last) / 86_400_000);
+  const recencyDecay = Math.max(0.1, Math.exp(-ageDays / RECENCY_TAU_DAYS));
+  return severity * (1 + Math.log(1 + hits)) * recencyDecay;
+}
+
 const sha = (s) => crypto.createHash("sha1").update(s).digest("hex").slice(0, 10);
 const STOP = new Set("the and for with that this from your you are was were have has had not but all any can will just into than then them they their there when what which while who how why its it's also only very more most some such each every before after about over under again use using make please want need like".split(" "));
 const words = (s) => new Set((String(s).toLowerCase().match(/[a-z0-9][a-z0-9+#.-]{2,}/g) || []).filter((w) => !STOP.has(w)));
@@ -56,7 +126,8 @@ export const LEARN_PROMPT = `You maintain a short list of rules that make an AI 
 Write at most 3 rules. Each rule:
 - is general for this class of task (it must make sense without this conversation): an imperative instruction + one short clause of why;
 - names concrete commands, tools, checks or preferences when they are the point;
-- belongs to one scope from SCOPES (the playbook or skill in use), or "general" if it applies to every task.
+- belongs to one scope from SCOPES (the playbook/skill in use), a domain sub-scope (git, python, js-ts, shell, testing, editing, routing, ui), or "general" if it applies to every task;
+- has a "kind": "guardrail" (procedural failure-prevention rule), "preference" (user style/workflow preference), or "fact" (reusable technical invariant). For guardrails, optionally include short "pitfall", "avoid", and "instead" strings and "severity" (1-3).
 Do NOT write rules about: environment problems the user can fix (missing binaries, packages, keys, paths); a tool being broken or unusable (these harden into refusals after the tool is fixed); transient errors that a retry solved; one-off task details (names, dates, numbers, IDs); things the agent did right. If the turn teaches nothing reusable, return no rules — that is a fine answer.
 Existing rules for these scopes are listed under EXISTING: do not repeat them; if a new rule refines one, return it with "replaces": "<id>".
 
@@ -67,7 +138,18 @@ EXISTING:
 TURN:
 {{TURN}}
 
-Reply with JSON only: {"rules":[{"scope":"<scope>","rule":"<rule>","replaces":"<id or empty>"}]}`;
+Reply with JSON only: {"rules":[{"scope":"<scope>","kind":"guardrail|preference|fact","severity":2,"rule":"<rule>","pitfall":"<optional>","avoid":"<optional>","instead":"<optional>","replaces":"<id or empty>"}]}`;
+
+function formatLessonLine(l) {
+  const kind = l.kind || classifyKind(l.rule, "", l);
+  if (kind === "guardrail") {
+    const extras = [];
+    if (l.avoid && !l.rule.toLowerCase().includes(l.avoid.toLowerCase())) extras.push(`Avoid: ${l.avoid}`);
+    if (l.instead && !l.rule.toLowerCase().includes(l.instead.toLowerCase())) extras.push(`Instead: ${l.instead}`);
+    return `- [GUARDRAIL] ${l.rule}${extras.length ? ` (${extras.join(" | ")})` : ""}`;
+  }
+  return `- ${l.rule}`;
+}
 
 export class Lessons {
   constructor({ file, log = () => {}, chat = null, embed = null, notify = true, now = () => Date.now() }) {
@@ -90,19 +172,46 @@ export class Lessons {
   }
   active(scope) { return this.data.lessons.filter((l) => l.status === "active" && (!scope || l.scope === scope)); }
 
-  /** Rules for a turn: those of its playbooks/skills, then general ones sharing words with the request. */
+  /** Rules for a turn: explicit playbook/skill scopes, inferred sub-scopes, and related general rules. */
   select({ scopes = [], text = "", sessionID = "", turnKey = "" } = {}) {
     this.sync();
-    const picked = [];
-    for (const s of scopes) picked.push(...this.active(s).sort((a, b) => (b.support || 1) - (a.support || 1)).slice(0, 4));
-    const general = this.active("general").map((l) => ({ l, sim: similar(l.rule, text) })).filter((x) => x.sim >= 0.15).sort((a, b) => b.sim - a.sim).slice(0, 2).map((x) => x.l);
-    const out = [...new Set([...picked, ...general])].slice(0, 6);
-    if (!out.length) return null;
     const at = this.now();
+    const picked = [];
+    for (const s of scopes) {
+      picked.push(
+        ...this.active(s)
+          .sort((a, b) => utilityScore(b, at) - utilityScore(a, at))
+          .slice(0, 4)
+      );
+    }
+
+    // Match sub-scopes inferred from the user's prompt (only when rule also shares lexical signal with prompt)
+    const inferred = inferSubScopes(text).filter((s) => !scopes.includes(s));
+    const subPicked = [];
+    for (const s of inferred) {
+      for (const l of this.active(s)) {
+        const sim = similar(`${l.rule} ${l.pitfall || ""} ${l.avoid || ""} ${l.instead || ""}`, text);
+        if (sim >= 0.12) subPicked.push({ l, rank: sim * (1 + Math.min(2, utilityScore(l, at) / 4)) });
+      }
+    }
+    subPicked.sort((a, b) => b.rank - a.rank);
+
+    const general = this.active("general")
+      .map((l) => ({ l, sim: similar(`${l.rule} ${l.pitfall || ""} ${l.avoid || ""} ${l.instead || ""}`, text) }))
+      .filter((x) => x.sim >= 0.15)
+      .sort((a, b) => (b.sim * (1 + Math.min(2, utilityScore(b.l, at) / 4))) - (a.sim * (1 + Math.min(2, utilityScore(a.l, at) / 4))))
+      .slice(0, 2)
+      .map((x) => x.l);
+
+    const out = [...new Set([...picked, ...subPicked.slice(0, 2).map((x) => x.l), ...general])].slice(0, 6);
+    if (!out.length) return null;
     for (const l of out) { l.hits = (l.hits || 0) + 1; l.last_hit = at; }
     if (turnKey) { this.data.turns[turnKey] = { ids: out.map((l) => l.id), at }; this.trimTurns(); }
     this.save();
-    return { ids: out.map((l) => l.id), block: `# Lessons from earlier sessions (harness, not the user; follow them, do not mention them)\n${out.map((l) => `- ${l.rule}`).join("\n")}` };
+    return {
+      ids: out.map((l) => l.id),
+      block: `# Lessons from earlier sessions (harness, not the user; follow them, do not mention them)\n${out.map(formatLessonLine).join("\n")}`,
+    };
   }
   trimTurns() {
     const keys = Object.keys(this.data.turns);
@@ -144,13 +253,22 @@ export class Lessons {
     return candidates.map((l) => ({ l, sim: similar(l.rule, rule), by: "words" }));
   }
 
-  add({ scope, rule, replaces = "", source = "" }, scopes, near = []) {
+  add({ scope, rule, replaces = "", source = "", kind = "", severity = null, pitfall = "", avoid = "", instead = "" }, scopes = [], near = []) {
     const why = ruleProblem(rule);
     if (why) return { ok: false, why };
-    if (scope !== "general" && !scopes.includes(scope)) return { ok: false, why: `unknown scope ${scope}` };
-    const id = `L${sha(scope + rule)}`;
-    // `near`: closeness() of this rule to the lessons of its scope; without it, word overlap
-    const sims = near.length ? near : this.data.lessons.filter((l) => l.scope === scope).map((l) => ({ l, sim: similar(l.rule, rule), by: "words" }));
+    const rawScope = String(scope || "general").trim() || "general";
+    if (rawScope !== "general" && !SUB_SCOPE_SET.has(rawScope) && !scopes.includes(rawScope)) {
+      return { ok: false, why: `unknown scope ${rawScope}` };
+    }
+    // Auto-classify generic "general" lessons into specific sub-scopes so they don't crowd a single bucket
+    const resolvedScope = rawScope === "general" ? classifyScope(rule) : rawScope;
+    const id = `L${sha(resolvedScope + rule)}`;
+    // `near`: closeness() of this rule to the lessons of its scope; without it, word overlap across resolved scope + general
+    const sims = near.length
+      ? near
+      : this.data.lessons
+          .filter((l) => l.scope === resolvedScope || (resolvedScope !== "general" && l.scope === "general"))
+          .map((l) => ({ l, sim: similar(l.rule, rule), by: "words" }));
     const cut = (x, sem) => x.by === "meaning" ? x.sim >= sem : x.sim >= 0.7;
     // a rule retired because its turns went wrong, or by the user, is not learned again, also reworded
     const rejected = sims.find((x) => x.l.status !== "active" && /went wrong|by the user/.test(x.l.retired_why || "") && (x.l.id === id || cut(x, SEM_REJECT)))?.l;
@@ -164,25 +282,82 @@ export class Lessons {
     if (back) { Object.assign(back, { status: "active", last_hit: at, support: (back.support || 1) + 1 }); delete back.retired_why; delete back.retired_at; return { ok: true, lesson: back }; }
     const old = replaces && this.data.lessons.find((l) => l.id === replaces && l.status === "active");
     if (old) { old.status = "retired"; old.retired_why = "replaced"; old.retired_at = at; }
-    const l = { id, scope, rule: rule.trim(), source, created: at, status: "active", support: old ? (old.support || 1) : 1, hits: 0, good: 0, bad: 0 };
+
+    const cleanField = (v) => String(v || "").trim().slice(0, 180);
+    const fPitfall = cleanField(pitfall);
+    const fAvoid = cleanField(avoid);
+    const fInstead = cleanField(instead);
+    const resolvedKind = classifyKind(rule, kind, { pitfall: fPitfall, avoid: fAvoid, instead: fInstead });
+    const resolvedSeverity = typeof severity === "number" && Number.isFinite(severity)
+      ? Math.max(1, Math.min(3, Math.round(severity)))
+      : (resolvedKind === "guardrail" ? 2 : 1);
+
+    const l = {
+      id,
+      scope: resolvedScope,
+      kind: resolvedKind,
+      severity: resolvedSeverity,
+      rule: rule.trim(),
+      ...(fPitfall ? { pitfall: fPitfall } : {}),
+      ...(fAvoid ? { avoid: fAvoid } : {}),
+      ...(fInstead ? { instead: fInstead } : {}),
+      source,
+      created: at,
+      status: "active",
+      support: old ? (old.support || 1) : 1,
+      hits: 0,
+      good: 0,
+      bad: 0,
+    };
     this.data.lessons.push(l);
     return { ok: true, lesson: l };
   }
 
-  /** No model: retire rules whose turns mostly went wrong, stale ones, and the weakest past the cap. */
+  /** No model: retire rules whose turns mostly went wrong, stale ones, and the lowest-utility past the cap. */
   curate() {
     const at = this.now();
     for (const l of this.active()) {
-      if ((l.bad || 0) >= 4 && (l.bad || 0) > 2 * (l.good || 0)) { l.status = "retired"; l.retired_why = `turns went wrong ${l.bad} of ${l.bad + (l.good || 0)} times`; l.retired_at = at; this.log(`lessons: retired ${l.id} (${l.retired_why})`); continue; }
+      if ((l.bad || 0) >= 4 && (l.bad || 0) > 2 * (l.good || 0)) {
+        l.status = "retired";
+        l.retired_why = `turns went wrong ${l.bad} of ${l.bad + (l.good || 0)} times`;
+        l.retired_at = at;
+        this.log(`lessons: retired ${l.id} (${l.retired_why})`);
+        continue;
+      }
       const last = l.last_hit || l.created;
-      if (at - last > STALE_DAYS * 86_400_000) { l.status = "retired"; l.retired_why = `unused for ${STALE_DAYS} days`; l.retired_at = at; }
+      if (at - last > STALE_DAYS * 86_400_000) {
+        l.status = "retired";
+        l.retired_why = `unused for ${STALE_DAYS} days`;
+        l.retired_at = at;
+      }
     }
+
+    // Per-scope utility-weighted retention (never evicts high-value recurring rules for transient noise)
     const byScope = new Map();
     for (const l of this.active()) (byScope.get(l.scope) || byScope.set(l.scope, []).get(l.scope)).push(l);
     for (const [, ls] of byScope) {
       if (ls.length <= MAX_PER_SCOPE) continue;
-      const score = (l) => (l.support || 1) + (l.good || 0) - (l.bad || 0);
-      for (const l of ls.sort((a, b) => score(a) - score(b) || a.created - b.created).slice(0, ls.length - MAX_PER_SCOPE)) { l.status = "retired"; l.retired_why = "over the per-scope cap"; l.retired_at = at; }
+      const toEvict = ls
+        .sort((a, b) => utilityScore(a, at) - utilityScore(b, at) || (a.created || 0) - (b.created || 0))
+        .slice(0, ls.length - MAX_PER_SCOPE);
+      for (const l of toEvict) {
+        l.status = "retired";
+        l.retired_why = "over the per-scope cap";
+        l.retired_at = at;
+      }
+    }
+
+    // Global active cap with utility-weighted retention
+    const allActive = this.active();
+    if (allActive.length > MAX_TOTAL_ACTIVE) {
+      const toEvict = allActive
+        .sort((a, b) => utilityScore(a, at) - utilityScore(b, at) || (a.created || 0) - (b.created || 0))
+        .slice(0, allActive.length - MAX_TOTAL_ACTIVE);
+      for (const l of toEvict) {
+        l.status = "retired";
+        l.retired_why = "over the global active cap";
+        l.retired_at = at;
+      }
     }
     this.data.curated = at;
   }
@@ -193,11 +368,11 @@ export class Lessons {
     this.done.add(key);
     this.sync();
     if (this.done.size > 1000) this.done.clear();
-    const inScope = (l) => l.scope === "general" || scopes.includes(l.scope);
+    const inScope = (l) => SUB_SCOPE_SET.has(l.scope) || scopes.includes(l.scope);
     const existing = this.data.lessons.filter((l) => l.status === "active" && inScope(l));
     const rejected = this.data.lessons.filter((l) => l.status !== "active" && inScope(l) && /went wrong|by the user/.test(l.retired_why || ""));
     const prompt = LEARN_PROMPT.replace("{{SCOPES}}", ["general", ...scopes].join(", "))
-      .replace("{{EXISTING}}", (existing.map((l) => `${l.id} [${l.scope}] ${l.rule}`).join("\n") || "(none)")
+      .replace("{{EXISTING}}", (existing.map((l) => `${l.id} [${l.scope}${l.kind ? `/${l.kind}` : ""}] ${l.rule}`).join("\n") || "(none)")
         + (rejected.length ? `\nREJECTED (switched off; never propose these or rewordings of them):\n${rejected.map((l) => `[${l.scope}] ${l.rule}`).join("\n")}` : ""))
       .replace("{{TURN}}", turn.slice(0, 14000));
     let raw = "";
@@ -222,15 +397,27 @@ export class Lessons {
     this.sync();
     const added = [];
     for (const r of rules.slice(0, 3)) {
-      const scope = String(r.scope || "general"), rule = String(r.rule || "");
-      const near = ruleProblem(rule) ? [] : await this.closeness(rule, this.data.lessons.filter((l) => l.scope === scope));
-      const res = this.add({ scope, rule, replaces: String(r.replaces || ""), source }, scopes, near);
+      const rawScope = String(r.scope || "general"), rule = String(r.rule || "");
+      const targetScope = rawScope === "general" ? classifyScope(rule) : rawScope;
+      const candidates = this.data.lessons.filter((l) => l.scope === targetScope || (targetScope !== "general" && l.scope === "general"));
+      const near = ruleProblem(rule) ? [] : await this.closeness(rule, candidates);
+      const res = this.add({
+        scope: rawScope,
+        rule,
+        replaces: String(r.replaces || ""),
+        source,
+        kind: String(r.kind || ""),
+        severity: typeof r.severity === "number" ? r.severity : null,
+        pitfall: String(r.pitfall || ""),
+        avoid: String(r.avoid || ""),
+        instead: String(r.instead || ""),
+      }, scopes, near);
       if (res.ok) added.push(res.lesson); else this.log(`lessons: dropped "${String(r.rule || "").slice(0, 70)}" (${res.why})`);
     }
     if (added.length) {
       this.curate();
       this.save();
-      for (const l of added) this.log(`lessons: learned ${l.id} [${l.scope}] ${l.rule}`);
+      for (const l of added) this.log(`lessons: learned ${l.id} [${l.scope}/${l.kind}] ${l.rule}`);
       if (this.notify) try { execFile("notify-send", ["-a", "OpenCode", "OpenCode learned", added.map((l) => `• ${l.rule}`).join("\n").slice(0, 400)], () => {}); } catch {}
     }
     return added;

@@ -39,7 +39,16 @@ import { contextBudget } from "./context-budget.mjs";
 import { addGuardNotes, ThrashCircuitBreaker } from "./guards.mjs";
 import { SecretGuard, redactSecrets } from "./secrets.mjs";
 import { Lessons, CORRECTION, turnTranscript } from "./lessons.mjs";
-import { addProgressNotes, REPLY_NOTE, CANCEL_REQUEST, CANCEL_REPLY_NOTE } from "./progress.mjs";
+import {
+  addProgressNotes,
+  addTailRecitation,
+  writeCheckpoint as writeCoupledCheckpoint,
+  listCheckpoints,
+  restoreCheckpoint,
+  REPLY_NOTE,
+  CANCEL_REQUEST,
+  CANCEL_REPLY_NOTE,
+} from "./progress.mjs";
 import { AnswerCheck } from "./answercheck.mjs";
 import { begin as gateBegin, tryClaim, markDone } from "./nudge-gate.mjs";
 import { strongModel, isStrong, isPinned, toModel, modelString } from "./strong-model.mjs";
@@ -348,6 +357,8 @@ function getSharedResources(configDir, { doRecall, doSkills, doPlaybooks }) {
       sessionRecalledTitles: new Map(),
       mediaSeen: new Map(),
       toolPruneSeen: new Set(),
+      breakerTurnTrips: new Map(),    // Map<sessionID, { turnId, count }>
+      effortTelemetry: [],            // compact effortHint ring buffer (max 200)
     };
     sharedByConfigDir.set(configDir, shared);
   }
@@ -477,6 +488,8 @@ export default {
       sessionRecalledTitles,
       mediaSeen,
       toolPruneSeen,
+      breakerTurnTrips,
+      effortTelemetry,
     } = shared;
 
     const loadActiveZenithCfg = () => {
@@ -522,36 +535,32 @@ export default {
       return envMap;
     }
 
-    function writeCheckpoint(ev) {
-      if (!ev?.sessionID || !/^ses_[a-zA-Z0-9_-]+$/.test(ev.sessionID)) return;
+    function recordEffortHint(sessionID, hint) {
+      if (!hint) return;
+      effortTelemetry.push({ sessionID: sessionID || "", at: Date.now(), ...hint });
+      if (effortTelemetry.length > 200) effortTelemetry.shift();
+      if (hint.escalated) {
+        log(`${sessionID || "-"} effort-router: ${hint.effort} (${hint.reason}, mode=${hint.mode}, testFails=${hint.consecutiveTestFailures}, files=${hint.modifiedFiles})`);
+      }
+    }
+
+    function writeCheckpoint(ev, label = "") {
+      if (!ev?.sessionID || !/^ses_[a-zA-Z0-9_-]+$/.test(ev.sessionID)) return null;
       const dir = path.join(DIR, "state", "checkpoints");
-      const file = path.join(dir, `${ev.sessionID}.json`);
-      const tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       try {
-        const files = new Set();
-        for (const m of ev.messages || []) for (const p of m?.content || []) {
-          if (p?.type !== "tool-call" || !["edit", "write", "patch", "multiedit", "apply_patch"].includes(p.name)) continue;
-          const inp = p.state?.input || p.input || {};
-          const f = inp.path || inp.filePath || inp.file_path;
-          if (f) files.add(String(f));
-        }
         const envMap = turnEnvelopes.get(ev.sessionID);
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(
-          tmp,
-          JSON.stringify({
-            at: new Date().toISOString(),
-            model: modelString(ev.model),
-            agent: ev.agent,
-            messages: (ev.messages || []).length,
-            fileCount: files.size,
-            turnEnvelopes: envMap ? Object.fromEntries(envMap) : {},
-          }),
-          { mode: 0o600 }
-        );
-        fs.renameSync(tmp, file);
+        return writeCoupledCheckpoint({
+          checkpointDir: dir,
+          sessionID: ev.sessionID,
+          model: modelString(ev.model),
+          agent: ev.agent,
+          messages: ev.messages || [],
+          turnEnvelopes: envMap ? Object.fromEntries(envMap) : {},
+          cwd: ev.directory || ev.cwd || "",
+          label,
+        });
       } catch {
-        try { fs.rmSync(tmp, { force: true }); } catch {}
+        return null;
       }
     }
 
@@ -761,12 +770,15 @@ export default {
         const isSkippedAgent = SKIP_AGENTS.has(ev?.agent);
         try {
           pruneTools(ev);
-          // Upgrade 5: Adaptive Reasoning Effort Router (also routes title/summary/subagents safely)
-          applyEffortOption(ev, {
-            breakerTripped: breaker.consumeRecentTrip(ev.sessionID),
-            configDir: DIR,
-          });
-          if (!Array.isArray(ev.system) || isSkippedAgent) capImages(ev);
+          const breakerTripped = breaker.consumeRecentTrip(ev.sessionID);
+          if (!Array.isArray(ev.system) || isSkippedAgent) {
+            applyEffortOption(ev, {
+              breakerTripped,
+              configDir: DIR,
+              onEffortHint: (h) => recordEffortHint(ev.sessionID, h),
+            });
+            capImages(ev);
+          }
           if (!Array.isArray(ev.system)) return;
           for (const s of ev.system) {
             if (s && typeof s.text === "string" && s.text.includes("<available_skills>")) s.text = compactCatalog(s.text);
@@ -781,16 +793,33 @@ export default {
           capImages(ev);
 
           const { id, text } = lastUserText(ev.messages);
-          if (!text) return;
+          if (!text) {
+            applyEffortOption(ev, {
+              breakerTripped,
+              configDir: DIR,
+              onEffortHint: (h) => recordEffortHint(ev.sessionID, h),
+            });
+            return;
+          }
 
           // Upgrade 3: Reset circuit-breaker ring buffer when a new user turn begins
           breaker.onUserTurn(ev.sessionID, id);
+          let tripState = breakerTurnTrips.get(ev.sessionID);
+          if (!tripState || tripState.turnId !== id) {
+            tripState = { turnId: id, count: 0 };
+            breakerTurnTrips.set(ev.sessionID, tripState);
+            if (breakerTurnTrips.size > 300) breakerTurnTrips.delete(breakerTurnTrips.keys().next().value);
+          }
+          if (breakerTripped) tripState.count += 1;
 
-          // Re-run effort classification with the extracted user prompt text for step-1 bugfix/arch detection
+          // Upgrade 5: Adaptive Planner-Executor & Escalating Effort Router with compact effortHint telemetry
           applyEffortOption(ev, {
             userText: text,
-            breakerTripped: false,
+            breakerTripped,
+            breakerTrips: tripState.count,
+            deadEndCount: breaker.getDeadEnds(ev.sessionID).length,
             configDir: DIR,
+            onEffortHint: (h) => recordEffortHint(ev.sessionID, h),
           });
 
           const key = `${ev.sessionID}:${id}`;
@@ -923,6 +952,19 @@ export default {
                 }
               }
             } catch (e) { log(`progress: ${e.message}`); }
+          }
+
+          // Manus-style periodic `<active-objectives>` tail recitation (every 12 tool steps, KV-cache prefix safe)
+          if (process.env.OPENCODE_NO_TAIL_RECITE !== "1" && Array.isArray(ev.messages) && !isSubagentSession) {
+            try {
+              for (const turnId of envMap.keys()) {
+                const tr = addTailRecitation(ev.messages, turnId);
+                if (tr.recitations) {
+                  ev.messages = tr.messages;
+                  if (turnId === id) log(`${ev.sessionID} tail-recitation: ${tr.recitations} <active-objectives> block(s)`);
+                }
+              }
+            } catch (e) { log(`tail-recitation: ${e.message}`); }
           }
 
           // Upgrade 1: Mid-turn step budget notice at 40/80 calls NEVER mutates `ev.messages[u_K]`!
@@ -1105,4 +1147,4 @@ export default {
     await Promise.all(hookRegistrations);
   },
 };
-export { ownMachineSession, ownMachineChange, CONTINUE_NOTE };
+export { ownMachineSession, ownMachineChange, CONTINUE_NOTE, listCheckpoints, restoreCheckpoint };

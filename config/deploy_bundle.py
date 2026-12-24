@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 PRIVATE = (
-    "backups", "archive", "state", "node_modules", "__pycache__", "logs", "log",
+    "backups", "archive", "state", "memory-vault", "node_modules", "__pycache__", "logs", "log",
     "*.pyc", "*.log*", "*.env*", "*.lock", "*.db*", "*.sqlite*", "*.pem", "*.key",
     "*.token", "*.bak*", "free-models.fish", "zenith-config.json", "opencode.json",
 )

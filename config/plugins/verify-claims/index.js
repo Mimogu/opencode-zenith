@@ -135,7 +135,7 @@ export function evidence(parts) {
     const name = p.name || "";
     let mutating = false;
     let text = "";
-    if (/^(edit|write|patch|multiedit|apply_patch)$/.test(name)) {
+    if (/^(edit|write|patch|multiedit|apply_patch|hashline_edit)$/.test(name)) {
       mutating = true;
       text = [input.path, input.filePath, input.file_path, input.patchText].filter(Boolean).join(" ");
       for (const m of String(input.patchText || "").matchAll(/\*\*\* (?:Update|Add|Delete) File: (\S+)/g)) ev.touched.push(m[1]);

@@ -27,7 +27,7 @@ ask_yes_no() {
 echo "[1/5] Stopping background services..."
 if [ "${ZENITH_OFFLINE:-0}" != 1 ]; then
 if command -v systemctl >/dev/null 2>&1; then
-  for unit in opencode-stack-watch.service opencode-benchmark.timer opencode-benchmark.service opencode-sentinel.service omniroute.service; do
+  for unit in opencode-stack-watch.service opencode-benchmark.timer opencode-benchmark.service opencode-dream.timer opencode-dream.service opencode-evolve.timer opencode-evolve.service opencode-sentinel.service omniroute.service; do
     if systemctl --user is-active --quiet "$unit" 2>/dev/null || systemctl --user is-enabled --quiet "$unit" 2>/dev/null; then
       echo "  [-] Stopping and disabling $unit..."
       systemctl --user stop "$unit" 2>/dev/null || true
@@ -36,7 +36,7 @@ if command -v systemctl >/dev/null 2>&1; then
   done
 
   SYSTEMD_USER="${HOME}/.config/systemd/user"
-  for unit in opencode-stack-watch.service opencode-benchmark.timer opencode-benchmark.service opencode-sentinel.service omniroute.service; do
+  for unit in opencode-stack-watch.service opencode-benchmark.timer opencode-benchmark.service opencode-dream.timer opencode-dream.service opencode-evolve.timer opencode-evolve.service opencode-sentinel.service omniroute.service; do
     if [ -f "${SYSTEMD_USER}/${unit}" ]; then
       rm -f "${SYSTEMD_USER}/${unit}"
       echo "  [-] Removed ${SYSTEMD_USER}/${unit}"
@@ -65,6 +65,19 @@ for name in see doc-audit email-check oc-approve oc-lessons oc-skills undo-list 
   fi
   rm -f "$helper"
   echo "  [-] Removed $helper"
+done
+for pair in \
+  "zenith-dream:zenith_dream.py" \
+  "zenith-loop:zenith_loop.py" \
+  "zenith-race:zenith_race.py" \
+  "zenith-evolve:zenith_evolve.py"; do
+  name="${pair%%:*}"
+  script="${pair#*:}"
+  helper="$HOME/.local/bin/$name"
+  if [ -L "$helper" ] && [ "$(readlink -m "$helper")" = "$CONFIG_DIR/scripts/$script" ]; then
+    rm -f "$helper"
+    echo "  [-] Removed $helper"
+  fi
 done
 stack_bin="${HOME}/.local/bin/opencode-stack"
 repo_stack="$(dirname "$0")/scripts/opencode-stack"

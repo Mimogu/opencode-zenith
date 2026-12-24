@@ -461,6 +461,27 @@ for name in see doc-audit email-check oc-approve oc-lessons oc-skills undo-list 
     echo "  [!] Preserving existing $name: $dest_bin"
   fi
 done
+for pair in \
+  "zenith-dream:zenith_dream.py" \
+  "zenith-loop:zenith_loop.py" \
+  "zenith-race:zenith_race.py" \
+  "zenith-evolve:zenith_evolve.py"; do
+  name="${pair%%:*}"
+  script="${pair#*:}"
+  src_script="$CONFIG_DIR/scripts/$script"
+  dest_bin="$HOME/.local/bin/$name"
+  [ -f "$src_script" ] || continue
+  chmod +x "$src_script"
+  if [ -L "$dest_bin" ]; then
+    if [ "$(readlink -m "$dest_bin")" != "$src_script" ]; then
+      echo "  [!] Preserving existing $name link: $dest_bin"
+    fi
+  elif [ ! -e "$dest_bin" ]; then
+    ln -sfnT "$src_script" "$dest_bin"
+  else
+    echo "  [!] Preserving existing $name: $dest_bin"
+  fi
+done
 if [ -f "${SCRIPT_DIR}/scripts/opencode-stack" ]; then
   cp "${SCRIPT_DIR}/scripts/opencode-stack" "${HOME}/.local/bin/"
   chmod +x "${HOME}/.local/bin/opencode-stack"
@@ -530,23 +551,30 @@ fi
 if [ -d "${SCRIPT_DIR}/systemd" ] && has_cmd systemctl; then
   SYSTEMD_USER="${HOME}/.config/systemd/user"
   mkdir -p "$SYSTEMD_USER"
-  [ -f "${SCRIPT_DIR}/systemd/omniroute.service" ] && cp "${SCRIPT_DIR}/systemd/omniroute.service" "$SYSTEMD_USER/"
-  [ -f "${SCRIPT_DIR}/systemd/opencode-sentinel.service" ] && cp "${SCRIPT_DIR}/systemd/opencode-sentinel.service" "$SYSTEMD_USER/"
-  [ -f "${SCRIPT_DIR}/systemd/opencode-benchmark.service" ] && cp "${SCRIPT_DIR}/systemd/opencode-benchmark.service" "$SYSTEMD_USER/"
-  [ -f "${SCRIPT_DIR}/systemd/opencode-benchmark.timer" ] && cp "${SCRIPT_DIR}/systemd/opencode-benchmark.timer" "$SYSTEMD_USER/"
-  [ -f "${SCRIPT_DIR}/systemd/opencode-stack-watch.service" ] && cp "${SCRIPT_DIR}/systemd/opencode-stack-watch.service" "$SYSTEMD_USER/"
+  for unit in \
+    omniroute.service \
+    opencode-sentinel.service \
+    opencode-benchmark.service \
+    opencode-benchmark.timer \
+    opencode-stack-watch.service \
+    opencode-dream.service \
+    opencode-dream.timer \
+    opencode-evolve.service \
+    opencode-evolve.timer; do
+    [ -f "${SCRIPT_DIR}/systemd/${unit}" ] && cp "${SCRIPT_DIR}/systemd/${unit}" "$SYSTEMD_USER/"
+  done
   systemctl --user daemon-reload 2>/dev/null || true
   systemd_ok=0
   # Keep omniroute and sentinel on-demand via opencode-stack-watch (auto-stops 45s after last OpenCode closes)
   systemctl --user disable omniroute.service opencode-sentinel.service 2>/dev/null || true
-  if systemctl --user enable --now opencode-stack-watch.service opencode-benchmark.timer 2>/dev/null; then
+  if systemctl --user enable --now opencode-stack-watch.service opencode-benchmark.timer opencode-dream.timer opencode-evolve.timer 2>/dev/null; then
     systemd_ok=1
     systemctl --user restart opencode-stack-watch.service 2>/dev/null || true
     # Start omniroute temporarily so step 5 can configure keys and combos; watcher stops it when idle
     systemctl --user start omniroute.service 2>/dev/null || true
   fi
   if [ "$systemd_ok" -eq 1 ]; then
-    echo "  [✓] Systemd user services enabled (on-demand stack watcher + benchmark timer; auto-stops 45s after OpenCode closes)."
+    echo "  [✓] Systemd user services enabled (on-demand stack watcher + benchmark, dream, and evolve timers; auto-stops 45s after OpenCode closes)."
   else
     echo "  [i] Systemd user services not active (skipped; start services manually or via login script)."
   fi

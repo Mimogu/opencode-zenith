@@ -2,9 +2,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { loadIndex, route, lastUserText, frontmatter, hintText, skillDirectories } from "../plugins/context-engine/router.mjs";
+import { Skills, compactCatalog, extractBodySignals } from "../plugins/context-engine/skills.mjs";
 
 const CFG = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const bundle = path.join(CFG, "skills");
@@ -92,4 +94,76 @@ test("hint names each skill once", () => {
   const h = hintText(route("review my diff before i merge", idx));
   assert.match(h, /`code-review`/);
   assert.equal(h.match(/`code-review`/g).length, 1);
+});
+
+
+test("2-tier domain gate keeps 280+ skill catalog compact and expands matched domains on demand", () => {
+  const domains = [
+    "academic", "blender-3d", "core", "data-science", "design-creative", "engineering",
+    "gamedev-core", "gamedev-genres", "gamedev-workflows", "godot", "media-audio", "minecraft",
+    "omniroute", "other-engines", "productivity", "prompt-engineering", "roblox", "threejs",
+    "token-efficiency", "unity", "unreal", "verification-debugging", "web-dev", "web-engines",
+  ];
+  const xml = [];
+  for (const dom of domains) {
+    for (let i = 1; i <= 12; i++) {
+      xml.push(
+        `  <skill>\n    <id>${dom}-tool-${i}</id>\n    <name>${dom}-tool-${i}</name>\n    <domain>${dom}</domain>\n    <description>Specialized ${dom} workflow helper number ${i} for complex tasks.</description>\n  </skill>`
+      );
+    }
+  }
+  const raw = `<available_skills>\n${xml.join("\n")}\n</available_skills>`;
+  assert.ok(raw.length > 30_000, "raw 288-skill catalog should be large");
+
+  // Tier 1 only: compact domain gate (~1.2k-1.9k chars, not 8k+ flat list)
+  const tier1 = compactCatalog(raw);
+  assert.ok(tier1.includes("288 installed across 24 domains"), tier1.slice(0, 200));
+  assert.ok(tier1.includes("- godot (12):"), tier1);
+  assert.ok(!tier1.includes("- godot-tool-1:"), "Tier 1 must not dump individual skills flat");
+  assert.ok(tier1.length < 2200, `Tier 1 should stay lean (<2200 chars), got ${tier1.length}`);
+
+  // Tier 2 on demand: expands only matched top domains
+  const tier2 = compactCatalog(raw, { query: "godot shader workflow" });
+  assert.ok(tier2.includes("Expanded domain skills:"), tier2);
+  assert.ok(tier2.includes("[godot]"), tier2);
+  assert.ok(tier2.includes("- godot-tool-1:"), tier2);
+  assert.ok(!tier2.includes("- academic-tool-1:"), "unrelated domain must remain collapsed");
+});
+
+test("full SKILL.md body index rescues frontmatter-blind skills and caches by mtime", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skill-body-test-"));
+  const skDir = path.join(tmpDir, "skills", "alembic-guard");
+  fs.mkdirSync(skDir, { recursive: true });
+  const skillMd = [
+    "---",
+    "name: alembic-guard",
+    "description: Internal helper.",
+    "---",
+    "# Alembic Migration Guard",
+    "",
+    "## Batch Alter Table Safety",
+    "Always run `alembic_autogenerate_check` and wrap SQLite column drops in `op.batch_alter_table`.",
+    "Verify `env.py` target_metadata before running `alembic upgrade head`.",
+  ].join("\n");
+  fs.writeFileSync(path.join(skDir, "SKILL.md"), skillMd);
+
+  const signals = extractBodySignals(skillMd);
+  assert.ok(signals.headings.some((h) => h.includes("Batch Alter Table Safety")));
+  assert.ok(signals.identifiers.includes("alembic_autogenerate_check"));
+
+  const bodyIndexPath = path.join(tmpDir, "state", "skill-body-index.json");
+  const sk = new Skills({
+    skillsDirs: [path.join(tmpDir, "skills")],
+    routesPath: path.join(tmpDir, "no-routes.json"),
+    vectorCache: path.join(tmpDir, "state", "vec.json"),
+    bodyIndexPath,
+  });
+
+  const res = await sk.select("run alembic_autogenerate_check with batch_alter_table before upgrade", { sessionID: "body1" });
+  const hitIds = [...res.inject, ...res.hint].map((x) => x.id);
+  assert.ok(hitIds.includes("alembic-guard"), `expected body index match, got ${JSON.stringify(res.scored)}`);
+  assert.ok(fs.existsSync(bodyIndexPath), "skill-body-index.json should be persisted");
+  const persisted = JSON.parse(fs.readFileSync(bodyIndexPath, "utf-8"));
+  assert.ok(persisted.skills["alembic-guard"].identifiers.includes("alembic_autogenerate_check"));
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });

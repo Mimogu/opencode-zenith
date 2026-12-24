@@ -44,7 +44,7 @@ def _active_model() -> str:
         f = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "memory-calibration.json")
         with open(f, encoding="utf-8") as _f:
             return json.load(_f).get("_active") or "embeddinggemma"
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return "embeddinggemma"
 
 
@@ -126,8 +126,8 @@ PREFIXES = {
     "embeddinggemma": ("task: search result | query: ", "title: none | text: "),
     "embeddinggemma:300m-qat-q8_0": ("task: search result | query: ", "title: none | text: "),
     "embeddinggemma:300m-qat-q4_0": ("task: search result | query: ", "title: none | text: "),
-    "qwen3-embedding:0.6b": ("Instruct: Given a user's message to a coding assistant, retrieve the stored "
-                             "memories and past conversations relevant to it\nQuery: ", ""),
+    "qwen3-embedding:0.6b": (("Instruct: Given a user's message to a coding assistant, retrieve the stored "
+                              "memories and past conversations relevant to it\nQuery: "), ""),
     "granite-embedding:278m": ("", ""),
     "all-minilm": ("", ""),
 }
@@ -162,7 +162,7 @@ def _load_calibration_raw() -> tuple[dict[str, Any], bool]:
         _CAL_RAW = loaded if isinstance(loaded, dict) else {}
         _CAL_MTIME = mtime
         return _CAL_RAW, True
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return _CAL_RAW, False
 
 
@@ -226,7 +226,7 @@ def embed(texts: list[str], kind: str = "doc", timeout: float = 60.0) -> list[li
                 _QUERY_CACHE.pop(next(iter(_QUERY_CACHE)))
             _QUERY_CACHE[(ollama_url, texts[0])] = out[0]
         return out
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return None
 
 
@@ -238,14 +238,33 @@ def fact_hash(title: str, content: str) -> str:
     return hashlib.sha256(f"{EMBED_MODEL}\n{title}\n{content}".encode()).hexdigest()[:24]
 
 
+def _facts_columns(con: sqlite3.Connection) -> set[str]:
+    try:
+        return {r[1] for r in con.execute("PRAGMA table_info(facts)").fetchall()}
+    except sqlite3.Error:
+        return set()
+
+
+def _active_fact_where(con: sqlite3.Connection, include_historical: bool = False, alias: str = "f") -> str:
+    cols = _facts_columns(con)
+    prefix = f"{alias}." if alias else ""
+    if include_historical:
+        return f"{prefix}deleted = 0"
+    clause = f"{prefix}superseded_by IS NULL AND {prefix}deleted = 0"
+    if "valid_until" in cols:
+        clause += f" AND {prefix}valid_until IS NULL"
+    return clause
+
+
 def index_facts(con: sqlite3.Connection, batch: int = 32) -> int:
     """Embed active facts whose vector is missing or stale. Returns count embedded."""
     calibration()
     ensure_schema(con)
-    rows = con.execute("""
+    active_where = _active_fact_where(con, include_historical=False, alias="f")
+    rows = con.execute(f"""
         SELECT f.id, f.title, f.content, v.hash
         FROM facts f LEFT JOIN fact_vectors v ON v.fact_id = f.id
-        WHERE f.superseded_by IS NULL AND f.deleted = 0
+        WHERE {active_where}
     """).fetchall()
     todo = [(r[0], r[1], r[2]) for r in rows if r[3] != fact_hash(r[1], r[2])]
     done = 0
@@ -260,8 +279,10 @@ def index_facts(con: sqlite3.Connection, batch: int = 32) -> int:
             [(fid, EMBED_MODEL, fact_hash(t, c), pack(v)) for (fid, t, c), v in zip(chunk, vecs, strict=False)])
         done += len(chunk)
     # vectors of facts that are no longer active are dead weight
-    con.execute("""DELETE FROM fact_vectors WHERE fact_id IN
-                   (SELECT id FROM facts WHERE superseded_by IS NOT NULL OR deleted = 1)""")
+    inactive_clause = "superseded_by IS NOT NULL OR deleted = 1"
+    if "valid_until" in _facts_columns(con):
+        inactive_clause += " OR valid_until IS NOT NULL"
+    con.execute(f"DELETE FROM fact_vectors WHERE fact_id IN (SELECT id FROM facts WHERE {inactive_clause})")
     con.commit()
     return done
 
@@ -471,7 +492,7 @@ def _chat(prompt: str, timeout: float = 180, max_tokens: int = 8192) -> str | No
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.load(r)["choices"][0]["message"]["content"] or ""
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
         return None
 
 
@@ -481,7 +502,7 @@ def _parse_facts(text: str) -> list[dict]:
         return []
     try:
         facts = json.loads(m.group(0)).get("facts", [])
-    except Exception:
+    except (ValueError, TypeError):
         return []
     out = []
     for f in facts[:3]:
@@ -597,7 +618,7 @@ def _kw_index(con: sqlite3.Connection, kind: str, sql: str, params: tuple, stamp
     if hit and hit[0] == stamp:
         return hit[1]
     rows = {r[0]: dict(r) for r in con.execute(sql, params)}  # first column is the key (id / session_id)
-    field = "content" if kind == "facts" else "gist"
+    field = "content" if kind.startswith("facts") else "gist"
     built = (KeywordIndex([(k, f"{r['title']}\n{r['title']}\n{r[field]}\n{r.get('domain') or ''}") for k, r in rows.items()]), rows)
     _KW_CACHE[kind] = (stamp, built)
     return built
@@ -612,22 +633,114 @@ def _kw_gate(query: str, hits: list[dict], semantic: bool) -> list[dict]:
             and h["score"] >= top * _CAL["kw_only_rel"]]
 
 
+_PROCEDURAL_QUERY_RE = re.compile(
+    r"\b(bug|fix|error|fail(?:ed|ing|ure)?|crash|debug|traceback|exception|broken|"
+    r"workaround|guardrail|workflow|how\s+to|deploy|build|compile|test|lint|refactor|"
+    r"script|code|coding|python|rust|typescript|bash|systemd|docker|git|sql|troubleshoot)\b",
+    re.IGNORECASE,
+)
+PROCEDURAL_BOOST = 1.35
+
+
+def is_procedural_query(query: str) -> bool:
+    """Return True when the query looks like debugging, error recovery, or coding work."""
+    return bool(_PROCEDURAL_QUERY_RE.search(query or ""))
+
+
+def ppr_expand(
+    con: sqlite3.Connection,
+    seed_weights: dict[str, float],
+    damping: float = 0.85,
+    iterations: int = 15,
+    include_historical: bool = False,
+    max_nodes: int = 2000,
+) -> dict[str, float]:
+    """Pure-Python Personalized PageRank over memory_edges (HippoRAG 2 associative recall)."""
+    seeds = {str(k): float(v) for k, v in seed_weights.items() if float(v) > 0.0}
+    if not seeds:
+        return {}
+    try:
+        has_edges = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_edges'"
+        ).fetchone()
+    except sqlite3.Error:
+        return {}
+    if not has_edges:
+        return {}
+
+    sql = "SELECT src_id, dst_id, weight FROM memory_edges"
+    if not include_historical:
+        sql += " WHERE valid_until IS NULL"
+    edge_rows = con.execute(sql).fetchall()
+    if not edge_rows:
+        return {}
+
+    adj: dict[str, list[tuple[str, float]]] = {}
+    out_sum: dict[str, float] = {}
+    for src, dst, raw_w in edge_rows:
+        s, d = str(src), str(dst)
+        w = max(float(raw_w if raw_w is not None else 1.0), 0.0)
+        if w <= 0.0 or s == d:
+            continue
+        if len(adj) >= max_nodes and s not in adj and d not in adj:
+            continue
+        adj.setdefault(s, []).append((d, w))
+        out_sum[s] = out_sum.get(s, 0.0) + w
+        # Reverse traversal with 0.7x damping supports undirected associative recall
+        rev_w = w * 0.7
+        adj.setdefault(d, []).append((s, rev_w))
+        out_sum[d] = out_sum.get(d, 0.0) + rev_w
+
+    total_seed = sum(seeds.values())
+    personalization = {k: v / total_seed for k, v in seeds.items()}
+    rank: dict[str, float] = dict(personalization)
+
+    for _ in range(max(1, iterations)):
+        next_rank: dict[str, float] = {k: (1.0 - damping) * w for k, w in personalization.items()}
+        dangling = 0.0
+        for u, r_u in rank.items():
+            total_w = out_sum.get(u, 0.0)
+            if total_w <= 0.0:
+                dangling += r_u
+                continue
+            share = damping * r_u / total_w
+            for v, w in adj[u]:
+                next_rank[v] = next_rank.get(v, 0.0) + share * w
+        if dangling > 0.0:
+            for k, w in personalization.items():
+                next_rank[k] = next_rank.get(k, 0.0) + damping * dangling * w
+        rank = next_rank
+
+    return rank
+
+
 def hybrid_facts(con: sqlite3.Connection, query: str, domain: str | None = None,
-                 limit: int = 5, qvec: list[float] | None = None) -> list[dict[str, Any]]:
-    """Reciprocal-rank fusion of BM25 (agy_keywords) and cosine. Without embeddings, only keyword
-    matches that explain most of the query are returned, so weak hits never pad the result."""
+                 limit: int = 5, qvec: list[float] | None = None,
+                 include_historical: bool = False, use_ppr: bool = True) -> list[dict[str, Any]]:
+    """Reciprocal-rank fusion of BM25 (agy_keywords), cosine, and PPR graph expansion.
+    Filters to active (valid_until IS NULL) memories by default unless include_historical=True.
+    Boosts procedural memories for debugging, error recovery, and coding queries."""
     calibration()
     ensure_schema(con)
     con.row_factory = sqlite3.Row
-    where = "f.superseded_by IS NULL AND f.deleted = 0" + (" AND f.domain = ?" if domain else "")
+    cols = _facts_columns(con)
+    where = _active_fact_where(con, include_historical=include_historical, alias="f")
+    if domain:
+        where += " AND f.domain = ?"
     dparams: tuple = (domain,) if domain else ()
     if qvec is None:
         got = embed([query], kind="query", timeout=5)
         qvec = got[0] if got else None
 
     fused: dict[int, float] = {}
-    index, cached = _kw_index(con, "facts", f"SELECT f.* FROM facts f WHERE {where}", dparams,
-                              "SELECT count(*), max(id), total(superseded_by), total(deleted), total(length(content)) FROM facts")
+    stamp_cols = "count(*), max(id), total(superseded_by), total(deleted), total(length(content))"
+    if "valid_until" in cols:
+        stamp_cols += ", count(valid_until)"
+    if "memory_kind" in cols:
+        stamp_cols += ", count(memory_kind)"
+    cache_key = f"facts:{int(include_historical)}:{domain or ''}"
+    index, cached = _kw_index(con, cache_key, f"SELECT f.* FROM facts f WHERE {where}", dparams,
+                              f"SELECT {stamp_cols} FROM facts")
     rows: dict[int, dict] = {k: dict(v) for k, v in cached.items()}
     hits = _kw_gate(query, index.search(query, 20), bool(qvec))
     strong = {h["id"] for h in hits if h["cover"] >= _CAL["kw_cover"]}
@@ -646,11 +759,52 @@ def hybrid_facts(con: sqlite3.Connection, query: str, domain: str | None = None,
         scored.sort(reverse=True)
         for rank, (_cos, fid) in enumerate(scored[:20]):
             fused[fid] = fused.get(fid, 0) + 1 / (60 + rank)
-        # semantic gate: close in meaning, or slightly less close but backed by a meaningful keyword
+        # semantic gate: close in meaning, or slightly less close but backed by a meaningful keyword.
+        # When include_historical=True, historical/superseded facts have no row in fact_vectors (cos=None),
+        # so allow keyword-matched historical rows to bypass the cosine floor even without PPR.
         best = scored[0][0] if scored else 0.0
         relief = _CAL["kw_relief"]
-        fused = {fid: s for fid, s in fused.items()
-                 if rows[fid].get("cos", 0) >= max(FACT_MIN_COS - (relief if fid in strong else 0), best - FACT_REL_GAP)}
+        kw_ids = {h["id"] for h in hits}
+        fused_filtered: dict[int, float] = {}
+        for fid, s in fused.items():
+            row = rows[fid]
+            cos_val = row.get("cos")
+            is_hist_unembedded = (
+                include_historical
+                and cos_val is None
+                and (row.get("superseded_by") is not None or row.get("valid_until") is not None)
+            )
+            if is_hist_unembedded and (fid in strong or fid in kw_ids):
+                fused_filtered[fid] = s
+                continue
+            if (cos_val or 0.0) >= max(FACT_MIN_COS - (relief if fid in strong else 0.0), best - FACT_REL_GAP):
+                fused_filtered[fid] = s
+        fused = fused_filtered
+
+    # Multi-hop associative expansion via Personalized PageRank over memory_edges
+    if use_ppr and fused:
+        seed_weights = {str(fid): score for fid, score in fused.items()}
+        ppr_scores = ppr_expand(con, seed_weights, damping=0.85, iterations=15,
+                                include_historical=include_historical)
+        for node_id, ppr_val in ppr_scores.items():
+            if ppr_val < 0.01:
+                continue
+            try:
+                fid = int(node_id)
+            except ValueError:
+                continue
+            if fid not in rows:
+                continue
+            rows[fid]["ppr"] = round(ppr_val, 4)
+            fused[fid] = fused.get(fid, 0.0) + 0.025 * ppr_val
+
+    # Boost procedural guardrails/workflows on debugging, error recovery, and coding queries
+    if fused and is_procedural_query(query):
+        for fid in list(fused):
+            if rows[fid].get("memory_kind") == "procedural":
+                fused[fid] *= PROCEDURAL_BOOST
+                rows[fid]["procedural_boost"] = True
+
     order = sorted(fused, key=lambda i: -fused[i])[:limit]
     return [rows[i] for i in order]
 
@@ -690,9 +844,9 @@ def embed_fact_now(db_path: str, fact_ids: Iterable[int]) -> None:
         con = sqlite3.connect(db_path, timeout=5)
         ensure_schema(con)
         placeholders = ",".join("?" * len(ids))
+        active_where = _active_fact_where(con, include_historical=False, alias="")
         rows = con.execute(
-            f"SELECT id, title, content FROM facts WHERE id IN ({placeholders}) "
-            "AND superseded_by IS NULL AND deleted = 0",
+            f"SELECT id, title, content FROM facts WHERE id IN ({placeholders}) AND {active_where}",
             ids,
         ).fetchall()
         if rows:
@@ -703,9 +857,11 @@ def embed_fact_now(db_path: str, fact_ids: Iterable[int]) -> None:
                     "ON CONFLICT(fact_id) DO UPDATE SET model=excluded.model, hash=excluded.hash, vec=excluded.vec",
                     [(fid, EMBED_MODEL, fact_hash(t, c), pack(v)) for (fid, t, c), v in zip(rows, vecs, strict=False)],
                 )
-        con.execute("""DELETE FROM fact_vectors WHERE fact_id IN
-                       (SELECT id FROM facts WHERE superseded_by IS NOT NULL OR deleted = 1)""")
+        inactive_clause = "superseded_by IS NOT NULL OR deleted = 1"
+        if "valid_until" in _facts_columns(con):
+            inactive_clause += " OR valid_until IS NOT NULL"
+        con.execute(f"DELETE FROM fact_vectors WHERE fact_id IN (SELECT id FROM facts WHERE {inactive_clause})")
         con.commit()
         con.close()
-    except Exception:
-        pass
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return

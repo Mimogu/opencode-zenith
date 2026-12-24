@@ -34,11 +34,26 @@ const GATHER_TOOLS = new Set([
   "codesearch",
 ]);
 
+const MECHANICAL_EDIT_TOOLS = new Set(["edit", "write"]);
+const FORMAT_CMD_RE = /^\s*(?:npx\s+|bunx\s+)?(?:prettier|eslint\s+--fix|biome\s+(?:format|check\s+--write)|ruff\s+format|black|isort|gofmt|rustfmt|clang-format|shfmt)\b/i;
+const TEST_CMD_RE = /\b(?:bun\s+test|npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|pytest|vitest|jest|cargo\s+test|go\s+test|rspec|unittest|mocha|ava|tap)\b/i;
+
 const BUGFIX_ARCH_RE = /\b(bug|fix|broken|crash(?:es|ing|ed)?|fail(?:s|ed|ing|ure)?|error|exception|traceback|panic|segfault|race condition|deadlock|memory leak|regression|corrupt(?:ed|ion)?|architect(?:ure)?|redesign|refactor|migrat(?:e|ion)|security|vulnerabilit(?:y|ies)|cve-\d+|root cause|debug|diagnos(?:e|is)|hangs?|stuck)\b/i;
+const SECURITY_ARCH_DEEP_RE = /\b(architect(?:ure)?|redesign|security\s+audit|vulnerabilit(?:y|ies)|cve-\d+|auth(?:entication|orization)?\s+bypass|privilege\s+escalation|distributed\s+lock|deadlock|cross-service|multi-file\s+refactor)\b/i;
+const MULTI_FILE_PROMPT_RE = /\b(across\s+(?:all|multiple|several)\s+(?:files|modules|services|packages)|multi-file|end-to-end\s+refactor|entire\s+codebase)\b/i;
 
 const ERROR_TEXT_RE = /^\s*(?:error|Error:|ERROR|### Error)\b|\b(?:Traceback \(most recent call last\)|SyntaxError:|TypeError:|ReferenceError:|AssertionError|command not found|No such file or directory|Permission denied|exit(?:ed with)? code [1-9]\d*)\b|\[HARNESS CIRCUIT BREAKER\]|\[harness post-edit sensor\]/m;
 
 const CLAUDE_MODEL_RE = /\b(?:claude|sonnet|opus|haiku|fable)\b|(?:^|\/)(?:omni-code|omni-review)$/i;
+const FREE_MODEL_RE = /:free\b|openrouter\/.*:free/i;
+
+export function isFreeTierModel(model) {
+  if (!model) return false;
+  if (typeof model === "string") return FREE_MODEL_RE.test(model);
+  const provider = String(model.providerID || "");
+  const id = String(model.id ?? model.modelID ?? model.model ?? "");
+  return FREE_MODEL_RE.test(id) || FREE_MODEL_RE.test(`${provider}/${id}`);
+}
 
 export function isClaudeOrAnthropicModel(model) {
   if (!model) return false;
@@ -96,13 +111,93 @@ function extractLatestTurnUserText(messages, lastUserIdx) {
   return out;
 }
 
-export function classifyEffort({ agent = "", messages = [], userText = "", breakerTripped = false } = {}) {
-  const ag = String(agent || "").toLowerCase();
-  if (LOW_AGENTS.has(ag)) return { effort: "low", reason: `agent:${ag}` };
-  if (HIGH_AGENTS.has(ag)) return { effort: "high", reason: `agent:${ag}` };
-  if (breakerTripped) return { effort: "high", reason: "breaker-trip" };
+function analyzeTurnSignals(msgs, lastUserIdx) {
+  const start = lastUserIdx >= 0 ? lastUserIdx + 1 : 0;
+  const callById = new Map();
+  const modifiedFiles = new Set();
+  const testOutcomes = []; // boolean: true = failed, false = passed
 
+  for (let i = start; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (!Array.isArray(m?.content)) continue;
+    if (m.role === "assistant") {
+      for (const p of m.content) {
+        if (p?.type !== "tool-call" && p?.type !== "tool") continue;
+        const name = String(p.name || p.tool || "").toLowerCase();
+        const inp = p.input || p.args || p.state?.input || {};
+        if (p.id) callById.set(p.id, { name, input: inp });
+        if (name === "edit" || name === "write" || name === "patch" || name === "multiedit" || name === "apply_patch") {
+          const fp = inp.filePath || inp.path || inp.file_path || inp.target;
+          if (fp) modifiedFiles.add(String(fp));
+        }
+      }
+    } else if (m.role === "tool") {
+      for (const p of m.content) {
+        if (p?.type !== "tool-result") continue;
+        const call = p.id ? callById.get(p.id) : null;
+        if (!call) continue;
+        if (call.name === "shell" || call.name === "bash" || call.name === "run_command") {
+          const cmd = String(call.input?.command || call.input?.cmd || "");
+          if (TEST_CMD_RE.test(cmd)) {
+            testOutcomes.push(didToolPartFail(p));
+          }
+        }
+      }
+    }
+  }
+
+  let consecutiveTestFailures = 0;
+  for (let i = testOutcomes.length - 1; i >= 0; i--) {
+    if (testOutcomes[i]) consecutiveTestFailures++;
+    else break;
+  }
+
+  return {
+    consecutiveTestFailures,
+    modifiedFiles: modifiedFiles.size,
+  };
+}
+
+function isRoutineMechanicalCalls(calls) {
+  if (!calls.length) return false;
+  if (calls.every((c) => GATHER_TOOLS.has(String(c.name || c.tool || "").toLowerCase()))) {
+    return "pure-gather";
+  }
+  if (calls.length === 1) {
+    const c = calls[0];
+    const name = String(c.name || c.tool || "").toLowerCase();
+    if (MECHANICAL_EDIT_TOOLS.has(name)) return "routine-single-edit";
+    if (name === "shell" || name === "bash") {
+      const cmd = String((c.input || c.args || {}).command || "");
+      if (FORMAT_CMD_RE.test(cmd)) return "routine-format";
+    }
+  }
+  return "";
+}
+
+function makeDecision(effort, reason, { consecutiveTestFailures = 0, modifiedFiles = 0 } = {}) {
+  const escalated = effort === "high" || effort === "xhigh";
+  return {
+    effort,
+    reason,
+    escalated,
+    mode: escalated ? "planner" : "executor",
+    consecutiveTestFailures,
+    modifiedFiles,
+  };
+}
+
+export function classifyEffort({
+  agent = "",
+  messages = [],
+  userText = "",
+  breakerTripped = false,
+  breakerTrips = 0,
+  deadEndCount = 0,
+} = {}) {
+  const ag = String(agent || "").toLowerCase();
   const msgs = Array.isArray(messages) ? messages : [];
+
   let lastUserIdx = -1;
   for (let i = msgs.length - 1; i >= 0; i--) {
     if (msgs[i]?.role === "user") {
@@ -119,17 +214,38 @@ export function classifyEffort({ agent = "", messages = [], userText = "", break
     }
   }
 
+  if (LOW_AGENTS.has(ag)) return makeDecision("low", `agent:${ag}`);
+
+  const signals = lastAssistantIdx >= 0 ? analyzeTurnSignals(msgs, lastUserIdx) : { consecutiveTestFailures: 0, modifiedFiles: 0 };
+
+  // Repeated circuit-breaker trips / dead-ends or consecutive test failures (>=2) -> xhigh
+  if (breakerTrips >= 2 || (breakerTripped && deadEndCount >= 2)) {
+    return makeDecision("xhigh", "breaker-repeated-trip", signals);
+  }
+  if (signals.consecutiveTestFailures >= 2) {
+    return makeDecision("xhigh", "consecutive-test-failures", signals);
+  }
+
+  if (HIGH_AGENTS.has(ag)) return makeDecision("high", `agent:${ag}`, signals);
+  if (breakerTripped) return makeDecision("high", "breaker-trip", signals);
+
+  const promptText = userText || extractLatestTurnUserText(msgs, lastUserIdx);
+  const promptHead = promptText.slice(0, 4000);
+
   // Step 1 of the current user turn (no assistant step yet after the user message)
   if (lastAssistantIdx < 0) {
-    const promptText = userText || extractLatestTurnUserText(msgs, lastUserIdx);
-    if (BUGFIX_ARCH_RE.test(promptText.slice(0, 4000))) {
-      return { effort: "high", reason: "step1-bugfix-arch" };
+    if (SECURITY_ARCH_DEEP_RE.test(promptHead) && MULTI_FILE_PROMPT_RE.test(promptHead)) {
+      return makeDecision("xhigh", "step1-multi-file-arch-security", signals);
     }
-    return { effort: "medium", reason: "step1-default" };
+    if (BUGFIX_ARCH_RE.test(promptHead)) {
+      return makeDecision("high", "step1-bugfix-arch", signals);
+    }
+    return makeDecision("medium", "step1-default", signals);
   }
 
   // Inspect only the latest assistant step and any tool results following it (<0.05 ms)
   let hadToolResult = false;
+  let hadToolError = false;
   for (let i = lastAssistantIdx + 1; i < msgs.length; i++) {
     const m = msgs[i];
     if (m?.role !== "tool" || !Array.isArray(m.content)) continue;
@@ -137,9 +253,24 @@ export function classifyEffort({ agent = "", messages = [], userText = "", break
       if (part?.type !== "tool-result") continue;
       hadToolResult = true;
       if (didToolPartFail(part)) {
-        return { effort: "high", reason: "post-tool-error" };
+        hadToolError = true;
       }
     }
+  }
+
+  // Multi-file architecture/debugging/security escalation
+  if (hadToolError) {
+    if (signals.modifiedFiles >= 3 || SECURITY_ARCH_DEEP_RE.test(promptHead)) {
+      return makeDecision("xhigh", "post-tool-error-complex", signals);
+    }
+    return makeDecision("high", "post-tool-error", signals);
+  }
+
+  if (signals.modifiedFiles >= 3) {
+    if (SECURITY_ARCH_DEEP_RE.test(promptHead)) {
+      return makeDecision("xhigh", "multi-file-arch-security", signals);
+    }
+    return makeDecision("high", "multi-file-scope", signals);
   }
 
   const lastAssistant = msgs[lastAssistantIdx];
@@ -147,26 +278,43 @@ export function classifyEffort({ agent = "", messages = [], userText = "", break
     ? lastAssistant.content.filter((p) => p?.type === "tool-call" || p?.type === "tool")
     : [];
 
-  if (calls.length > 0 && hadToolResult && calls.every((c) => GATHER_TOOLS.has(String(c.name || c.tool || "").toLowerCase()))) {
-    return { effort: "low", reason: "pure-gather" };
+  if (calls.length > 0 && hadToolResult) {
+    const mech = isRoutineMechanicalCalls(calls);
+    if (mech) return makeDecision("low", mech, signals);
   }
 
-  return { effort: "medium", reason: "default" };
+  return makeDecision("medium", "default", signals);
 }
 
-export function applyEffortOption(ev, { userText = "", breakerTripped = false, configDir } = {}) {
+export function applyEffortOption(
+  ev,
+  { userText = "", breakerTripped = false, breakerTrips = 0, deadEndCount = 0, configDir, onEffortHint } = {}
+) {
   if (!ev || process.env.OPENCODE_NO_EFFORT_ROUTER === "1") return null;
   if (!supportsReasoning(ev.model, configDir)) return null;
 
-  const { effort, reason } = classifyEffort({
+  const decision = classifyEffort({
     agent: ev.agent,
     messages: ev.messages,
     userText,
     breakerTripped,
+    breakerTrips,
+    deadEndCount,
   });
 
   // Never allow "none" or disable thinking on Claude/Anthropic models mid-session.
-  const safeEffort = effort === "low" || effort === "medium" || effort === "high" ? effort : "medium";
+  let safeEffort =
+    decision.effort === "low" || decision.effort === "medium" || decision.effort === "high" || decision.effort === "xhigh"
+      ? decision.effort
+      : "medium";
+  let effectiveReason = decision.reason;
+
+  // Cap free-tier / slow `:free` models at "medium" (allow "low" on simple/gather turns,
+  // never "high" or "xhigh") to prevent multi-minute reasoning monologues.
+  if (isFreeTierModel(ev.model) && (safeEffort === "high" || safeEffort === "xhigh")) {
+    safeEffort = "medium";
+    effectiveReason = `${decision.reason}:free-cap`;
+  }
   const nextOptions = { ...(ev.options || {}) };
 
   if (isClaudeOrAnthropicModel(ev.model)) {
@@ -181,11 +329,36 @@ export function applyEffortOption(ev, { userText = "", breakerTripped = false, c
   }
 
   if (ev.model?.providerID === "anthropic") {
-    nextOptions.effort = safeEffort;
+    // Anthropic native `effort` supports low/medium/high (map xhigh -> high for wire safety)
+    nextOptions.effort = safeEffort === "xhigh" ? "high" : safeEffort;
   } else {
     nextOptions.reasoningEffort = safeEffort;
   }
 
   ev.options = nextOptions;
-  return { effort: safeEffort, reason };
+
+  const modelStr = typeof ev.model === "string"
+    ? ev.model
+    : ev.model
+      ? `${ev.model.providerID || ""}${ev.model.providerID ? "/" : ""}${ev.model.id ?? ev.model.modelID ?? ev.model.model ?? ""}`
+      : "";
+
+  const escalated = safeEffort === "high" || safeEffort === "xhigh";
+  const mode = escalated ? "planner" : "executor";
+  const effortHint = {
+    effort: safeEffort,
+    reason: effectiveReason,
+    escalated,
+    mode,
+    agent: String(ev.agent || ""),
+    model: modelStr,
+    consecutiveTestFailures: decision.consecutiveTestFailures,
+    modifiedFiles: decision.modifiedFiles,
+  };
+  ev.effortHint = effortHint;
+  if (typeof onEffortHint === "function") {
+    try { onEffortHint(effortHint); } catch {}
+  }
+
+  return { ...decision, effort: safeEffort, reason: effectiveReason, escalated, mode, effortHint };
 }

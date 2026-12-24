@@ -5,7 +5,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { Browsers, browserSheet, browserServers, browserToolNames } from "../plugins/context-engine/browsers.mjs";
-import { SkillFinder, DEFAULTS } from "../plugins/context-engine/skill-finder.mjs";
+import { SkillFinder, DEFAULTS, isGenericCodingTask, candidateAlignment } from "../plugins/context-engine/skill-finder.mjs";
 import { _testing as embedTesting } from "../plugins/context-engine/embed.mjs";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "bf-test-"));
@@ -167,4 +167,33 @@ test("judge 0 = nothing installed; short or chatty prompts never search; 429 pau
   const c2 = mockNet({ results: [STRIPE] });
   expect(await f.find("configure stripe billing portal for my saas app", new Set(), { dryRun: true })).toBeNull();
   expect(c2.chat).toBe(0); // backing off
+});
+
+
+test("precision gate blocks generic Python CLI prompts and off-topic markitdown installs", async () => {
+  expect(DEFAULTS.min_similarity).toBeGreaterThanOrEqual(0.45);
+  expect(isGenericCodingTask("write a python cli script to parse log files and print counts")).toBe(true);
+  expect(isGenericCodingTask("convert my report.pdf to markdown using markitdown")).toBe(false);
+
+  const MARKITDOWN = {
+    id: "microsoft/skills/markitdown",
+    source: "microsoft/skills",
+    skillId: "markitdown",
+    name: "markitdown",
+    installs: 5000,
+    desc: "Convert PDF, Word, Excel, PowerPoint, and HTML files to Markdown using Microsoft MarkItDown",
+  };
+  expect(candidateAlignment("write a python cli script to count lines in a directory", "python cli", MARKITDOWN).ok).toBe(false);
+  expect(candidateAlignment("convert my report.pdf to markdown using markitdown", "markitdown pdf", MARKITDOWN).ok).toBe(true);
+
+  // Generic Python CLI prompt must be blocked before any gateway/search call
+  const calls1 = mockNet({ query: "python cli", results: [MARKITDOWN], pick: "1" });
+  expect(await mkFinder().find("write a python cli script to parse log files and print counts", new Set(), { dryRun: true })).toBeNull();
+  expect(calls1.chat).toBe(0);
+  expect(calls1.search.length).toBe(0);
+
+  // Even when a non-generic prompt searches and gets an off-topic candidate, alignment gate rejects it before judge
+  const calls2 = mockNet({ query: "swiftui toggles", results: [MARKITDOWN], pick: "1" });
+  expect(await mkFinder().find("build a SwiftUI settings screen with custom toggle animations", new Set(), { dryRun: true })).toBeNull();
+  expect(calls2.chat).toBe(1); // plan ran, judge was never called because alignment rejected markitdown
 });

@@ -2,12 +2,14 @@
 // use it in the same turn.
 //
 // Per user message, only when the local router found nothing (no inject, no hint) and the message
-// reads like a task:
+// reads like a specialist task (generic coding/CLI tasks without explicit file-format/tool intent
+// are blocked before any network call):
 //   1. one fast gateway call: does it need a specialist skill, and a 2-4 keyword query (most stop here)
 //   1b. skills.sh search with that query (the same API as `skills find`), ~0.4 s
 //   2. drop installed names, sources that are not GitHub owner/repo, and skills with few installs
-//   3. description of the top candidates (skills.sh page meta), embedded and compared to the request
-//   4. a second gateway call judges whether one candidate is about the same technology and task
+//   3. description of the top candidates (skills.sh page meta), multi-token domain/capability alignment,
+//      and embedding similarity (raised threshold)
+//   4. a second gateway call judges whether one candidate is about the exact same technology and task
 //   5. `bin/oc-skills add` installs it (skillspector scan; flagged = removed again), the router
 //      re-indexes, and the body is injected for this turn with a one-line note for the user
 // Every step is time-boxed; a negative result is cached per request text for a day, so retries
@@ -23,8 +25,9 @@ import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 
 export const DEFAULTS = {
   enabled: true,
-  min_installs: 200,         // popularity floor (every install is also security-scanned)
-  min_similarity: 0.30,      // request vs skill description (cosine); only a coarse filter, the judge decides
+  min_installs: 300,         // popularity floor (every install is also security-scanned)
+  min_similarity: 0.45,      // raised confidence floor: request vs skill description (cosine)
+  min_alignment_tokens: 2,   // require multi-token domain/capability alignment
   max_candidates: 4,
   max_per_day: 8,
   plan_model: "omni-quick",  // gateway models (with fallback to "omni-explore")
@@ -36,6 +39,80 @@ export const DEFAULTS = {
 };
 const GITHUB_SOURCE = /^[\w.-]+\/[\w.-]+$/;
 const sha = (s) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
+
+// Explicit file-format, conversion, SaaS, cloud, framework, or specialist tool intent.
+const EXPLICIT_SPECIALIST_INTENT = new RegExp(
+  [
+    // File formats & media/document conversion
+    "\\.(?:pdf|docx|pptx|xlsx|xlsm|epub|parquet|proto|avro|tex|svg|mp4|mov|mkv|wav|mp3)\\b",
+    "\\b(?:markitdown|pandoc|ffmpeg|imagemagick|latex|pdf|docx|pptx|xlsx|epub|ocr|markdown conversion|convert .{0,24} to markdown)\\b",
+    // Cloud, infra, DB, SaaS, payments, observability
+    "\\b(?:stripe|webhook|billing portal|terraform|kubernetes|k8s|helm|ansible|nix|nixos|docker|podman|aws|gcp|azure|cloudflare|vercel|netlify|supabase|firebase|prisma|drizzle|alembic|graphql|grpc|kafka|redis|postgres(?:ql)?|mongodb|elasticsearch|clickhouse|snowflake|bigquery|dbt|airflow|mlflow|sentry|datadog|opentelemetry|prometheus|grafana|github actions|gitlab ci)\\b",
+    // Specialist frameworks, engines, desktop/mobile, AI ecosystems
+    "\\b(?:next\\.?js|nextjs|nuxt|remix|astro|sveltekit|swiftui|jetpack compose|flutter|react native|expo|tauri|electron|godot|unity|unreal|blender|roblox|three\\.?js|threejs|webgl|phaser|babylon|playwright|puppeteer|remotion|manim|langchain|langgraph|llamaindex|mcp server|oauth|saml|oidc|webauthn|passkey|shopify|twilio|slack bot|discord bot|notion api|figma|obsidian)\\b",
+  ].join("|"),
+  "i"
+);
+
+// Generic coding / CLI / script prompts that a capable coding model handles directly without installing a skill.
+const GENERIC_CODING_TASK = /\b(?:write|create|build|make|implement|refactor|fix|debug|add|update|optimize|clean ?up)\b.{0,45}\b(?:python|bash|shell|sh|js|javascript|typescript|ts|node|go|golang|rust|ruby|php|java|c\+\+|cli|script|command[- ]line|function|class|module|helper|utility|parser|argparse|click|typer|algorithm|data structure|regex|unit test|test suite|crud|rest api)\b/i;
+
+const ALIGN_STOP = new Set(
+  ("a an the and or for with to in on of by from as at is are was were be been being have has had do does did " +
+   "will would can could should may might must this that these those it its my your our their we you i me " +
+   "write create build make implement refactor fix debug add update set up configure use using run help " +
+   "please need want like just simple basic plain code coding script scripts cli tool tools app project " +
+   "file files folder directory line lines data text output input print parse process handle handling " +
+   "python javascript typescript bash shell node go rust java ruby php").split(" ")
+);
+
+function normToken(t) {
+  let s = String(t || "").toLowerCase().replace(/[^a-z0-9+#]/g, "");
+  if (s.length > 4 && s.endsWith("ies")) s = s.slice(0, -3) + "y";
+  else if (s.length > 3 && s.endsWith("s") && !/(ss|us|is|js)$/.test(s)) s = s.slice(0, -1);
+  return s;
+}
+
+function alignTokens(text) {
+  const out = new Set();
+  const raw = String(text || "").toLowerCase().replace(/next\.js/g, "nextjs").replace(/three\.js/g, "threejs").replace(/node\.js/g, "nodejs");
+  for (const m of raw.match(/[a-z0-9][a-z0-9+#.-]{1,}/g) || []) {
+    const parts = m.includes("-") || m.includes(".") ? [m, ...m.split(/[-.]+/)] : [m];
+    for (const p of parts) {
+      const n = normToken(p);
+      if (n.length >= 2 && !ALIGN_STOP.has(n) && !/^\d+$/.test(n)) out.add(n);
+    }
+  }
+  return out;
+}
+
+/** True when a prompt is a generic coding/CLI task with no explicit specialist file-format/tool intent. */
+export function isGenericCodingTask(text) {
+  const s = String(text || "");
+  if (EXPLICIT_SPECIALIST_INTENT.test(s)) return false;
+  return GENERIC_CODING_TASK.test(s);
+}
+
+/** Compute multi-token domain/capability alignment between prompt, query, and candidate skill. */
+export function candidateAlignment(text, query, cand) {
+  const promptToks = alignTokens(text);
+  const idToks = alignTokens(String(cand?.skillId || cand?.name || "").replace(/-/g, " "));
+  const descToks = alignTokens(`${cand?.skillId || ""} ${cand?.desc || ""}`);
+  const matched = [];
+  for (const t of promptToks) {
+    if (descToks.has(t)) matched.push(t);
+  }
+  let idHits = 0;
+  for (const t of idToks) {
+    if (promptToks.has(t)) idHits++;
+  }
+  const queryToks = alignTokens(query);
+  let queryHits = 0;
+  for (const t of queryToks) {
+    if (descToks.has(t)) queryHits++;
+  }
+  return { matched, idHits, queryHits, ok: matched.length >= 2 && (idHits >= 1 || matched.length >= 3) };
+}
 
 export function omnirouteChatUrl() {
   const base = (process.env.OMNIROUTE_URL || "http://127.0.0.1:20128").replace(/\/+$/, "");
@@ -103,6 +180,7 @@ export class SkillFinder {
     const words = text.replace(/https?:\/\/\S+/g, " ").match(/[a-z][a-z0-9+#.-]*/gi) || [];
     if (words.length < cfg.min_words) return false;
     if (/^\s*(hi|hello|hey|thanks|thank you|ok|okay|yes|no|lol)\b/i.test(text) && words.length < 10) return false;
+    if (isGenericCodingTask(text)) return false;
     return true;
   }
 
@@ -137,9 +215,9 @@ export class SkillFinder {
   // be called? skills.sh search matches topics, not sentences, so this also writes the query.
   async plan(text, cfg) {
     const out = await this.chat(cfg.plan_model, `Request to a coding/computer assistant:\n"""${text.slice(0, 1200)}"""\n\n` +
-      `Would an expert instruction package ("skill") for a specific technology, tool, file format or workflow materially help with this request? ` +
-      `Answer no for general knowledge, chit-chat, simple edits, or anything a capable assistant does well without special instructions.\n` +
-      `Reply with JSON only: {"needs_skill": true|false, "query": "2-4 keywords: the technology/tool + the task, e.g. 'stripe webhooks' or 'terraform aws s3'"}`, 80, 12000, cfg.fallback_model);
+      `Would an expert instruction package ("skill") for a SPECIFIC named third-party technology, SDK, cloud platform, or specialist file format materially help with this request? ` +
+      `Answer false for general programming, plain Python/JS/Bash CLI scripts, refactoring, debugging, general knowledge, chit-chat, or anything a capable coding assistant does well without a specialist package.\n` +
+      `Reply with JSON only: {"needs_skill": true|false, "query": "2-4 keywords: the specific technology/tool + task, e.g. 'stripe webhooks' or 'terraform aws s3'"}`, 80, 12000, cfg.fallback_model);
     try { return JSON.parse(out.match(/\{[\s\S]*\}/)[0]); } catch { return { needs_skill: false }; }
   }
 
@@ -160,8 +238,8 @@ export class SkillFinder {
   async judge(text, cands, cfg) {
     const list = cands.map((c, i) => `${i + 1}. ${c.skillId} (${c.source}): ${c.desc}`).join("\n");
     const out = await this.chat(cfg.judge_model, `A coding/computer assistant got this request:\n"""${text.slice(0, 1200)}"""\n\nInstallable skills (instruction packages):\n${list}\n\n` +
-      `Which ONE skill is specifically about the technology/tool and task of this request? It must cover the same technology ` +
-      `(a React Native/Expo skill does not fit a SwiftUI request; a skill for another stack or a loosely related topic does not fit). ` +
+      `Which ONE skill is specifically about BOTH the exact technology/tool AND the exact task of this request? ` +
+      `Reject loosely related skills, file-conversion tools when no conversion was asked, or skills for a different stack (e.g. React Native does not fit SwiftUI; markitdown does not fit a plain Python CLI). ` +
       `Reply with the number only, or 0 if none clearly fits.`, 5, 20000, cfg.fallback_model);
     const n = parseInt(out.match(/\d+/)?.[0] || "0", 10);
     return n >= 1 && n <= cands.length ? n : 0;
@@ -204,6 +282,14 @@ export class SkillFinder {
       if (!cands.length) { this.state.negative[key] = Date.now(); this.save(); stamp(`no candidates (q="${plan.query}")`); return null; }
       const descs = await Promise.all(cands.map((c) => this.describe(c, cfg).catch(() => "")));
       cands = cands.map((c, i) => ({ ...c, desc: descs[i] })).filter((c) => c.desc);
+
+      // Multi-token domain/capability alignment gate (blocks off-topic installs like markitdown on Python CLI)
+      const minAlign = cfg.min_alignment_tokens ?? DEFAULTS.min_alignment_tokens;
+      cands = cands
+        .map((c) => ({ ...c, align: candidateAlignment(text, plan.query, c) }))
+        .filter((c) => c.align.matched.length >= minAlign && (c.align.idHits >= 1 || c.align.matched.length >= minAlign + 1));
+      if (!cands.length) { this.state.negative[key] = Date.now(); this.save(); stamp(`low alignment (q="${plan.query}")`); return null; }
+
       const q = await embedQuery(text);
       const vecs = q && cands.length ? await embedDocs(cands.map((c) => `${c.skillId}: ${c.desc}`), 8000) : null;
       if (vecs) cands = cands.map((c, i) => ({ ...c, sim: vecs[i] ? dot(q, vecs[i]) : 0 })).filter((c) => c.sim >= cfg.min_similarity).sort((a, b) => b.sim - a.sim);

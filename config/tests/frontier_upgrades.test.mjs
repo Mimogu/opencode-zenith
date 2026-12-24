@@ -41,7 +41,7 @@ const { observeRequest, _observedForTest } = await import("../plugins/context-en
 const { prune, trim, maskFailedShell } = await import("../plugins/context-engine/prune.mjs");
 const { ThrashCircuitBreaker, BREAKER_TAG, stripVolatileNoise } = await import("../plugins/context-engine/guards.mjs");
 const { buildCompactionAnchor } = await import("../plugins/context-engine/handoff.mjs");
-const { classifyEffort, applyEffortOption, supportsReasoning, isClaudeOrAnthropicModel } = await import("../plugins/context-engine/effort-router.mjs");
+const { classifyEffort, applyEffortOption, supportsReasoning, isClaudeOrAnthropicModel, isFreeTierModel } = await import("../plugins/context-engine/effort-router.mjs");
 const { runPostEditSensor, checkFileSyntaxAndSymbols, SENSOR_TAG } = await import("../plugins/context-engine/post-edit-sensor.mjs");
 const { ReadViewport, UNBOUNDED_READ_MAX_CHARS, BOUNDED_READ_MAX_CHARS } = await import("../plugins/context-engine/read-viewport.mjs");
 const contextEngineMod = await import("../plugins/context-engine/index.js");
@@ -778,6 +778,41 @@ test("Upgrade 5: Adaptive Reasoning Effort Router classifies in <0.2ms, modulate
   const omniEv = { agent: "architect", model: { providerID: "omniroute", id: "omni-code" }, messages: [], options: { maxTokens: 8192 } };
   expect(applyEffortOption(omniEv)?.effort).toBe("high");
   expect(omniEv.options.reasoningEffort).toBe("high");
+
+  // Free-tier / slow `:free` models cap at "medium" even on complex/bugfix/architect/breaker-tripped prompts,
+  // while still allowing "low" on simple/gather turns.
+  expect(isFreeTierModel({ providerID: "openrouter", id: "deepseek/deepseek-r1:free" })).toBe(true);
+  expect(isFreeTierModel("openrouter/qwen/qwen3-235b-a22b-thinking:free")).toBe(true);
+  expect(isFreeTierModel({ providerID: "omniroute", id: "omni-code" })).toBe(false);
+
+  const freeCfgDir = mkCfgDir("free-effort", {
+    "ladders.json": {
+      meta: {
+        "openrouter/deepseek/deepseek-r1:free": { context: 128000, reasoning: true },
+      },
+    },
+  });
+  const freeBugfixEv = {
+    agent: "build",
+    model: { providerID: "openrouter", id: "deepseek/deepseek-r1:free" },
+    messages: [{ role: "user", content: "Fix the race condition crash and security audit across multiple files" }],
+    options: { maxTokens: 8192 },
+  };
+  const freeBugfixApplied = applyEffortOption(freeBugfixEv, { configDir: freeCfgDir, breakerTrips: 3 });
+  expect(freeBugfixApplied?.effort).toBe("medium");
+  expect(freeBugfixEv.options.reasoningEffort).toBe("medium");
+  expect(freeBugfixEv.effortHint.escalated).toBe(false);
+  expect(freeBugfixEv.effortHint.reason).toContain(":free-cap");
+
+  const freeGatherEv = {
+    agent: "build",
+    model: { providerID: "openrouter", id: "deepseek/deepseek-r1:free" },
+    messages: gatherMsgs,
+    options: { maxTokens: 8192 },
+  };
+  const freeGatherApplied = applyEffortOption(freeGatherEv, { configDir: freeCfgDir });
+  expect(freeGatherApplied?.effort).toBe("low");
+  expect(freeGatherEv.options.reasoningEffort).toBe("low");
 });
 
 test("Upgrade 6: Post-Edit Syntax & Symbol Micro-Sensor appends 0 bytes on valid files and reports 1-4 line diagnostics on broken JSON/TOML/TS/Python/Bash", () => {
@@ -884,4 +919,170 @@ test("Upgrade 7: SWE-Agent ACI Viewport passes small & bounded reads untouched a
   expect(out).toMatch(
     /\[harness read viewport: src\/monolith\.ts is 900 lines \(\d+ KB\)\. Call read\(\{ filePath: "src\/monolith\.ts", offset: <line>, limit: 200 \}\) to inspect specific sections\.\]/
   );
+});
+
+test("Upgrade 8: Adaptive Planner-Executor & Escalating Effort Router (routine low/medium, xhigh on repeated breaker trips / 2x test failures / multi-file complexity, effortHint telemetry)", async () => {
+  // 1. Routine mechanical turns (single-file edit or formatter) stay on low / executor mode
+  const singleEditMsgs = [
+    { role: "user", content: "Rename helper variable" },
+    { role: "assistant", content: [{ type: "tool-call", id: "e1", name: "edit", input: { filePath: "src/utils.ts", oldString: "a", newString: "b" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "e1", name: "edit", result: { type: "text", value: "Edited src/utils.ts" } }] },
+  ];
+  const editCls = classifyEffort({ agent: "build", messages: singleEditMsgs });
+  expect(editCls.effort).toBe("low");
+  expect(editCls.mode).toBe("executor");
+  expect(editCls.escalated).toBe(false);
+
+  const fmtMsgs = [
+    { role: "user", content: "Format the file" },
+    { role: "assistant", content: [{ type: "tool-call", id: "f1", name: "shell", input: { command: "prettier --write src/utils.ts" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "f1", name: "shell", state: { metadata: { exit: 0 } }, result: { type: "text", value: "src/utils.ts 18ms" } }] },
+  ];
+  expect(classifyEffort({ agent: "build", messages: fmtMsgs }).effort).toBe("low");
+
+  // 2. Repeated ThrashCircuitBreaker trips -> xhigh
+  const repeatedBreaker = classifyEffort({ agent: "build", messages: singleEditMsgs, breakerTripped: true, breakerTrips: 2 });
+  expect(repeatedBreaker.effort).toBe("xhigh");
+  expect(repeatedBreaker.reason).toBe("breaker-repeated-trip");
+  expect(repeatedBreaker.escalated).toBe(true);
+  expect(repeatedBreaker.mode).toBe("planner");
+
+  // 3. Two consecutive test failures -> xhigh; passing test resets streak
+  const twoTestFails = [
+    { role: "user", content: "Make auth tests pass" },
+    { role: "assistant", content: [{ type: "tool-call", id: "t1", name: "shell", input: { command: "bun test tests/auth.test.ts" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "t1", name: "shell", state: { metadata: { exit: 1 } }, result: { type: "text", value: "FAIL auth.test.ts" } }] },
+    { role: "assistant", content: [{ type: "tool-call", id: "t2", name: "shell", input: { command: "bun test tests/auth.test.ts" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "t2", name: "shell", state: { metadata: { exit: 1 } }, result: { type: "text", value: "FAIL auth.test.ts" } }] },
+  ];
+  const tfCls = classifyEffort({ agent: "build", messages: twoTestFails });
+  expect(tfCls.effort).toBe("xhigh");
+  expect(tfCls.reason).toBe("consecutive-test-failures");
+  expect(tfCls.consecutiveTestFailures).toBe(2);
+
+  // Passing test after failures resets consecutiveTestFailures to 0
+  const recoveredTests = [
+    ...twoTestFails,
+    { role: "assistant", content: [{ type: "tool-call", id: "t3", name: "shell", input: { command: "bun test tests/auth.test.ts" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "t3", name: "shell", state: { metadata: { exit: 0 } }, result: { type: "text", value: "3 pass" } }] },
+  ];
+  expect(classifyEffort({ agent: "build", messages: recoveredTests }).consecutiveTestFailures).toBe(0);
+  expect(classifyEffort({ agent: "build", messages: recoveredTests }).effort).toBe("medium");
+
+  // 4. Multi-file architecture / debugging / security complexity -> high / xhigh
+  const multiFileMsgs = [
+    { role: "user", content: "Refactor authentication across multiple services" },
+    { role: "assistant", content: [{ type: "tool-call", id: "m1", name: "edit", input: { filePath: "src/auth.ts" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "m1", name: "edit", result: { type: "text", value: "ok" } }] },
+    { role: "assistant", content: [{ type: "tool-call", id: "m2", name: "edit", input: { filePath: "src/session.ts" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "m2", name: "edit", result: { type: "text", value: "ok" } }] },
+    { role: "assistant", content: [{ type: "tool-call", id: "m3", name: "edit", input: { filePath: "src/middleware.ts" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "m3", name: "edit", result: { type: "text", value: "ok" } }] },
+  ];
+  const mfCls = classifyEffort({ agent: "build", messages: multiFileMsgs });
+  expect(mfCls.effort).toBe("high");
+  expect(mfCls.modifiedFiles).toBe(3);
+
+  const step1DeepSec = classifyEffort({
+    agent: "build",
+    messages: [{ role: "user", content: "Perform a security audit and architecture redesign across multiple services" }],
+  });
+  expect(step1DeepSec.effort).toBe("xhigh");
+
+  // 5. applyEffortOption emits compact effortHint telemetry and sets reasoningEffort="xhigh"
+  const hints = [];
+  const xhighEv = {
+    agent: "build",
+    model: { providerID: "omniroute", id: "omni-code" },
+    messages: twoTestFails,
+    options: {},
+  };
+  const res = applyEffortOption(xhighEv, { onEffortHint: (h) => hints.push(h) });
+  expect(res?.effort).toBe("xhigh");
+  expect(xhighEv.options.reasoningEffort).toBe("xhigh");
+  expect(xhighEv.effortHint?.effort).toBe("xhigh");
+  expect(xhighEv.effortHint?.escalated).toBe(true);
+  expect(xhighEv.effortHint?.mode).toBe("planner");
+  expect(hints.length).toBe(1);
+
+  // Native Anthropic maps xhigh -> high on wire while keeping xhigh in effortHint telemetry
+  const anthEv = {
+    agent: "build",
+    model: { providerID: "anthropic", id: "claude-sonnet-4-6" },
+    messages: twoTestFails,
+    options: {},
+  };
+  applyEffortOption(anthEv);
+  expect(anthEv.options.effort).toBe("high");
+  expect(anthEv.effortHint?.effort).toBe("xhigh");
+
+  // 6. End-to-end context hook: preserves breakerTripped escalation, emits effortTelemetry, and injects 12-step tail-recitation without mutating ev.system
+  const cfgDir = mkCfgDir("upgrade8", {
+    "zenith-config.json": {
+      version: 1,
+      routingProfile: "free-only",
+      providers: ["omniroute"],
+      localModels: [],
+      paidModels: [],
+      paidActions: [],
+    },
+  });
+  process.env.OPENCODE_CONFIG_DIR = cfgDir;
+  process.env.OPENCODE_NO_SKILL_ROUTER = "1";
+  process.env.OPENCODE_NO_RECALL = "1";
+  process.env.OPENCODE_NO_VISION = "1";
+  process.env.OPENCODE_NO_LINKCHECK = "1";
+  process.env.OPENCODE_NO_ANSWER_CHECK = "1";
+  process.env.OPENCODE_NO_PLAYBOOKS = "1";
+
+  try {
+    const hooks = {};
+    await contextEngine.setup({
+      session: { hook: async (name, fn) => { hooks[name] = fn; }, switchModel: async () => {} },
+    });
+    const shared = _sharedForTest.get(path.resolve(cfgDir));
+    const sysText = "Static cached system prompt prefix";
+    const longMsgs = [
+      { id: "u1", role: "user", content: [{ type: "text", text: "Implement feature X and run tests" }] },
+    ];
+    for (let i = 1; i <= 12; i++) {
+      longMsgs.push({
+        role: "assistant",
+        content: i === 1
+          ? [
+              { type: "tool-call", id: `c${i}`, name: "todowrite", input: { todos: [{ content: "Finish module X", status: "in_progress" }] } },
+            ]
+          : [{ type: "tool-call", id: `c${i}`, name: "read", input: { filePath: `src/f${i}.ts` } }],
+      });
+      longMsgs.push({
+        role: "tool",
+        content: [{ type: "tool-result", id: `c${i}`, name: i === 1 ? "todowrite" : "read", result: { type: "text", value: "ok" } }],
+      });
+    }
+
+    const ev = {
+      sessionID: "ses_eff_tail",
+      agent: "build",
+      model: { providerID: "omniroute", id: "omni-code" },
+      system: [{ type: "text", text: sysText }],
+      messages: longMsgs,
+      options: {},
+    };
+    await hooks.context(ev);
+
+    // System prefix stayed 100% immutable!
+    expect(ev.system[0].text).toBe(sysText);
+    // Tail recitation injected at step 12!
+    const lastToolOut = ev.messages.at(-1).content[0].result.value;
+    expect(lastToolOut).toContain('<active-objectives step="12">');
+    expect(lastToolOut).toContain("Finish module X");
+    // Effort telemetry recorded!
+    expect(ev.effortHint).toBeDefined();
+    expect(shared.effortTelemetry.some((t) => t.sessionID === "ses_eff_tail")).toBe(true);
+  } finally {
+    for (const k of ["OPENCODE_NO_SKILL_ROUTER", "OPENCODE_NO_RECALL", "OPENCODE_NO_VISION", "OPENCODE_NO_LINKCHECK", "OPENCODE_NO_ANSWER_CHECK", "OPENCODE_NO_PLAYBOOKS"]) {
+      delete process.env[k];
+    }
+    process.env.OPENCODE_CONFIG_DIR = SUITE_TMP;
+  }
 });

@@ -1,10 +1,13 @@
-#!/usr/bin/env python3
 """
-AGY Upgraded Memory Engine (L2 / L3 / Archive Hierarchy)
+AGY Upgraded Memory Engine (L2 / L3 / Archive Hierarchy + Bi-Temporal Graph)
 Additive, zero-disruption memory layer for OpenCode.
 """
 
+from __future__ import annotations
+
 import contextlib
+import datetime
+import hashlib
 import html
 import math
 import os
@@ -23,6 +26,12 @@ SECRET_REGEXES = [
 
 VALID_DOMAINS = ["coding", "documents", "media", "images", "academic", "web", "gamedev", "general"]
 VALID_ORIGINS = ["user-statement", "verified-fact", "old-memory-import", "auto-extracted"]
+VALID_MEMORY_KINDS = ("episodic", "semantic", "procedural", "observation")
+
+
+def utc_now_iso() -> str:
+    """Current UTC timestamp in ISO-8601 format."""
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 # Market data goes stale within days (a RAM price tripled in a month in 2026-11), and an agent's
@@ -52,7 +61,7 @@ def calculate_entropy(s: str) -> float:
     if not s or len(s) < 16:
         return 0.0
     prob = [float(s.count(c)) / len(s) for c in dict.fromkeys(list(s))]
-    return -sum([p * math.log(p, 2) for p in prob])
+    return -sum(p * math.log2(p) for p in prob)
 
 def is_secret(text: str) -> bool:
     for pattern in SECRET_REGEXES:
@@ -77,12 +86,83 @@ def connection_scope(db_path: str):
     finally:
         conn.close()
 
-def _embed_now(db_path: str, ids) -> None:
+def _embed_now(db_path: str, ids: list[int]) -> None:
     try:
         import agy_recall
         agy_recall.embed_fact_now(db_path, ids)
-    except Exception:
-        pass
+    except (ImportError, OSError, sqlite3.Error, ValueError):
+        return
+
+
+def ensure_bitemporal_schema(conn: sqlite3.Connection) -> None:
+    """Idempotent bi-temporal & graph-edge migration safe on both fresh and legacy DBs."""
+    c = conn.cursor()
+    has_facts = c.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='facts'"
+    ).fetchone()
+    if has_facts:
+        cols = {row[1] for row in c.execute("PRAGMA table_info(facts)").fetchall()}
+        migrations: list[tuple[str, str]] = [
+            ("valid_from", "TEXT"),
+            ("valid_until", "TEXT"),
+            ("ingested_at", "TEXT"),
+            ("superseded_by", "TEXT"),
+            ("memory_kind", "TEXT DEFAULT 'episodic'"),
+        ]
+        for col_name, col_def in migrations:
+            if col_name not in cols:
+                c.execute(f"ALTER TABLE facts ADD COLUMN {col_name} {col_def}")
+                cols.add(col_name)
+
+        c.execute("CREATE INDEX IF NOT EXISTS idx_facts_valid_until ON facts(valid_until);")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_facts_memory_kind ON facts(memory_kind);")
+
+        now_iso = utc_now_iso()
+        ts_expr = "COALESCE(created_at, ?)" if "created_at" in cols else "?"
+        c.execute(
+            f"UPDATE facts SET valid_from = COALESCE(valid_from, {ts_expr}), "
+            f"ingested_at = COALESCE(ingested_at, {ts_expr}), "
+            "memory_kind = COALESCE(memory_kind, 'episodic') "
+            "WHERE valid_from IS NULL OR ingested_at IS NULL OR memory_kind IS NULL",
+            (now_iso, now_iso),
+        )
+        upd_expr = "COALESCE(updated_at, ?)" if "updated_at" in cols else "?"
+        c.execute(
+            f"UPDATE facts SET valid_until = {upd_expr} "
+            "WHERE superseded_by IS NOT NULL AND valid_until IS NULL",
+            (now_iso,),
+        )
+
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS memory_edges (
+            src_id TEXT NOT NULL,
+            dst_id TEXT NOT NULL,
+            rel_type TEXT NOT NULL DEFAULT 'related_to',
+            weight REAL NOT NULL DEFAULT 1.0,
+            valid_from TEXT,
+            valid_until TEXT
+        );
+    """)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_memory_edges_src ON memory_edges(src_id, valid_until);")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_memory_edges_dst ON memory_edges(dst_id, valid_until);")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_memory_edges_rel ON memory_edges(rel_type);")
+    c.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_edges_unique_active
+        ON memory_edges(src_id, dst_id, rel_type) WHERE valid_until IS NULL;
+    """)
+
+
+def _normalize_title_key(title: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", " ", (title or "").lower())).strip()
+
+
+def _subject_key(title: str, content: str) -> str:
+    """Extract a stable attribute/subject key for contradiction detection."""
+    t_norm = _normalize_title_key(title)
+    if t_norm:
+        return t_norm
+    m = re.match(r"^\s*([a-z0-9][a-z0-9\s_-]{2,40}?)\s*(?::|=|\bis\b|\buses\b|\bruns\b)", (content or "").lower())
+    return re.sub(r"\s+", " ", m.group(1)).strip() if m else ""
 
 
 DEFAULT_STAGE1_ALLOWLIST = [
@@ -128,6 +208,13 @@ class AGYMemoryEngine:
             c.execute("CREATE INDEX IF NOT EXISTS idx_facts_active ON facts(superseded_by, deleted);")
             c.execute("CREATE INDEX IF NOT EXISTS idx_facts_content_hash ON facts(content_hash);")
 
+            # Run bi-temporal & edge migrations before FTS triggers so legacy DBs without FTS don't fail
+            ensure_bitemporal_schema(conn)
+
+            had_fts = c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='facts_fts'"
+            ).fetchone() is not None
+
             # FTS5 full-text search table with BM25 support
             c.execute("""
                 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(
@@ -139,6 +226,8 @@ class AGYMemoryEngine:
                     prefix='2 3 4'
                 );
             """)
+            if not had_fts and c.execute("SELECT 1 FROM facts LIMIT 1").fetchone():
+                c.execute("INSERT INTO facts_fts(facts_fts) VALUES('rebuild');")
 
             # Triggers to keep FTS in sync
             c.execute("""
@@ -198,63 +287,190 @@ class AGYMemoryEngine:
             conn.commit()
 
     def add_fact(self, domain: str, title: str, content: str, origin: str = "user-statement", verified: int = 0,
-                 evidence: str = "") -> int:
+                 evidence: str = "", memory_kind: str = "episodic", valid_from: str | None = None,
+                 auto_supersede: bool = False) -> int:
         if domain not in VALID_DOMAINS:
             raise ValueError(f"Invalid domain '{domain}'. Allowed domains: {VALID_DOMAINS}")
         if origin not in VALID_ORIGINS:
             raise ValueError(f"Origin '{origin}' rejected. Only user statements or verified facts may enter memory.")
+        if memory_kind not in VALID_MEMORY_KINDS:
+            raise ValueError(f"Invalid memory_kind '{memory_kind}'. Allowed: {VALID_MEMORY_KINDS}")
         if is_secret(content) or is_secret(title):
             raise ValueError("Secret or API credential detected! Refusing write to prevent permanent memory leak.")
 
-        import hashlib
         content_hash = hashlib.sha256((title.strip() + "\n" + content.strip()).encode('utf-8')).hexdigest()
+        now_iso = utc_now_iso()
+        vf = valid_from or now_iso
 
         with self._get_connection() as conn:
             c = conn.cursor()
-            c.execute("SELECT id FROM facts WHERE content_hash = ? AND superseded_by IS NULL AND deleted = 0 LIMIT 1",
-                      (content_hash,))
+            c.execute(
+                "SELECT id FROM facts WHERE content_hash = ? AND superseded_by IS NULL "
+                "AND valid_until IS NULL AND deleted = 0 LIMIT 1",
+                (content_hash,),
+            )
             dup = c.fetchone()
             if dup:
                 return dup[0]
             c.execute("""
-                INSERT INTO facts (domain, title, content, content_hash, origin, verified)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (domain, title, content, content_hash, origin, verified))
+                INSERT INTO facts (domain, title, content, content_hash, origin, verified, valid_from, ingested_at, memory_kind)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (domain, title, content, content_hash, origin, verified, vf, now_iso, memory_kind))
             fact_id = c.lastrowid
             if fact_id is None:
                 raise sqlite3.DatabaseError("Missing inserted fact ID")
             c.execute("INSERT INTO audit_log (fact_id, action, details) VALUES (?, 'insert', ?)",
-                      (fact_id, f"Added fact under domain '{domain}' as {origin}"
+                      (fact_id, f"Added fact under domain '{domain}' as {origin} ({memory_kind})"
                                 + (f"; evidence: {evidence[:500]}" if evidence else "")))
             conn.commit()
+        if auto_supersede:
+            self.detect_and_supersede_contradictions(fact_id, domain, title, content)
         _embed_now(self.db_path, [fact_id])
         return fact_id
 
+    def invalidate_memory(self, old_id: int, superseded_by: int | str | None = None,
+                          reason: str = "superseded", valid_until: str | None = None) -> bool:
+        """Non-destructively invalidate a memory by setting valid_until (and optional superseded_by)."""
+        vu = valid_until or utc_now_iso()
+        with self._get_connection() as conn:
+            c = conn.cursor()
+            row = c.execute(
+                "SELECT id, valid_until FROM facts WHERE id = ? AND deleted = 0",
+                (old_id,),
+            ).fetchone()
+            if not row or row["valid_until"] is not None:
+                return False
+            if superseded_by is not None:
+                c.execute(
+                    "UPDATE facts SET valid_until = ?, superseded_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (vu, superseded_by, old_id),
+                )
+                c.execute(
+                    """INSERT OR IGNORE INTO l1_promotion_queue (fact_id, access_count, status, reviewed_at)
+                       SELECT ?, access_count, 'approved', CURRENT_TIMESTAMP FROM l1_promotion_queue
+                       WHERE fact_id = ? AND status = 'approved'""",
+                    (superseded_by, old_id),
+                )
+                c.execute(
+                    "INSERT OR IGNORE INTO memory_edges (src_id, dst_id, rel_type, weight, valid_from) "
+                    "VALUES (?, ?, 'supersedes', 1.0, ?)",
+                    (str(superseded_by), str(old_id), vu),
+                )
+            else:
+                c.execute(
+                    "UPDATE facts SET valid_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (vu, old_id),
+                )
+            details = f"Invalidated ({reason})" + (f"; superseded_by={superseded_by}" if superseded_by is not None else "")
+            c.execute("INSERT INTO audit_log (fact_id, action, details) VALUES (?, 'invalidate', ?)", (old_id, details))
+            conn.commit()
+        _embed_now(self.db_path, [int(old_id)])
+        return True
+
+    def detect_and_supersede_contradictions(self, new_id: int, domain: str, title: str, content: str,
+                                            reason: str = "auto-contradiction") -> list[int]:
+        """Find active facts in the same domain with the same normalized title/subject and differing content,
+        and non-destructively supersede them."""
+        key = _subject_key(title, content)
+        if not key:
+            return []
+        new_norm_content = re.sub(r"\s+", " ", (content or "").strip().lower())
+        superseded_ids: list[int] = []
+        with self._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT id, title, content FROM facts WHERE id != ? AND domain = ? "
+                "AND valid_until IS NULL AND superseded_by IS NULL AND deleted = 0",
+                (new_id, domain),
+            ).fetchall()
+        for r in rows:
+            old_key = _subject_key(r["title"], r["content"])
+            old_norm_content = re.sub(r"\s+", " ", (r["content"] or "").strip().lower())
+            if old_key == key and old_norm_content != new_norm_content and self.invalidate_memory(
+                r["id"], superseded_by=new_id, reason=reason
+            ):
+                superseded_ids.append(r["id"])
+        return superseded_ids
+
+    def add_edge(self, src_id: int | str, dst_id: int | str, rel_type: str = "related_to",
+                 weight: float = 1.0, valid_from: str | None = None) -> None:
+        """Upsert an active directed/weighted edge between two memory nodes."""
+        s_src, s_dst = str(src_id), str(dst_id)
+        if s_src == s_dst:
+            return
+        vf = valid_from or utc_now_iso()
+        with self._get_connection() as conn:
+            c = conn.cursor()
+            existing = c.execute(
+                "SELECT rowid FROM memory_edges WHERE src_id = ? AND dst_id = ? AND rel_type = ? AND valid_until IS NULL",
+                (s_src, s_dst, rel_type),
+            ).fetchone()
+            if existing:
+                c.execute("UPDATE memory_edges SET weight = ? WHERE rowid = ?", (float(weight), existing[0]))
+            else:
+                c.execute(
+                    "INSERT INTO memory_edges (src_id, dst_id, rel_type, weight, valid_from) VALUES (?, ?, ?, ?, ?)",
+                    (s_src, s_dst, rel_type, float(weight), vf),
+                )
+            conn.commit()
+
+    def invalidate_edge(self, src_id: int | str, dst_id: int | str, rel_type: str | None = None) -> int:
+        """Non-destructively close active edge(s) by setting valid_until."""
+        vu = utc_now_iso()
+        with self._get_connection() as conn:
+            c = conn.cursor()
+            if rel_type:
+                c.execute(
+                    "UPDATE memory_edges SET valid_until = ? WHERE src_id = ? AND dst_id = ? AND rel_type = ? AND valid_until IS NULL",
+                    (vu, str(src_id), str(dst_id), rel_type),
+                )
+            else:
+                c.execute(
+                    "UPDATE memory_edges SET valid_until = ? WHERE src_id = ? AND dst_id = ? AND valid_until IS NULL",
+                    (vu, str(src_id), str(dst_id)),
+                )
+            count = c.rowcount
+            conn.commit()
+            return count
+
     def supersede_fact(self, old_id: int, new_domain: str, new_title: str, new_content: str, origin: str = "user-statement", verified: int = 1,
-                       evidence: str = "") -> int:
+                       evidence: str = "", memory_kind: str | None = None) -> int:
         if new_domain not in VALID_DOMAINS:
             raise ValueError(f"Invalid domain '{new_domain}'. Allowed domains: {VALID_DOMAINS}")
         if origin not in VALID_ORIGINS:
             raise ValueError(f"Origin '{origin}' rejected. Allowed origins: {VALID_ORIGINS}")
+        if memory_kind is not None and memory_kind not in VALID_MEMORY_KINDS:
+            raise ValueError(f"Invalid memory_kind '{memory_kind}'. Allowed: {VALID_MEMORY_KINDS}")
         if is_secret(new_content) or is_secret(new_title):
             raise ValueError("Secret detected in new fact content!")
-        import hashlib
         content_hash = hashlib.sha256((new_title.strip() + "\n" + new_content.strip()).encode('utf-8')).hexdigest()
+        now_iso = utc_now_iso()
         with self._get_connection() as conn:
             c = conn.cursor()
-            c.execute("SELECT id FROM facts WHERE id = ? AND superseded_by IS NULL AND deleted = 0", (old_id,))
-            if not c.fetchone():
+            old_row = c.execute(
+                "SELECT id, memory_kind FROM facts WHERE id = ? AND superseded_by IS NULL AND valid_until IS NULL AND deleted = 0",
+                (old_id,),
+            ).fetchone()
+            if not old_row:
                 raise ValueError(f"Active fact id {old_id} not found.")
+            kind = memory_kind or old_row["memory_kind"] or "episodic"
 
             c.execute("""
-                INSERT INTO facts (domain, title, content, content_hash, origin, verified)
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (new_domain, new_title, new_content, content_hash, origin, verified))
+                INSERT INTO facts (domain, title, content, content_hash, origin, verified, valid_from, ingested_at, memory_kind)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (new_domain, new_title, new_content, content_hash, origin, verified, now_iso, now_iso, kind))
             new_id = c.lastrowid
             if new_id is None:
                 raise sqlite3.DatabaseError("Missing replacement fact ID")
 
-            c.execute("UPDATE facts SET superseded_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (new_id, old_id))
+            c.execute(
+                "UPDATE facts SET superseded_by = ?, valid_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (new_id, now_iso, old_id),
+            )
+            c.execute(
+                "INSERT OR IGNORE INTO memory_edges (src_id, dst_id, rel_type, weight, valid_from) "
+                "VALUES (?, ?, 'supersedes', 1.0, ?)",
+                (str(new_id), str(old_id), now_iso),
+            )
             # a core (L1-approved) fact stays core when it is updated: 2026-11-18 the laptop fact (#70 core,
             # #81 core) lost core status at #83, so "No M.2/NVMe slot" stopped going with every request and an
             # SSD purchase answer recommended an NVMe drive the laptop cannot take
@@ -281,18 +497,20 @@ class AGYMemoryEngine:
             return False
 
     def search(self, query: str, domain: str | None = None, limit: int = 5,
-               record_access: bool = True) -> list[dict[str, Any]]:
+               record_access: bool = True, include_historical: bool = False) -> list[dict[str, Any]]:
         """
-        Hybrid recall over active L2 facts: BM25 + embedding cosine fused by
-        reciprocal rank (agy_recall.hybrid_facts). Keyword-only when Ollama is
-        down. Falls back to the legacy store if the database is unreadable.
+        Hybrid recall over active L2 facts: BM25 + embedding cosine + PPR graph boost
+        (agy_recall.hybrid_facts). Keyword-only when Ollama is down. Falls back to the
+        legacy store if the database is unreadable.
         """
         if not re.findall(r'\w{2,}', query):
             return []
         try:
             import agy_recall
             with self._get_connection() as conn:
-                rows = agy_recall.hybrid_facts(conn, query, domain=domain, limit=limit)
+                rows = agy_recall.hybrid_facts(
+                    conn, query, domain=domain, limit=limit, include_historical=include_historical
+                )
                 if record_access and rows:
                     conn.row_factory = sqlite3.Row
                     c = conn.cursor()
@@ -305,7 +523,7 @@ class AGYMemoryEngine:
                             """, (r["id"], r["access_count"] + 1))
                     conn.commit()
                 return rows
-        except Exception:
+        except (ImportError, OSError, sqlite3.Error, ValueError):
             return self._fallback_search(query, limit)
 
     def _fallback_search(self, query: str, limit: int) -> list[dict[str, Any]]:
@@ -332,7 +550,7 @@ class AGYMemoryEngine:
                         "verified": 0
                     })
             return filtered
-        except Exception:
+        except (OSError, sqlite3.Error):
             return []
 
     def format_untrusted_frame(self, results: list[dict[str, Any]]) -> str:
@@ -426,13 +644,11 @@ class AGYMemoryEngine:
                         existing_fact = c.fetchone()
                         if existing_fact:
                             # Map duplicate source ID to existing fact so future runs know it's mapped
-                            try:
+                            with contextlib.suppress(sqlite3.Error):
                                 c.execute("""
                                     INSERT INTO archive_mapping (old_source, old_id, new_fact_id, domain)
                                     VALUES ('basic-memory', ?, ?, 'coding')
                                 """, (old_id, existing_fact[0]))
-                            except Exception:
-                                pass
                             stats["sources"]["basic-memory"]["duplicates"] += 1
                             stats["total_duplicates_skipped"] += 1
                             continue
@@ -501,13 +717,11 @@ class AGYMemoryEngine:
                         c.execute("SELECT id FROM facts WHERE content_hash = ? AND deleted = 0 AND superseded_by IS NULL LIMIT 1", (content_hash,))
                         existing_fact = c.fetchone()
                         if existing_fact:
-                            try:
+                            with contextlib.suppress(sqlite3.Error):
                                 c.execute("""
                                     INSERT INTO archive_mapping (old_source, old_id, new_fact_id, domain)
                                     VALUES ('agent-memory', ?, ?, 'coding')
                                 """, (old_id, existing_fact[0]))
-                            except Exception:
-                                pass
                             stats["sources"]["agent-memory"]["duplicates"] += 1
                             stats["total_duplicates_skipped"] += 1
                             continue
