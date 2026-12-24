@@ -328,9 +328,14 @@ export function applyEffortOption(
     }
   }
 
-  if (ev.model?.providerID === "anthropic") {
+  const pid = String(ev.model?.providerID || "").toLowerCase();
+  if (pid === "anthropic") {
     // Anthropic native `effort` supports low/medium/high (map xhigh -> high for wire safety)
     nextOptions.effort = safeEffort === "xhigh" ? "high" : safeEffort;
+  } else if (pid === "google" || pid === "google-ai-plan" || pid.startsWith("google-")) {
+    // Google / Google AI Ultra Plan APIs reject OpenAI's `reasoningEffort` parameter
+    // ("Unknown parameter 'reasoningEffort'") and manage thinking via native model variants.
+    delete nextOptions.reasoningEffort;
   } else {
     nextOptions.reasoningEffort = safeEffort;
   }

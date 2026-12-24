@@ -14,6 +14,7 @@ const PREFIX_CACHE_PROVIDERS = new Set([
   "openrouter",
   "anthropic",
   "google",
+  "google-ai-plan",
 ]);
 
 const KNOWN_1M_ID = /(?:^|\/)(?:omni-(?!image\b)[\w.-]+|gemini-[\w.-]+|nemotron-3\.5-[\w.-]+)/i;
