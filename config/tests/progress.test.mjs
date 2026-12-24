@@ -287,3 +287,27 @@ test("Coupled workspace + transcript /rewind snapshots outside a git repo (file-
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("restoreCheckpoint safely rejects JSON null session and snapshot files", () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ce-rewind-null-"));
+  const ckptDir = path.join(tmpRoot, "checkpoints");
+  const snapDir = path.join(ckptDir, "snapshots");
+  fs.mkdirSync(snapDir, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(ckptDir, "ses_null.json"), "null");
+    fs.writeFileSync(path.join(snapDir, "snap_null.json"), "null");
+
+    const rSess = restoreCheckpoint("ses_null", { checkpointDir: ckptDir });
+    expect(rSess.ok).toBe(false);
+    expect(rSess.error).toBe("Invalid checkpoint data");
+
+    const rSnap = restoreCheckpoint("snap_null", { checkpointDir: ckptDir });
+    expect(rSnap.ok).toBe(false);
+    expect(rSnap.error).toBe("Invalid checkpoint data");
+
+    // listCheckpoints should also skip null snapshot files without crashing
+    expect(listCheckpoints({ checkpointDir: ckptDir })).toEqual([]);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

@@ -412,6 +412,7 @@ export function listCheckpoints({ checkpointDir, sessionID } = {}) {
     if (!name.endsWith(".json")) continue;
     try {
       const data = JSON.parse(fs.readFileSync(path.join(snapDir, name), "utf8"));
+      if (!data || typeof data !== "object" || Array.isArray(data)) continue;
       if (sessionID && data.sessionID !== sessionID) continue;
       items.push({
         id: data.id,
@@ -439,13 +440,19 @@ export function restoreCheckpoint(id, { checkpointDir, restoreWorkspace = false,
   let ckpt = null;
   const snapPath = path.join(checkpointDir, "snapshots", `${id}.json`);
   const sessionPath = path.join(checkpointDir, `${id}.json`);
+  const isPlainObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
   try {
     if (fs.existsSync(snapPath)) {
-      ckpt = JSON.parse(fs.readFileSync(snapPath, "utf8"));
+      const parsed = JSON.parse(fs.readFileSync(snapPath, "utf8"));
+      if (!isPlainObj(parsed)) return { ok: false, error: "Invalid checkpoint data" };
+      ckpt = parsed;
     } else if (fs.existsSync(sessionPath)) {
       const sess = JSON.parse(fs.readFileSync(sessionPath, "utf8"));
-      if (sess?.latestCheckpointId && fs.existsSync(path.join(checkpointDir, "snapshots", `${sess.latestCheckpointId}.json`))) {
-        ckpt = JSON.parse(fs.readFileSync(path.join(checkpointDir, "snapshots", `${sess.latestCheckpointId}.json`), "utf8"));
+      if (!isPlainObj(sess)) return { ok: false, error: "Invalid checkpoint data" };
+      if (sess.latestCheckpointId && fs.existsSync(path.join(checkpointDir, "snapshots", `${sess.latestCheckpointId}.json`))) {
+        const parsed = JSON.parse(fs.readFileSync(path.join(checkpointDir, "snapshots", `${sess.latestCheckpointId}.json`), "utf8"));
+        if (!isPlainObj(parsed)) return { ok: false, error: "Invalid checkpoint data" };
+        ckpt = parsed;
       } else {
         ckpt = { id, sessionID: id, ...sess };
       }

@@ -167,3 +167,37 @@ test("full SKILL.md body index rescues frontmatter-blind skills and caches by mt
   assert.ok(persisted.skills["alembic-guard"].identifiers.includes("alembic_autogenerate_check"));
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test("Skills tolerates JSON null state files without crashing", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skill-null-json-"));
+  const skDir = path.join(tmpDir, "skills", "null-safe-skill");
+  const stateDir = path.join(tmpDir, "state");
+  fs.mkdirSync(skDir, { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(skDir, "SKILL.md"),
+    "---\nname: null-safe-skill\ndescription: Handles null JSON state cleanly.\n---\n# Null Safe Skill\nUse `null_safe_probe` to verify.\n"
+  );
+  const vecPath = path.join(stateDir, "vec.json");
+  const exPath = path.join(stateDir, "examples.json");
+  const learnedPath = path.join(stateDir, "learned.json");
+  fs.writeFileSync(vecPath, "null");
+  fs.writeFileSync(exPath, "null");
+  fs.writeFileSync(learnedPath, "null");
+
+  try {
+    const sk = new Skills({
+      skillsDirs: [path.join(tmpDir, "skills")],
+      routesPath: path.join(tmpDir, "no-routes.json"),
+      vectorCache: vecPath,
+      examplesPath: exPath,
+      learnedPath,
+      bodyIndexPath: path.join(stateDir, "body.json"),
+    });
+    const res = await sk.select("run null_safe_probe now", { sessionID: "null1" });
+    assert.ok(Array.isArray(res.inject) && Array.isArray(res.hint));
+    assert.equal(sk.learn("null-safe-skill", "run null_safe_probe on my project"), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

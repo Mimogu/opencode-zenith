@@ -512,6 +512,52 @@ class TestZenithRace(unittest.TestCase):
             ).stdout.strip()
             self.assertIn(preserved, branches)
 
+    def test_ungitignored_env_is_never_staged_committed_or_leaked_in_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            _init_git_repo(repo)
+
+            # Intentionally NO .gitignore for .env
+            (repo / ".env").write_text("TOP_SECRET_API_KEY=sk-live-do-not-leak-9999\n", encoding="utf-8")
+            (repo / "app.py").write_text("def val():\n    return 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "app.py"], cwd=str(repo), check=True)
+            subprocess.run(["git", "commit", "-m", "Add app.py"], cwd=str(repo), check=True, capture_output=True)
+
+            env_seen_in_wt: list[bool] = []
+            critic_prompts: list[str] = []
+
+            def mock_worker(model, prompt, wt_dir, env, timeout):
+                env_seen_in_wt.append((wt_dir / ".env").exists())
+                (wt_dir / "app.py").write_text("def val():\n    return 2\n", encoding="utf-8")
+                return subprocess.CompletedProcess(["mock"], 0, stdout="{}", stderr="")
+
+            def mock_critic(critic_model, critic_prompt, repo_dir, timeout):
+                critic_prompts.append(critic_prompt)
+                payload = {"winner": "cand-1", "scores": {"cand-1": 90, "cand-2": 80}, "reasoning": "ok"}
+                return subprocess.CompletedProcess(["mock"], 0, stdout=json.dumps(payload), stderr="")
+
+            result = zenith_race.run_race(
+                repo_dir=repo,
+                prompt="Return 2 from val()",
+                verify_cmd="python3 -c 'import app; assert app.val() == 2'",
+                models=["prov/m1", "prov/m2"],
+                critic_model="prov/critic",
+                apply_winner=False,
+                worker_fn=mock_worker,
+                critic_fn=mock_critic,
+            )
+
+            self.assertTrue(result["ok"])
+            self.assertTrue(all(env_seen_in_wt))
+            self.assertEqual(len(critic_prompts), 1)
+            self.assertNotIn("TOP_SECRET_API_KEY", critic_prompts[0])
+            self.assertNotIn("sk-live-do-not-leak-9999", critic_prompts[0])
+            for cand in result["candidates"]:
+                self.assertIn("app.py", cand["diff"])
+                self.assertNotIn(".env", cand["diff"])
+                self.assertNotIn("TOP_SECRET_API_KEY", cand["diff"])
+
 
 if __name__ == "__main__":
     unittest.main()

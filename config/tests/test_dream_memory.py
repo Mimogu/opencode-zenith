@@ -425,6 +425,78 @@ class ObsidianVaultRoundtripAndConsolidateTest(unittest.TestCase):
                 row = con.execute("SELECT content FROM facts WHERE id = ?", (id1,)).fetchone()
                 self.assertIn("Manual prose appended below links.", row[0])
 
+    def test_binary_non_utf8_md_file_skipped_on_import_and_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = eng_mod.AGYMemoryEngine(tmp)
+            vault_dir = os.path.join(tmp, "memory-vault")
+            os.makedirs(os.path.join(vault_dir, "decisions"), exist_ok=True)
+            # Corrupt binary .md file
+            (Path(vault_dir) / "decisions" / "corrupt-binary.md").write_bytes(b"\xff\xfe\x00\x80")
+            # Valid sibling note
+            (Path(vault_dir) / "decisions" / "valid-note.md").write_text(
+                "---\nkind: semantic\nscope: coding\n---\n\n"
+                "# Valid Sibling Note\n\nAlways validate UTF-8 decoding in vault scans.\n",
+                encoding="utf-8",
+            )
+
+            buf_imp = io.StringIO()
+            with redirect_stdout(buf_imp):
+                rc_imp = dream_mod.main(["--db", eng.db_path, "--vault", vault_dir, "--import", "--json"])
+            self.assertEqual(rc_imp, 0)
+            imp_stats = json.loads(buf_imp.getvalue())
+            self.assertEqual(imp_stats["created"], 1)
+            self.assertGreaterEqual(imp_stats["skipped"], 1)
+
+            buf_exp = io.StringIO()
+            with redirect_stdout(buf_exp):
+                rc_exp = dream_mod.main(["--db", eng.db_path, "--vault", vault_dir, "--export", "--json"])
+            self.assertEqual(rc_exp, 0)
+
+    def test_newly_imported_unembedded_active_note_recallable_when_qvec_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = eng_mod.AGYMemoryEngine(tmp)
+            vault_dir = os.path.join(tmp, "memory-vault")
+            os.makedirs(os.path.join(vault_dir, "architecture"), exist_ok=True)
+
+            # Seed one embedded fact so scored[] is non-empty when qvec is provided
+            existing_id = eng.add_fact(
+                "coding",
+                "Existing embedded fact",
+                "Standard baseline service running on localhost",
+                origin="verified-fact",
+                verified=1,
+                memory_kind="semantic",
+            )
+            with closing(sqlite3.connect(eng.db_path)) as con:
+                recall_mod.ensure_schema(con)
+                qvec = [1.0, 0.0, 0.0, 0.0]
+                con.execute(
+                    "INSERT INTO fact_vectors(fact_id, model, hash, vec) VALUES (?,?,?,?)",
+                    (existing_id, recall_mod.EMBED_MODEL, "h_existing", recall_mod.pack(qvec)),
+                )
+                con.commit()
+
+            # Import a brand-new Obsidian note (no row in fact_vectors yet -> cos is None)
+            (Path(vault_dir) / "architecture" / "quantum-cache.md").write_text(
+                "---\nkind: semantic\nscope: coding\n---\n\n"
+                "# Quantum Cache Protocol\n\nQuantum cache protocol uses deterministic ring hashing.\n",
+                encoding="utf-8",
+            )
+            imp = dream_mod.import_vault(eng.db_path, vault_dir)
+            self.assertEqual(imp["created"], 1)
+
+            with closing(sqlite3.connect(eng.db_path)) as con:
+                hits = recall_mod.hybrid_facts(
+                    con,
+                    "quantum cache protocol ring hashing",
+                    qvec=qvec,
+                    include_historical=False,
+                    use_ppr=False,
+                    limit=5,
+                )
+                titles = [r["title"] for r in hits]
+                self.assertIn("Quantum Cache Protocol", titles)
+
 
 if __name__ == "__main__":
     unittest.main()

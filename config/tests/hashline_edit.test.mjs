@@ -336,4 +336,54 @@ print("unreachable")
     expect(delRes.output).toContain("PermissionError");
     expect(fs.existsSync(victim)).toBe(true);
   });
+
+  test("CPython sys.addaudithook blocks all 7 shell/C-API breakouts with zero files created", async () => {
+    const breakouts = [
+      {
+        name: "os.system",
+        target: path.join(tmpDir, "pwn_os_system.txt"),
+        code: (p) => `import os; os.system("touch " + ${JSON.stringify(p)})`,
+      },
+      {
+        name: "subprocess.run",
+        target: path.join(tmpDir, "pwn_subprocess.txt"),
+        code: (p) => `import subprocess; subprocess.run(["touch", ${JSON.stringify(p)}])`,
+      },
+      {
+        name: "os.popen",
+        target: path.join(tmpDir, "pwn_popen.txt"),
+        code: (p) => `import os; os.popen("touch " + ${JSON.stringify(p)}).read()`,
+      },
+      {
+        name: "os.open(O_WRONLY|O_CREAT)",
+        target: path.join(tmpDir, "pwn_os_open.txt"),
+        code: (p) => `import os; fd = os.open(${JSON.stringify(p)}, os.O_WRONLY | os.O_CREAT, 0o600); os.write(fd, b"x"); os.close(fd)`,
+      },
+      {
+        name: "io.FileIO('w')",
+        target: path.join(tmpDir, "pwn_fileio.txt"),
+        code: (p) => `import io; io.FileIO(${JSON.stringify(p)}, "w").write(b"x")`,
+      },
+      {
+        name: "_io.open('w')",
+        target: path.join(tmpDir, "pwn_c_io_open.txt"),
+        code: (p) => `import _io; _io.open(${JSON.stringify(p)}, "w").write("x")`,
+      },
+      {
+        name: "exec(__import__('subprocess').run(...))",
+        target: path.join(tmpDir, "pwn_exec_subprocess.txt"),
+        code: (p) => `exec("__import__('subprocess').run(['touch', " + repr(${JSON.stringify(p)}) + "])")`,
+      },
+    ];
+
+    for (const b of breakouts) {
+      const res = await runRlmAnalyze({
+        targetPath: tmpDir,
+        code: b.code(b.target),
+      });
+      expect(res.ok).toBe(false);
+      expect(res.output).toContain("PermissionError");
+      expect(fs.existsSync(b.target)).toBe(false);
+    }
+  });
 });

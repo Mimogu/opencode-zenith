@@ -777,6 +777,9 @@ def hybrid_facts(con: sqlite3.Connection, query: str, domain: str | None = None,
             if is_hist_unembedded and (fid in strong or fid in kw_ids):
                 fused_filtered[fid] = s
                 continue
+            if cos_val is None and fid in strong:
+                fused_filtered[fid] = s
+                continue
             if (cos_val or 0.0) >= max(FACT_MIN_COS - (relief if fid in strong else 0.0), best - FACT_REL_GAP):
                 fused_filtered[fid] = s
         fused = fused_filtered

@@ -369,7 +369,8 @@ function formatEditErrors(filePath, errors) {
 }
 
 // Read-only Python wrapper for MIT RLM-style programmatic analysis.
-// Blocks file-write modes and destructive stdlib fs mutations in-process while allowing full read-only analysis.
+// Blocks file-write modes, destructive stdlib fs mutations, and process spawning at both
+// Python API level (friendly errors) and CPython C-runtime level (sys.addaudithook).
 const RLM_PYTHON_WRAPPER = `
 import builtins, io, os, pathlib, shutil, sys
 
@@ -399,9 +400,53 @@ for _attr in ("write_text", "write_bytes", "unlink", "rmdir", "mkdir", "rename",
     if hasattr(pathlib.Path, _attr):
         setattr(pathlib.Path, _attr, _blocked(f"Path.{_attr}"))
 
+_BLOCKED_AUDIT_EVENTS = frozenset({
+    "subprocess.Popen",
+    "os.system",
+    "os.posix_spawn",
+    "os.exec",
+    "os.fork",
+    "os.forkpty",
+    "pty.fork",
+    "os.remove",
+    "os.unlink",
+    "os.rename",
+    "os.mkdir",
+    "os.rmdir",
+    "os.chmod",
+    "os.chown",
+    "os.truncate",
+    "os.symlink",
+    "os.link",
+    "shutil.rmtree",
+    "shutil.move",
+    "shutil.copyfile",
+    "shutil.copytree",
+})
+_OS_WRITE_MASK = (
+    getattr(os, "O_WRONLY", 0)
+    | getattr(os, "O_RDWR", 0)
+    | getattr(os, "O_CREAT", 0)
+    | getattr(os, "O_APPEND", 0)
+    | getattr(os, "O_TRUNC", 0)
+)
+
+def _zenith_audit(event, args):
+    if event in _BLOCKED_AUDIT_EVENTS or event.startswith("winreg."):
+        raise PermissionError(f"rlm_analyze is read-only: {event} is blocked")
+    if event == "open":
+        mode = args[1] if len(args) > 1 else None
+        flags = args[2] if len(args) > 2 else None
+        if isinstance(mode, str) and any(ch in mode for ch in _WRITE_FLAGS):
+            raise PermissionError("rlm_analyze is read-only")
+        if isinstance(flags, int) and (flags & _OS_WRITE_MASK):
+            raise PermissionError("rlm_analyze is read-only")
+
 TARGET_PATH = os.environ.get("RLM_TARGET_PATH", "")
 _code = os.environ.get("RLM_CODE", "")
-exec(compile(_code, "<rlm_analyze>", "exec"), {"__name__": "__main__", "TARGET_PATH": TARGET_PATH})
+_compiled = compile(_code, "<rlm_analyze>", "exec")
+sys.addaudithook(_zenith_audit)
+exec(_compiled, {"__name__": "__main__", "TARGET_PATH": TARGET_PATH})
 `;
 
 /**

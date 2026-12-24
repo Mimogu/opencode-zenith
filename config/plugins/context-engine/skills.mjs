@@ -387,7 +387,15 @@ export class Skills {
   }
 
   loadVectors() {
-    const read = (p) => { try { return p ? JSON.parse(fs.readFileSync(p, "utf-8")) : {}; } catch { return {}; } };
+    const read = (p) => {
+      if (!p) return {};
+      try {
+        const parsed = JSON.parse(fs.readFileSync(p, "utf-8"));
+        return !parsed || typeof parsed !== "object" || Array.isArray(parsed) ? {} : parsed;
+      } catch {
+        return {};
+      }
+    };
     const cached = read(this.vectorCache);
     this.examples = read(this.examplesPath);
     this.learned = read(this.learnedPath);
@@ -425,7 +433,14 @@ export class Skills {
   learn(id, prompt) {
     const p = String(prompt || "").replace(/\s+/g, " ").trim();
     if (!this.learnedPath || !this.meta.has(id) || p.length < 12 || p.length > 400) return false;
-    const db = (() => { try { return JSON.parse(fs.readFileSync(this.learnedPath, "utf-8")); } catch { return {}; } })();
+    const db = (() => {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(this.learnedPath, "utf-8"));
+        return !parsed || typeof parsed !== "object" || Array.isArray(parsed) ? {} : parsed;
+      } catch {
+        return {};
+      }
+    })();
     const list = db[id] || [];
     if (list.includes(p)) return false;
     db[id] = [...list, p].slice(-8);

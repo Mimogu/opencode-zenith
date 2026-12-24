@@ -1739,13 +1739,17 @@ def run_mutation_test(
         _purge_pycache_for(file_path)
 
     total = len(mutants)
-    kill_score = (killed / total * 100.0) if total > 0 else 100.0
-    if kill_score >= 80.0:
-        quality = "STRONG"
-    elif kill_score >= 50.0:
-        quality = "MODERATE"
+    if total == 0:
+        kill_score = 0.0
+        quality = "NO_MUTANTS"
     else:
-        quality = "WEAK_OR_VACUOUS"
+        kill_score = killed / total * 100.0
+        if kill_score >= 80.0:
+            quality = "STRONG"
+        elif kill_score >= 50.0:
+            quality = "MODERATE"
+        else:
+            quality = "WEAK_OR_VACUOUS"
 
     return {
         "file": str(file_path),

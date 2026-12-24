@@ -447,6 +447,31 @@ class TestMutationTester(unittest.TestCase):
             self.assertFalse(stale_pyc.exists())
             self.assertEqual(list(pycache.glob("guard*.pyc")), [])
 
+    def test_zero_mutants_reports_no_mutants_quality_and_zero_score(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "constants.py"
+            target.write_text('GREETING = "hello"\n', encoding="utf-8")
+            test_file = root / "test_constants.py"
+            test_file.write_text(
+                "import unittest\n"
+                "import constants\n"
+                "class ConstTest(unittest.TestCase):\n"
+                "    def test_greeting(self):\n"
+                "        self.assertEqual(constants.GREETING, 'hello')\n",
+                encoding="utf-8",
+            )
+
+            res = ze.run_mutation_test(
+                file_path=target,
+                test_cmd=f"{sys.executable} -m unittest test_constants.py",
+                cwd=root,
+            )
+            self.assertTrue(res["baseline_passed"])
+            self.assertEqual(res["total_mutants"], 0)
+            self.assertEqual(res["kill_score"], 0.0)
+            self.assertEqual(res["quality"], "NO_MUTANTS")
+
 
 if __name__ == "__main__":
     unittest.main()

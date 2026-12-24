@@ -25,7 +25,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-OPENCODE_CONFIG_DIR = Path.home() / ".config" / "opencode"
+OPENCODE_CONFIG_DIR = (
+    Path(os.environ["OPENCODE_CFG_DIR"]).expanduser()
+    if os.environ.get("OPENCODE_CFG_DIR")
+    else Path.home() / ".config" / "opencode"
+)
 
 WorkerFn = Callable[[str, str, Path, dict[str, str], int], subprocess.CompletedProcess[str]]
 CriticFn = Callable[[str, str, Path, int], subprocess.CompletedProcess[str]]
@@ -362,6 +366,7 @@ def run_candidate(
     verify_cmd: str,
     timeout: int,
     worker_fn: WorkerFn,
+    excluded_paths: list[str] | None = None,
 ) -> CandidateResult:
     res = CandidateResult(
         candidate_id=candidate_id,
@@ -411,8 +416,13 @@ def run_candidate(
 
     res.runtime_sec = round(time.monotonic() - t0, 2)
 
-    # Stage all changes in worktree so git diff includes new files, and commit on candidate branch
-    git_run(["add", "-A"], cwd=worktree_dir)
+    # Stage all changes in worktree (excluding copied .worktreeinclude / .env secrets)
+    # so git diff includes new files without ever staging or leaking copied secrets.
+    add_args = ["add", "-A", "--", "."]
+    for rel in excluded_paths or ():
+        norm = Path(rel).as_posix()
+        add_args.append(f":(exclude){norm}")
+    git_run(add_args, cwd=worktree_dir)
     diff_proc = git_run(["diff", "--cached", "HEAD"], cwd=worktree_dir)
     res.diff = diff_proc.stdout
     res.diff_lines = count_diff_lines(res.diff)
@@ -544,7 +554,7 @@ def run_race(
     preserved_branches: set[str] = set()
 
     try:
-        specs: list[tuple[str, str, str, Path, int]] = []
+        specs: list[tuple[str, str, str, Path, int, list[str]]] = []
         for idx, model in enumerate(chosen_models, start=1):
             cid = f"cand-{idx}"
             branch = f"zenith-race/{run_id}/{cid}"
@@ -555,8 +565,8 @@ def run_race(
             if add_proc.returncode != 0:
                 raise RuntimeError(f"Failed to create worktree {wt_dir}: {add_proc.stderr.strip()}")
             created_worktrees.append((wt_dir, branch))
-            copy_worktree_includes(repo_dir, wt_dir)
-            specs.append((cid, model, branch, wt_dir, port_offset))
+            copied = copy_worktree_includes(repo_dir, wt_dir)
+            specs.append((cid, model, branch, wt_dir, port_offset, copied))
 
         candidates: list[CandidateResult] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(specs)) as pool:
@@ -572,8 +582,9 @@ def run_race(
                     verify_cmd,
                     timeout,
                     worker_fn,
+                    copied,
                 )
-                for cid, model, branch, wt_dir, port_offset in specs
+                for cid, model, branch, wt_dir, port_offset, copied in specs
             ]
             for fut in futs:
                 candidates.append(fut.result())

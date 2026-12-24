@@ -395,7 +395,7 @@ def export_vault(db_path: str, vault_path: str, dry_run: bool = False) -> dict[s
                 fid = meta.get("fact_id")
                 if isinstance(fid, int):
                     existing_by_fact_id[fid] = md_file
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 continue
 
     file_map: dict[int, tuple[str, str]] = {}
@@ -433,7 +433,7 @@ def export_vault(db_path: str, vault_path: str, dry_run: bool = False) -> dict[s
                 if cur_body_hash == db_hash and cur_meta.get("valid_until") == f.get("valid_until") and cur_meta.get("kind") == (f.get("memory_kind") or "episodic"):
                     stats["unchanged"] += 1
                     continue
-            except OSError:
+            except (OSError, UnicodeDecodeError):
                 pass
 
         kind = f.get("memory_kind") or "episodic"
@@ -574,7 +574,11 @@ def import_vault(db_path: str, vault_path: str, dry_run: bool = False) -> dict[s
             if md_file.name == "00-index.md" or any(p.startswith(".") for p in md_file.relative_to(vault_dir).parts):
                 continue
             stats["scanned"] += 1
-            raw = md_file.read_text(encoding="utf-8")
+            try:
+                raw = md_file.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                stats["skipped"] += 1
+                continue
             meta, title, content = parse_markdown_note(raw)
             if meta.get("kind") == "index" or str(meta.get("id", "")).startswith("ep-"):
                 stats["skipped"] += 1
