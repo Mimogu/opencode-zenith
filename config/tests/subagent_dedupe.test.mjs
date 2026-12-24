@@ -43,3 +43,23 @@ test("review 2026-11-18: same long preamble but a different image or file runs; 
   expect(decide({ ...sub("s5", "Summarise the report"), id: "c2" })).toBeNull();
   expect(decide({ ...sub("s5", "Summarise the report"), id: "c3" })).not.toBeNull();
 });
+
+test("hashline_edit & apply_patch reset dedupe; circular/BigInt inputs and null cfg do not throw", async () => {
+  const { routeChild } = await import("../plugins/subagent-dedupe/index.js");
+  // hashline_edit and apply_patch count as changes
+  expect(decide(sub("s6", "Review auth.js"))).toBeNull();
+  decide({ tool: "hashline_edit", sessionID: "s6", input: { file_path: "/x/auth.js" } });
+  expect(decide(sub("s6", "Review auth.js"))).toBeNull();
+  expect(decide(sub("s6", "Review auth.js"))).not.toBeNull();
+  decide({ tool: "apply_patch", sessionID: "s6", input: { patchText: "*** Update File: /x/auth.js" } });
+  expect(decide(sub("s6", "Review auth.js"))).toBeNull();
+
+  // Circular object + BigInt in input never throw
+  const circ = { agent: "vision", prompt: "Inspect circular", count: 42n };
+  circ.self = circ;
+  expect(decide({ tool: "subagent", sessionID: "s7", input: circ })).toBeNull();
+  expect(decide({ tool: "subagent", sessionID: "s7", input: circ })).toContain("Not started again");
+
+  // routeChild with null cfg does not throw
+  expect(() => routeChild({ tool: "subagent", input: { agent: "explorer", prompt: "hi" } }, null)).not.toThrow();
+});

@@ -314,6 +314,26 @@ export function applyHashlineEdits(content, edits) {
     }
   }
 
+  // Reject insert_after whose anchor falls inside a delete_range or replace_range in the same batch.
+  const ranges = mutating.filter((e) => e.op === "delete_range" || e.op === "replace_range");
+  const inserts = validated.filter((e) => e.op === "insert_after");
+  for (const ins of inserts) {
+    for (const rng of ranges) {
+      if (ins.startLine >= rng.startLine && ins.startLine <= rng.endLine) {
+        return {
+          ok: false,
+          content: String(content ?? ""),
+          errors: [
+            {
+              index: ins.index,
+              error: `Overlapping edits: insert_after edit #${ins.index} (anchor line ${ins.startLine}) falls inside ${rng.op} edit #${rng.index} (lines ${rng.startLine}-${rng.endLine}).`,
+            },
+          ],
+        };
+      }
+    }
+  }
+
   // Sort bottom-up (descending sortKey; stable tie-break by original index descending for multiple insert_after on same line).
   const ordered = [...validated].sort((a, b) => b.sortKey - a.sortKey || b.index - a.index);
   const nextLines = [...lines];
@@ -340,16 +360,20 @@ export function applyHashlineEdits(content, edits) {
 
 /** Write file atomically via temp file in same directory + rename. */
 export function writeFileAtomic(filePath, content) {
-  const dir = path.dirname(filePath);
-  const base = path.basename(filePath);
+  const target = fs.existsSync(filePath) ? fs.realpathSync(filePath) : filePath;
+  if (fs.existsSync(target)) {
+    fs.accessSync(target, fs.constants.W_OK);
+  }
+  const dir = path.dirname(target);
+  const base = path.basename(target);
   const tmpPath = path.join(dir, `.${base}.hashline-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`);
   let mode;
   try {
-    mode = fs.statSync(filePath).mode & 0o777;
+    mode = fs.statSync(target).mode & 0o777;
   } catch {}
   try {
     fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode });
-    fs.renameSync(tmpPath, filePath);
+    fs.renameSync(tmpPath, target);
   } catch (err) {
     try { fs.unlinkSync(tmpPath); } catch {}
     throw err;

@@ -197,7 +197,23 @@ test("Skills tolerates JSON null state files without crashing", async () => {
     const res = await sk.select("run null_safe_probe now", { sessionID: "null1" });
     assert.ok(Array.isArray(res.inject) && Array.isArray(res.hint));
     assert.equal(sk.learn("null-safe-skill", "run null_safe_probe on my project"), true);
+    // Coerces null/undefined/number text without throwing
+    const resNull = await sk.select(null, { sessionID: "null2" });
+    assert.deepEqual(resNull, { inject: [], hint: [], scored: [] });
+    const resNum = await sk.select(12345, { sessionID: "null3" });
+    assert.ok(Array.isArray(resNum.inject));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("router caches explicit regexes and caps regex scan on 50KB prompts (<25ms)", () => {
+  const bigPrompt = "use the xlsx skill to build a budget spreadsheet. " + "lorem ipsum dolor sit amet ".repeat(2000);
+  // Warm up index.kw & WeakMap cache
+  route("warmup prompt", idx, "build");
+  const t0 = performance.now();
+  const hits = route(bigPrompt, idx, "build");
+  const ms = performance.now() - t0;
+  assert.ok(hits.some((h) => h.id === "xlsx"));
+  assert.ok(ms < 25, `50KB prompt routing took ${ms.toFixed(1)}ms (expected <25ms)`);
 });

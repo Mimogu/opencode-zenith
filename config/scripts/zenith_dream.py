@@ -278,6 +278,10 @@ def _open_db(db_path: str) -> sqlite3.Connection:
 # ------------------------------------------------------------------ export
 
 
+def _strip_updated_at(text: str) -> str:
+    return re.sub(r"^updated_at:.*$", "", text, count=1, flags=re.MULTILINE)
+
+
 def _render_index(
     vault_dir: Path,
     facts: list[dict[str, Any]],
@@ -513,9 +517,19 @@ def export_vault(db_path: str, vault_path: str, dry_run: bool = False) -> dict[s
             ep_path.write_text(rendered, encoding="utf-8")
         stats["episodes_exported"] += 1
 
+    index_path = vault_dir / "00-index.md"
     index_md = _render_index(vault_dir, facts, file_map, episode_links)
     if not dry_run:
-        (vault_dir / "00-index.md").write_text(index_md, encoding="utf-8")
+        should_write = True
+        if index_path.exists():
+            try:
+                existing_index = index_path.read_text(encoding="utf-8")
+                if _strip_updated_at(existing_index) == _strip_updated_at(index_md):
+                    should_write = False
+            except (OSError, UnicodeDecodeError):
+                pass
+        if should_write:
+            index_path.write_text(index_md, encoding="utf-8")
 
     return stats
 

@@ -113,6 +113,7 @@ function analyzePairs(messages) {
     const m = messages[msgIdx];
     if (m?.role === "assistant") stepNum++;
     for (const p of parts(m)) {
+      if (!p || typeof p !== "object") continue;
       if (m.role === "assistant" && p.type === "tool-call") {
         if (p.id) {
           calls.set(p.id, calls.has(p.id) ? null : { call: p, epoch, callMsgIdx: msgIdx, stepNum });
@@ -147,10 +148,11 @@ function analyzePairs(messages) {
   return { succeeded, failedShells };
 }
 
-function duplicates(pairs) {
+function duplicates(pairs, end = Infinity) {
   const seen = new Map();
   const duplicate = new Set();
-  for (const [result, { call, epoch }] of pairs) {
+  for (const [result, { call, epoch, callMsgIdx, resMsgIdx }] of pairs) {
+    if (callMsgIdx >= end || resMsgIdx >= end) continue;
     if (!call.input || result.result.value.length < 200) continue;
     if (
       !["read", "grep", "glob", "list"].includes(call.name) &&
@@ -308,7 +310,7 @@ export function prune(
 
   if (end > 0) {
     const { succeeded: pairs, failedShells } = analyzePairs(messages);
-    const repeated = duplicates(pairs);
+    const repeated = duplicates(pairs, end);
     const staleReads = findStaleReadsInPrefix(pairs, end);
 
     let maxSucceededMsgIdxInPrefix = -1;
@@ -323,13 +325,14 @@ export function prune(
       if (!parts(m).length) continue;
       let changed = false;
       const content = m.content.flatMap((p) => {
+        if (!p || typeof p !== "object") return [p];
         if (
           m.role === "assistant" &&
           p.type === "reasoning" &&
           typeof p.text === "string" &&
           Object.keys(p).every((k) => k === "type" || k === "text")
         ) {
-          const drop = m.content.some((x) => x.type !== "reasoning");
+          const drop = m.content.some((x) => x && x.type !== "reasoning");
           const text = drop ? "" : `${p.text.slice(0, 300)} [earlier reasoning shortened]`;
           if (text.length < p.text.length) {
             stats.reasoning++;
@@ -396,7 +399,7 @@ export function supersedeSystemCatalog(system, messages) {
   if (
     !Array.isArray(system) ||
     !Array.isArray(messages) ||
-    !messages.some((m) => m?.role === "system" && parts(m).some((p) => p.text?.startsWith(catalog)))
+    !messages.some((m) => m?.role === "system" && parts(m).some((p) => p?.text?.startsWith(catalog)))
   ) {
     return 0;
   }

@@ -518,3 +518,82 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("auto-failover defensive guards: missingKeyModels non-array, null ev in model.resolve/retry, and errText body matching", async () => {
+  const fs = await import("fs");
+  const os = await import("os");
+  const path = await import("path");
+  const { default: plugin, missingKeyModels } = await import("../plugins/auto-failover/index.js");
+
+  // missingKeyModels guards non-array models
+  expect(missingKeyModels("openai/gpt-5", null)).toEqual([]);
+  expect(missingKeyModels("openai/gpt-5", undefined)).toEqual([]);
+  expect(missingKeyModels("openai/gpt-5", "not-an-array")).toEqual([]);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-guards-"));
+  const prevConfigDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = dir;
+  process.env.OPENCODE_NO_GATEWAY_WAKE = "1";
+  try {
+    fs.writeFileSync(path.join(dir, "zenith-config.json"), JSON.stringify({
+      version: 1,
+      routingProfile: "free-only",
+      providers: ["opencode", "omniroute"],
+      localModels: [],
+      paidModels: [],
+      paidActions: [],
+    }));
+    fs.writeFileSync(path.join(dir, "ladders.json"), JSON.stringify({
+      categories: { build: ["omniroute/openrouter/a:free", "opencode/b-free"] },
+    }));
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), JSON.stringify({}));
+
+    const hooks = new Map();
+    const switched = [];
+    await plugin.setup({
+      session: {
+        hook: (name, fn) => hooks.set(name, fn),
+        switchModel: async (x) => switched.push(x),
+        context: async () => [],
+      },
+    });
+
+    // experimental.model.resolve with null/undefined ev or missing ev.model never throws
+    await expect(hooks.get("experimental.model.resolve")(null)).resolves.toBeUndefined();
+    await expect(hooks.get("experimental.model.resolve")({})).resolves.toBeUndefined();
+
+    // retry hook with null event never throws in catch block
+    await expect(hooks.get("retry")(null)).resolves.toBeUndefined();
+
+    // retry hook matches isStall / isConnRefused / isMissingKey in error.response.body (errText)
+    const stallDec = { retry: false, delay: 999 };
+    await hooks.get("retry")({
+      sessionID: "ses_body_stall",
+      agent: "build",
+      attempt: 1,
+      model: { providerID: "omniroute", id: "openrouter/a:free" },
+      error: { status: 0, message: "Upstream error", response: { body: "SSE read timed out while streaming" } },
+      decision: stallDec,
+    });
+    expect(stallDec.retry).toBe(true);
+    expect(stallDec.delay).toBe(1000);
+
+    const connDec = { retry: false, delay: 999 };
+    await hooks.get("retry")({
+      sessionID: "ses_body_conn",
+      agent: "build",
+      attempt: 1,
+      model: { providerID: "omniroute", id: "openrouter/a:free" },
+      error: { status: 0, message: "Fetch failed", response: { body: "ECONNREFUSED 127.0.0.1:20128" } },
+      decision: connDec,
+    });
+    expect(switched.length).toBe(1);
+    expect(switched[0].model).toEqual({ providerID: "opencode", id: "b-free" });
+    expect(connDec.retry).toBe(true);
+  } finally {
+    delete process.env.OPENCODE_NO_GATEWAY_WAKE;
+    if (prevConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevConfigDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

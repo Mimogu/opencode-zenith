@@ -94,3 +94,30 @@ test("review 2026-11-18: wrappers (env, nohup, timeout, setsid, xargs, nice -n) 
   for (const [cmd, kind, want] of cases) expect(shellPaths(cmd)[kind]).toContain(want);
   expect(shellPaths("ls | grep conf").deleted).toEqual([]);
 });
+
+test("unbalanced '[' in glob does not throw SyntaxError and onTool backs up real symlink target contents", async () => {
+  const { shellPaths, onTool } = await import("../plugins/undo-guard/index.js");
+  // Unbalanced '[' in filename should never throw SyntaxError
+  expect(() => shellPaths(`rm -f ${dir}/file[unbalanced.conf`)).not.toThrow();
+  const bracketFile = path.join(dir, "file[unbalanced.conf");
+  fs.writeFileSync(bracketFile, "bracket-content\n");
+  expect(rmTargets(`rm -f ${bracketFile}`)).toEqual([bracketFile]);
+
+  // Symlink in protected dir: onTool should back up real target's contents, not a symlink
+  const realDir = fs.mkdtempSync(path.join(os.tmpdir(), "undo-symlink-real-"));
+  const realTarget = path.join(realDir, "real.conf");
+  fs.writeFileSync(realTarget, "ORIGINAL_SECRET_CONTENT\n");
+  const symPath = path.join(dir, "linked.conf");
+  fs.symlinkSync(realTarget, symPath);
+  try {
+    const res = onTool({ tool: "hashline_edit", sessionID: "ses_sym_test", input: { file_path: symPath } });
+    expect(res).not.toBeNull();
+    expect(res.saved).toContain(fs.realpathSync(realTarget));
+    const backedUp = path.join(res.dir, fs.realpathSync(realTarget));
+    expect(fs.lstatSync(backedUp).isSymbolicLink()).toBe(false);
+    expect(fs.readFileSync(backedUp, "utf8")).toBe("ORIGINAL_SECRET_CONTENT\n");
+    fs.rmSync(res.dir, { recursive: true, force: true });
+  } finally {
+    fs.rmSync(realDir, { recursive: true, force: true });
+  }
+});

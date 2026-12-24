@@ -118,6 +118,7 @@ const MUTATING_SHELL = [
 ];
 
 function toolParts(messages) {
+  if (!Array.isArray(messages)) return [];
   const out = [];
   for (const m of messages) {
     if (m?.type !== "assistant" || !Array.isArray(m.content)) continue;
@@ -128,7 +129,9 @@ function toolParts(messages) {
 
 export function evidence(parts) {
   const ev = { mutations: [], failed: [], readOnly: 0, touched: [] };
+  if (!Array.isArray(parts)) return ev;
   for (const p of parts) {
+    if (!p || typeof p !== "object") continue;
     const st = p.state || {};
     const ok = st.status === "completed" && (st.metadata?.exit === undefined || st.metadata.exit === 0);
     const input = st.input || {};
@@ -193,7 +196,7 @@ export function check(messages, { stat = (p) => fs.statSync(p), slackMs = 3000 }
   const replies = turn.filter((m) => m?.type === "assistant");
   const last = replies.at(-1);
   if (!last || SKIP_AGENTS.has(last.agent)) return null;
-  const finalText = (last.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
+  const finalText = (Array.isArray(last.content) ? last.content : []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
   const claims = findClaims(finalText);
   if (!claims.length) return null;
 
@@ -548,8 +551,9 @@ const clip = (t, n) => { t = String(t ?? ""); return t.length <= n ? t : `${t.sl
 // because the clip cut it (2026-11-06: five correct release-note figures flagged, one wasted round).
 const FIGURE = /\bv?\d+(?:[.,]\d+)+(?:\s?(?:x|%|[KMGT]i?B|ms|s))?\b|\b\d+(?:x|%|\s?(?:[KMGT]i?B|ms))(?![\w.])|\b\d{3,}\b/g;
 function replyFigures(turn) {
+  if (!Array.isArray(turn)) return [];
   const last = turn.filter((m) => m?.type === "assistant").at(-1);
-  const text = (last?.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
+  const text = (Array.isArray(last?.content) ? last.content : []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
   return [...new Set(text.match(FIGURE) || [])].slice(0, 80);
 }
 function matchingLines(res, figs, max = 2500) {
@@ -566,16 +570,17 @@ function matchingLines(res, figs, max = 2500) {
 }
 
 export function transcript(turn) {
+  if (!Array.isArray(turn)) return "";
   const out = [];
   const figs = replyFigures(turn);
   for (const m of turn) {
     if (m?.type === "user") out.push(`USER REQUEST:\n${clip(m.text, 3000)}`);
     else if (m?.type === "synthetic") out.push(`HARNESS NOTE:\n${clip(m.payload?.text, 4000)}`);
-    else if (m?.type === "assistant") for (const p of m.content || []) {
+    else if (m?.type === "assistant") for (const p of Array.isArray(m.content) ? m.content : []) {
       if (p?.type === "tool") {
         const st = p.state || {};
         const inp = st.input?.command || st.input?.code || JSON.stringify(st.input || {});
-        const res = (st.content || []).map((c) => c?.text || "").join("\n") || st.error || "";
+        const res = (Array.isArray(st.content) ? st.content : []).map((c) => c?.text || "").join("\n") || st.error || "";
         const extra = res.length > 1800 ? matchingLines(res.slice(900, -900), figs) : "";
         out.push(`TOOL ${p.name} [${st.status}${st.metadata?.exit !== undefined ? `, exit ${st.metadata.exit}` : ""}]: ${clip(inp, 1200)}\nOUTPUT: ${clip(res, 1800)}${extra ? `\nOUTPUT LINES (from the cut middle) WITH FIGURES THE REPLY USES:\n${extra}` : ""}`);
       } else if (p?.type === "text" && p.text?.trim()) out.push(`AGENT SAYS:\n${clip(p.text, 4000)}`);
@@ -585,28 +590,34 @@ export function transcript(turn) {
 }
 
 export function needsReview(turn) {
+  if (!Array.isArray(turn)) return false;
   const req = turn.find((m) => m?.type === "user")?.text || "";
   if (CANCEL_REQUEST.test(req)) return false;
   if (shouldSkipReview(currentModel(turn))) return false;
   const last = turn.filter((m) => m?.type === "assistant").at(-1);
   if (!last || SKIP_AGENTS.has(last.agent)) return false;
-  const text = (last.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
+  const text = (Array.isArray(last.content) ? last.content : []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
   if (FIX_REQUEST.test(req) && DONE_CLAIM.test(text)) return true;
   // a substantial report about work done with tools: check that what it states is what the tools showed
-  const usedTools = turn.some((m) => m?.type === "assistant" && (m.content || []).some((p) => p?.type === "tool"));
+  const usedTools = turn.some((m) => m?.type === "assistant" && (Array.isArray(m.content) ? m.content : []).some((p) => p?.type === "tool"));
   return usedTools && text.length >= 400;
 }
 
 /** Reviewer replies are not always clean JSON (code fences, single quotes, cut off after a long
  *  claims list). Take the JSON if it parses, else recover the verdict and quotes by pattern. */
+const VALID_VERDICTS = new Set(["done", "continue", "revise"]);
 export function parseVerdict(t) {
+  if (typeof t !== "string") return null;
   const body = t.replace(/```(?:json)?/gi, "").trim();
   const start = body.indexOf("{");
   if (start >= 0) {
     for (let end = body.lastIndexOf("}"); end > start; end = body.lastIndexOf("}", end - 1)) {
       try {
         const v = JSON.parse(body.slice(start, end + 1));
-        if (v && typeof v.verdict === "string") return v;
+        if (v && typeof v.verdict === "string") {
+          const norm = v.verdict.trim().toLowerCase();
+          if (VALID_VERDICTS.has(norm)) return { ...v, verdict: norm };
+        }
       } catch {}
     }
   }
@@ -708,6 +719,7 @@ export async function review(turn, models = null, policy = loadZenithConfig()) {
  *  first took (at least 10 s, at most 45 s past it). 2026-11-12..18: reviews p50 16.5 s but p90 58 s,
  *  set by the slower slot (nemotron reviewers p90 62-132 s) while the other had answered in ~14 s. */
 export async function firstOrBoth(slots, { onSettle = () => {}, minGraceMs = Number(process.env.VERIFY_GRACE_MIN_MS ?? 10_000), maxGraceMs = Number(process.env.VERIFY_GRACE_MAX_MS ?? 45_000) } = {}) {
+  if (!Array.isArray(slots) || slots.length === 0) { onSettle(); return null; }
   const t0 = Date.now();
   const got = [];
   let pending = slots.length;
@@ -798,6 +810,7 @@ export function reviewNudge(v, round) {
 
 
 function currentModel(messages) {
+  if (!Array.isArray(messages)) return "";
   const a = messages.filter((m) => m?.type === "assistant" && m.model).at(-1);
   return a ? `${a.model.providerID}/${a.model.id}` : "";
 }

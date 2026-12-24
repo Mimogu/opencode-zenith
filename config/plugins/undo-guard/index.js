@@ -96,7 +96,7 @@ function glob(pattern) {
   if (!/[*?[]/.test(pattern)) return [pattern];
   const dir = path.dirname(pattern), base = path.basename(pattern);
   if (/[*?[]/.test(dir)) return []; // only the last component: `rm -rf ~/.config/foo/*`
-  const re = new RegExp("^" + base.replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+  const re = new RegExp("^" + base.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
   try { return fs.readdirSync(dir).filter((n) => re.test(n) && (base.startsWith(".") || !n.startsWith("."))).map((n) => path.join(dir, n)); } catch { return []; }
 }
 
@@ -358,9 +358,11 @@ export function onTool(e) {
     if (!f || overwritten.has(key) || !isProtected(f)) return null;
     let st; try { st = fs.statSync(f); } catch { return null; }
     if (!st.isFile() || st.size > MAX_FILE) return null;
+    let target = f;
+    try { target = fs.realpathSync(f); } catch {}
     overwritten.add(key);
     if (overwritten.size > 5000) overwritten.clear();
-    files = [f];
+    files = [target];
     why = `${tool} ${f}`;
   }
   if (!files.length) return null;

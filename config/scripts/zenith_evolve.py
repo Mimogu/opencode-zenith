@@ -113,7 +113,10 @@ def load_json_safe(path: Path, default: Any) -> Any:
     if not path.exists():
         return copy.deepcopy(default)
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if type(default) in (dict, list) and not isinstance(data, type(default)):
+            return copy.deepcopy(default)
+        return data
     except (OSError, json.JSONDecodeError):
         return copy.deepcopy(default)
 
@@ -1627,6 +1630,20 @@ def run_mutation_test(
     if not file_path.exists():
         raise FileNotFoundError(f"Target file not found: {file_path}")
 
+    if not os.access(file_path, os.W_OK):
+        return {
+            "file": str(file_path),
+            "baseline_passed": False,
+            "status": "READ_ONLY_FILE",
+            "error": "File is read-only",
+            "kill_score": 0.0,
+            "quality": "UNMUTABLE",
+            "total_mutants": 0,
+            "killed": 0,
+            "survived": 0,
+            "survivors": [],
+        }
+
     original_source = file_path.read_text(encoding="utf-8")
     run_cwd = str(cwd.resolve()) if cwd else str(file_path.parent)
     run_env = os.environ.copy()
@@ -1881,16 +1898,38 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "mutate":
-        res = run_mutation_test(
-            file_path=args.file,
-            test_cmd=args.test_cmd,
-            max_mutants=args.max_mutants,
-            timeout_s=args.timeout,
-            cwd=args.cwd,
-        )
+        try:
+            res = run_mutation_test(
+                file_path=args.file,
+                test_cmd=args.test_cmd,
+                max_mutants=args.max_mutants,
+                timeout_s=args.timeout,
+                cwd=args.cwd,
+            )
+        except (OSError, ValueError) as exc:
+            err_res = {
+                "file": str(args.file),
+                "baseline_passed": False,
+                "status": "ERROR",
+                "error": str(exc),
+                "kill_score": 0.0,
+                "quality": "UNMUTABLE",
+                "total_mutants": 0,
+                "killed": 0,
+                "survived": 0,
+                "survivors": [],
+            }
+            if args.as_json:
+                print(json.dumps(err_res, indent=2))
+            else:
+                print(f"MUTATION ERROR for {args.file}: {exc}", file=sys.stderr)
+            return 2
         if args.as_json:
             print(json.dumps(res, indent=2))
         else:
+            if res.get("status") == "READ_ONLY_FILE":
+                print(f"READ-ONLY FILE for {res['file']}: {res.get('error', '')}", file=sys.stderr)
+                return 2
             if not res["baseline_passed"]:
                 print(f"BASELINE FAILED for {res['file']}: {res.get('error', '')}", file=sys.stderr)
                 return 2

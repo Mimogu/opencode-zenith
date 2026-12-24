@@ -249,3 +249,13 @@ test("procedural failure-guardrails store pitfall/avoid/instead and render [GUAR
   expect(sel?.block).toContain("Avoid: claiming success from memory");
   expect(sel?.block).toContain("Instead: call read on the edited block");
 });
+
+test("utilityScore never returns NaN for non-numeric or invalid dates", () => {
+  const now = Date.now();
+  const s1 = utilityScore({ rule: "Never skip tests", last_hit: "not-a-date", created: "invalid" }, now);
+  const s2 = utilityScore({ rule: "Never skip tests", last_hit: NaN, created: -50 }, now);
+  const s3 = utilityScore({ rule: "Never skip tests", created: "2026-12-01T00:00:00Z" }, now);
+  expect(Number.isFinite(s1) && s1 > 0).toBe(true);
+  expect(Number.isFinite(s2) && s2 > 0).toBe(true);
+  expect(Number.isFinite(s3) && s3 > 0).toBe(true);
+});

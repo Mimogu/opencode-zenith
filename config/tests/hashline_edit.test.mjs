@@ -10,6 +10,7 @@ import plugin, {
   formatHashlined,
   verifyAnchor,
   applyHashlineEdits,
+  writeFileAtomic,
   runRlmAnalyze,
   handleHashlineRead,
   handleHashlineEdit,
@@ -384,6 +385,48 @@ print("unreachable")
       expect(res.ok).toBe(false);
       expect(res.output).toContain("PermissionError");
       expect(fs.existsSync(b.target)).toBe(false);
+    }
+  });
+});
+
+describe("hashline-edit safety regressions", () => {
+  test("rejects insert_after whose anchor falls inside delete_range or replace_range in same batch", () => {
+    const content = "l1\nl2\nl3\nl4\nl5\n";
+    const h = (n, txt) => `${n}#${hashLine(txt)}`;
+
+    const delOverlap = applyHashlineEdits(content, [
+      { op: "delete_range", anchor: h(2, "l2"), end_anchor: h(4, "l4") },
+      { op: "insert_after", anchor: h(3, "l3"), content: "inserted" },
+    ]);
+    expect(delOverlap.ok).toBe(false);
+    expect(delOverlap.errors[0].error).toContain("Overlapping");
+
+    const repOverlap = applyHashlineEdits(content, [
+      { op: "replace_range", anchor: h(2, "l2"), end_anchor: h(4, "l4"), content: "rep" },
+      { op: "insert_after", anchor: h(2, "l2"), content: "inserted" },
+    ]);
+    expect(repOverlap.ok).toBe(false);
+    expect(repOverlap.errors[0].error).toContain("Overlapping");
+  });
+
+  test("writeFileAtomic preserves symlinks and fails cleanly on read-only (0444) files", () => {
+    const realFile = path.join(tmpDir, "real-target.txt");
+    const linkFile = path.join(tmpDir, "symlink-target.txt");
+    fs.writeFileSync(realFile, "before\n", "utf8");
+    fs.symlinkSync(realFile, linkFile);
+
+    writeFileAtomic(linkFile, "after\n");
+    expect(fs.lstatSync(linkFile).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(realFile, "utf8")).toBe("after\n");
+
+    const roFile = path.join(tmpDir, "readonly.txt");
+    fs.writeFileSync(roFile, "immutable\n", "utf8");
+    fs.chmodSync(roFile, 0o444);
+    try {
+      expect(() => writeFileAtomic(roFile, "overwritten\n")).toThrow();
+      expect(fs.readFileSync(roFile, "utf8")).toBe("immutable\n");
+    } finally {
+      fs.chmodSync(roFile, 0o644);
     }
   });
 });

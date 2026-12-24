@@ -497,6 +497,45 @@ class ObsidianVaultRoundtripAndConsolidateTest(unittest.TestCase):
                 titles = [r["title"] for r in hits]
                 self.assertIn("Quantum Cache Protocol", titles)
 
+    def test_index_md_is_strictly_idempotent_across_exports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = eng_mod.AGYMemoryEngine(tmp)
+            vault_dir = os.path.join(tmp, "memory-vault")
+            eng.add_fact(
+                "coding",
+                "Idempotent index fact",
+                "Exporting twice with no DB changes must not rewrite 00-index.md.",
+                origin="verified-fact",
+                verified=1,
+                memory_kind="semantic",
+            )
+
+            dream_mod.export_vault(eng.db_path, vault_dir)
+            index_path = Path(vault_dir) / "00-index.md"
+            self.assertTrue(index_path.exists())
+            first_content = index_path.read_text(encoding="utf-8")
+            old_mtime = index_path.stat().st_mtime - 60.0
+            os.utime(index_path, (old_mtime, old_mtime))
+
+            # Second export with no changes: 00-index.md must not be rewritten (mtime & updated_at unchanged)
+            dream_mod.export_vault(eng.db_path, vault_dir)
+            self.assertEqual(index_path.read_text(encoding="utf-8"), first_content)
+            self.assertAlmostEqual(index_path.stat().st_mtime, old_mtime, places=2)
+
+            # Adding a new fact must cause 00-index.md to update
+            eng.add_fact(
+                "coding",
+                "Second indexed fact",
+                "Now the index content genuinely changed.",
+                origin="verified-fact",
+                verified=1,
+                memory_kind="semantic",
+            )
+            dream_mod.export_vault(eng.db_path, vault_dir)
+            updated_content = index_path.read_text(encoding="utf-8")
+            self.assertIn("Second indexed fact", updated_content)
+            self.assertGreater(index_path.stat().st_mtime, old_mtime)
+
 
 if __name__ == "__main__":
     unittest.main()

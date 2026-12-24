@@ -292,6 +292,34 @@ class TestZenithLoop(unittest.TestCase):
             progress = (repo / ".zenith-loop" / "progress.md").read_text(encoding="utf-8")
             self.assertIn("Worker timed out (exit 124); verified independently", progress)
 
+    def test_run_loop_rejects_non_dict_feature_list_and_invalid_verify_cmd(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            state_dir = repo / ".zenith-loop"
+            state_dir.mkdir()
+            fl_path = state_dir / "feature_list.json"
+
+            # 1. Non-dict root JSON (list instead of object)
+            fl_path.write_text("[]", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "expected JSON object"):
+                zenith_loop.run_loop(repo_dir=repo, dry_run=True)
+            self.assertEqual(zenith_loop.main(["run", "--dir", str(repo), "--dry-run"]), 1)
+
+            # 2. Missing, None, or whitespace-only verify_cmd
+            for bad_feature in (
+                {"id": "F001", "title": "Missing verify"},
+                {"id": "F001", "title": "None verify", "verify_cmd": None},
+                {"id": "F001", "title": "Blank verify", "verify_cmd": "   "},
+            ):
+                fl_path.write_text(
+                    json.dumps({"version": 1, "goal": "test", "features": [bad_feature]}),
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(ValueError, "verify_cmd"):
+                    zenith_loop.run_loop(repo_dir=repo, dry_run=True)
+                self.assertEqual(zenith_loop.main(["run", "--dir", str(repo), "--dry-run"]), 1)
+
 
 class TestZenithRace(unittest.TestCase):
     def test_resolve_default_models_distinct_families_and_critic(self) -> None:
@@ -557,6 +585,74 @@ class TestZenithRace(unittest.TestCase):
                 self.assertIn("app.py", cand["diff"])
                 self.assertNotIn(".env", cand["diff"])
                 self.assertNotIn("TOP_SECRET_API_KEY", cand["diff"])
+
+    def test_race_deduplicates_models_preserving_order(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            _init_git_repo(repo)
+            result = zenith_race.run_race(
+                repo_dir=repo,
+                prompt="Fix bug",
+                verify_cmd="true",
+                models=["prov/a", "prov/b", "prov/a", "prov/c", "prov/b"],
+                dry_run=True,
+            )
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["models"], ["prov/a", "prov/b", "prov/c"])
+
+    def test_race_prioritizes_real_changes_over_noop_and_rejects_all_noop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            _init_git_repo(repo)
+
+            def mixed_worker(model, prompt, wt_dir, env, timeout):
+                if model == "prov/real":
+                    (wt_dir / "README.md").write_text("# Real Fix\n", encoding="utf-8")
+                return subprocess.CompletedProcess(["mock"], 0, stdout="{}", stderr="")
+
+            # Passing candidate with changes must beat no-op passing candidate
+            res_mixed = zenith_race.run_race(
+                repo_dir=repo,
+                prompt="Update README",
+                verify_cmd="true",
+                models=["prov/noop", "prov/real"],
+                apply_winner=False,
+                worker_fn=mixed_worker,
+            )
+            self.assertTrue(res_mixed["ok"])
+            self.assertEqual(res_mixed["winner"], "cand-2")
+            self.assertEqual(res_mixed["winner_model"], "prov/real")
+
+            # All passing candidates making zero changes must fail by default
+            def noop_worker(model, prompt, wt_dir, env, timeout):
+                return subprocess.CompletedProcess(["mock"], 0, stdout="{}", stderr="")
+
+            res_noop = zenith_race.run_race(
+                repo_dir=repo,
+                prompt="Update README",
+                verify_cmd="true",
+                models=["prov/noop1", "prov/noop2"],
+                apply_winner=False,
+                worker_fn=noop_worker,
+            )
+            self.assertFalse(res_noop["ok"])
+            self.assertIsNone(res_noop["winner"])
+            self.assertEqual(res_noop["critic_reasoning"], "All passing candidates made zero file changes")
+
+            # Unless explicitly allowed via allow_noop=True
+            res_allowed = zenith_race.run_race(
+                repo_dir=repo,
+                prompt="Verify only",
+                verify_cmd="true",
+                models=["prov/noop1"],
+                apply_winner=False,
+                allow_noop=True,
+                worker_fn=noop_worker,
+            )
+            self.assertTrue(res_allowed["ok"])
+            self.assertEqual(res_allowed["winner"], "cand-1")
 
 
 if __name__ == "__main__":

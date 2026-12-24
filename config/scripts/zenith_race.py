@@ -509,6 +509,7 @@ def run_race(
     apply_winner: bool = False,
     keep_worktrees: bool = False,
     dry_run: bool = False,
+    allow_noop: bool = False,
     timeout: int = 600,
     worker_fn: WorkerFn = default_worker_fn,
     critic_fn: CriticFn = default_critic_fn,
@@ -519,7 +520,10 @@ def run_race(
         raise RuntimeError(f"Not a git repository: {repo_dir}")
 
     default_models, default_critic = resolve_default_models(config_dir=config_dir)
-    chosen_models = models if models else default_models
+    raw_models = models if models else default_models
+    chosen_models = list(dict.fromkeys(m.strip() for m in raw_models if isinstance(m, str) and m.strip()))
+    if not chosen_models:
+        chosen_models = default_models
     chosen_critic = critic_model if critic_model else default_critic
 
     head_proc = git_run(["rev-parse", "--short", "HEAD"], cwd=repo_dir)
@@ -590,11 +594,22 @@ def run_race(
                 candidates.append(fut.result())
 
         candidates.sort(key=lambda c: c.candidate_id)
-        passing = [c for c in candidates if c.passed]
+        passing_all = [c for c in candidates if c.passed]
+        passing_with_changes = [c for c in passing_all if c.has_changes]
 
         winner: CandidateResult | None = None
         critic_reasoning = ""
         critic_invoked = False
+
+        if passing_with_changes:
+            passing = passing_with_changes
+        elif passing_all and allow_noop:
+            passing = passing_all
+        elif passing_all:
+            passing = []
+            critic_reasoning = "All passing candidates made zero file changes"
+        else:
+            passing = []
 
         if len(passing) == 1 and not critic_explicit:
             winner = passing[0]
@@ -677,6 +692,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--apply", action="store_true", help="Rebase winning branch cleanly onto HEAD")
     parser.add_argument("--keep-worktrees", action="store_true", help="Keep temporary worktrees after exit")
     parser.add_argument("--dry-run", action="store_true", help="Print tournament plan without executing")
+    parser.add_argument("--allow-noop", action="store_true", help="Allow a passing candidate with zero file changes to win")
     parser.add_argument("--timeout", type=int, default=600, help="Per-worker/verify timeout in seconds")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     return parser
@@ -686,7 +702,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    models_list = [m.strip() for m in args.models.split(",") if m.strip()] if args.models else None
+    models_list = (
+        list(dict.fromkeys(m.strip() for m in args.models.split(",") if m.strip()))
+        if args.models
+        else None
+    )
 
     try:
         result = run_race(
@@ -699,6 +719,7 @@ def main(argv: list[str] | None = None) -> int:
             apply_winner=args.apply,
             keep_worktrees=args.keep_worktrees,
             dry_run=args.dry_run,
+            allow_noop=args.allow_noop,
             timeout=args.timeout,
         )
     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
@@ -723,7 +744,10 @@ def main(argv: list[str] | None = None) -> int:
                 if result["apply_message"]:
                     print(f"Apply:  {result['apply_message']}")
             else:
-                print("\nNo candidate passed deterministic verification.")
+                if result.get("critic_reasoning"):
+                    print(f"\n{result['critic_reasoning']}")
+                else:
+                    print("\nNo candidate passed deterministic verification.")
 
     return 0 if result["ok"] else 1
 

@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import io
 import json
+import os
 import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
@@ -471,6 +474,49 @@ class TestMutationTester(unittest.TestCase):
             self.assertEqual(res["total_mutants"], 0)
             self.assertEqual(res["kill_score"], 0.0)
             self.assertEqual(res["quality"], "NO_MUTANTS")
+
+    def test_load_json_safe_rejects_mismatched_root_type(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            list_file = root / "as_list.json"
+            list_file.write_text('["not", "a", "dict"]', encoding="utf-8")
+            self.assertEqual(ze.load_json_safe(list_file, {"lessons": []}), {"lessons": []})
+
+            dict_file = root / "as_dict.json"
+            dict_file.write_text('{"a": 1}', encoding="utf-8")
+            self.assertEqual(ze.load_json_safe(dict_file, ["default"]), ["default"])
+
+            str_file = root / "as_str.json"
+            str_file.write_text('"just a string"', encoding="utf-8")
+            self.assertEqual(ze.load_json_safe(str_file, {}), {})
+
+    def test_mutation_test_handles_read_only_file_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "readonly_mod.py"
+            original = "def is_positive(n: int) -> bool:\n    return n > 0\n"
+            target.write_text(original, encoding="utf-8")
+            os.chmod(target, 0o444)
+            try:
+                if os.access(target, os.W_OK):
+                    self.skipTest("Running with write override (e.g. root); read-only check skipped")
+                res = ze.run_mutation_test(file_path=target, test_cmd="true", cwd=root)
+                self.assertEqual(res["status"], "READ_ONLY_FILE")
+                self.assertEqual(res["quality"], "UNMUTABLE")
+                self.assertEqual(res["kill_score"], 0.0)
+                self.assertEqual(res["error"], "File is read-only")
+                self.assertFalse(res["baseline_passed"])
+                self.assertEqual(target.read_text(encoding="utf-8"), original)
+
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = ze.main(["mutate", "--file", str(target), "--test-cmd", "true", "--json"])
+                self.assertEqual(rc, 2)
+                parsed = json.loads(buf.getvalue())
+                self.assertEqual(parsed["status"], "READ_ONLY_FILE")
+                self.assertEqual(parsed["quality"], "UNMUTABLE")
+            finally:
+                os.chmod(target, 0o644)
 
 
 if __name__ == "__main__":

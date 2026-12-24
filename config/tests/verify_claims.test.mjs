@@ -427,3 +427,28 @@ test("a bare status word answering a question is not a change claim (2026-11-24 
   expect(VC.statusWordOnly("Done: restarted the portal services")).toBe(false);
   expect(check([q, reply(HALLUCINATED)], { stat: statOld })).not.toBeNull();
 });
+
+test("defensive guards: firstOrBoth([]), parseVerdict, and non-array inputs in evidence/needsReview/transcript/check", async () => {
+  // firstOrBoth([]) returns null immediately without hanging
+  let settled = false;
+  const res = await VC.firstOrBoth([], { onSettle: () => { settled = true; } });
+  expect(res).toBeNull();
+  expect(settled).toBe(true);
+
+  // parseVerdict guards null/non-string, lowercases verdict, rejects invalid verdicts
+  expect(VC.parseVerdict(null)).toBeNull();
+  expect(VC.parseVerdict(undefined)).toBeNull();
+  expect(VC.parseVerdict(123)).toBeNull();
+  expect(VC.parseVerdict('{"verdict":"DONE","reason":"ok"}')?.verdict).toBe("done");
+  expect(VC.parseVerdict('{"verdict":"Continue","reason":"missing"}')?.verdict).toBe("continue");
+  expect(VC.parseVerdict('{"verdict":"maybe","reason":"unsure"}')).toBeNull();
+
+  // Array.isArray guards on parts / turn / content
+  expect(evidence(null)).toEqual({ mutations: [], failed: [], readOnly: 0, touched: [] });
+  expect(evidence([null, undefined])).toEqual({ mutations: [], failed: [], readOnly: 0, touched: [] });
+  expect(VC.needsReview(null)).toBe(false);
+  expect(VC.needsReview([{ type: "user", text: "fix it" }, { type: "assistant", content: "not-an-array" }])).toBe(false);
+  expect(VC.transcript(null)).toBe("");
+  expect(VC.transcript([{ type: "assistant", content: "not-an-array" }])).toBe("");
+  expect(check([{ type: "user", text: "fix it" }, { type: "assistant", content: "not-an-array" }])).toBeNull();
+});

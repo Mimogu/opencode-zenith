@@ -98,7 +98,7 @@ test("different ranges, outcomes, versions, directories, edits and ambiguous IDs
 });
 
 test("net savings and signed reasoning survive across turns; stable cached prefix", () => {
-  const msgs = [user, ...step("a", input), user, ...step("b", input)];
+  const msgs = [user, ...step("a", input), user, ...step("b", input), user, ...step("c", { path: "/other" })];
   const signed = { type: "reasoning", text, providerOptions: { signature: "signed" } };
   msgs[1].content.unshift(signed);
   const { messages, stats } = prune(msgs, { keepRecent: 1, chunk: 1 });

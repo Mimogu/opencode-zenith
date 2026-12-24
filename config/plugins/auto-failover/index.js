@@ -172,6 +172,7 @@ export function sameProvider(a, b) {
  *  upstream route (omniroute/<upstream>/<model>) while OMNIROUTE_API_KEY is set means that
  *  upstream connection lacks credentials — never cool all omniroute/* routes. */
 export function missingKeyModels(currentModel, models, env = process.env) {
+  if (!Array.isArray(models)) return [];
   const cur = String(currentModel || "");
   const parts = cur.split("/");
   const prov = parts[0] || "";
@@ -659,21 +660,21 @@ export default {
       }),
 
       api.session.hook("experimental.model.resolve", async (ev) => {
-        if (!ev.model) return;
-        const cur = `${ev.model.providerID}/${ev.model.id}`;
-        if (["local", "vision"].includes(ev.agent) && cur.startsWith("omniroute/")) {
-          const cfg = loadZenithConfig();
-          if (!allowed(cur, "background", cfg)) {
-            const free = chainFor("build").filter((m) => allowed(m, "background", cfg));
-            const cooldown = cooldownState();
-            const backup = free.find((m) => !(cooldown[m]?.cooldown_until > Date.now() / 1000)) ?? free[0];
-            // Never leave an excluded pin in place, even when no free route remains.
-            ev.model = toModelObj(backup ?? "zenith-blocked/no-authorized-free-model");
-            return;
-          }
-        }
-        if (process.env.OPENCODE_NO_FAILOVER === "1" || ev.kind === "title") return;
         try {
+          if (!ev?.model) return;
+          const cur = `${ev.model.providerID}/${ev.model.id}`;
+          if (["local", "vision"].includes(ev.agent) && cur.startsWith("omniroute/")) {
+            const cfg = loadZenithConfig();
+            if (!allowed(cur, "background", cfg)) {
+              const free = chainFor("build").filter((m) => allowed(m, "background", cfg));
+              const cooldown = cooldownState();
+              const backup = free.find((m) => !(cooldown[m]?.cooldown_until > Date.now() / 1000)) ?? free[0];
+              // Never leave an excluded pin in place, even when no free route remains.
+              ev.model = toModelObj(backup ?? "zenith-blocked/no-authorized-free-model");
+              return;
+            }
+          }
+          if (process.env.OPENCODE_NO_FAILOVER === "1" || ev.kind === "title") return;
           const isFirstStep = ev.step !== undefined
             ? !(ev.step > 1)
             : (!seenSteps.has(ev.sessionID) || freshStep.has(ev.sessionID));
@@ -757,7 +758,7 @@ export default {
             }
           }
 
-          const isMissingKey = status === 401 && MISSING_KEY.test(errMsg);
+          const isMissingKey = status === 401 && MISSING_KEY.test(errText);
           if (isMissingKey) missingKeyNotice(String(event.model?.providerID || event.providerID || "provider"));
           const isModelUnavailable = status === 404 || MODEL_UNAVAILABLE.test(errText) || /no compatible targets for chat/i.test(errText);
           const isQuota = status === 429 || errType === "provider.rate-limit" || errType === "provider.quota" ||
@@ -768,12 +769,12 @@ export default {
             /abusive traffic|not available.*network|forbidden/i.test(errText);
           const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped|no compatible targets for chat/i.test(errText);
           const isInternal = status >= 500 || errType === "provider.invalid-output" || /internal|failed with http/i.test(errText) || isComboIssue;
-          const isStall = /sse read timed out|stream idle timeout/i.test(errMsg);
-          const isConnRefused = /connectionrefused|unable to connect|econnrefused/i.test(errMsg) || errType === "provider.transport";
-          const isThoughtSignature = /thought_signature|thought-signatures|missing.*thought/i.test(errMsg);
-          const isContentRejected = CONTENT_REJECTED.test(errMsg) || /content[-_ ]?policy|safety/i.test(errType);
-          const isTooLargeForModel = status === 413 || /request too large for model|tokens per minute \(TPM\): limit/i.test(errMsg);
-          const { media: isMediaLimit, overflow: isContextOverflow } = classify(status, errType, errMsg);
+          const isStall = /sse read timed out|stream idle timeout/i.test(errText);
+          const isConnRefused = /connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport";
+          const isThoughtSignature = /thought_signature|thought-signatures|missing.*thought/i.test(errText);
+          const isContentRejected = CONTENT_REJECTED.test(errText) || /content[-_ ]?policy|safety/i.test(errType);
+          const isTooLargeForModel = status === 413 || /request too large for model|tokens per minute \(TPM\): limit/i.test(errText);
+          const { media: isMediaLimit, overflow: isContextOverflow } = classify(status, errType, errText);
 
           if (isStall && attempt < 2) {
             log(`${event.sessionID} ${currentModel} stalled mid-stream: retrying the same model once`);
@@ -909,7 +910,7 @@ export default {
           }
         } catch (err) {
           log(`retry hook error: ${err.message}`);
-          if (event.decision && event.attempt >= 2) event.decision.retry = false;
+          if (event?.decision && event.attempt >= 2) event.decision.retry = false;
         }
       }),
 

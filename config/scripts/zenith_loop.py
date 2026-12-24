@@ -82,9 +82,10 @@ def normalize_features(raw_tasks: Any) -> list[dict[str, Any]]:
         if not title:
             raise ValueError(f"Feature {fid} is missing a non-empty 'title'.")
 
-        verify_cmd = str(item.get("verify_cmd") or "").strip()
-        if not verify_cmd:
-            raise ValueError(f"Feature {fid} is missing a non-empty 'verify_cmd'.")
+        raw_verify = item.get("verify_cmd")
+        if not isinstance(raw_verify, str) or not raw_verify.strip():
+            raise ValueError(f"Feature {fid} is missing a non-empty string 'verify_cmd'.")
+        verify_cmd = raw_verify.strip()
 
         features.append(
             {
@@ -501,8 +502,20 @@ def run_loop(
         )
 
     data = json.loads(feature_list_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("Invalid feature_list.json: expected JSON object")  # noqa: TRY004
     goal = str(data.get("goal") or "")
-    features: list[dict[str, Any]] = data.get("features", [])
+    raw_features = data.get("features", [])
+    if not isinstance(raw_features, list):
+        raise ValueError("Invalid feature_list.json: 'features' must be a JSON list")  # noqa: TRY004
+    features: list[dict[str, Any]] = raw_features
+    for idx, feat in enumerate(features):
+        if not isinstance(feat, dict):
+            raise ValueError(f"Invalid feature_list.json: feature at index {idx} must be a JSON object")  # noqa: TRY004
+        vc = feat.get("verify_cmd")
+        if not isinstance(vc, str) or not vc.strip():
+            fid = feat.get("id", f"index {idx}")
+            raise ValueError(f"Invalid feature_list.json: feature {fid} is missing a non-empty string 'verify_cmd'")
 
     # Step 1: Run deterministic init.sh health check
     init_result: dict[str, Any] = {"ran": False, "exit_code": 0}

@@ -162,6 +162,8 @@ test("prune: earlier turns; originals untouched; dedupe, trim, long reads head+t
     result("c1", "shell", "M a.py\n".repeat(60)),
     call("c2", "shell", { command: "journalctl -b" }),
     result("c2", "shell", big),
+    call("c2b", "shell", { command: "journalctl -b" }),
+    result("c2b", "shell", big),
     call("c3", "read", { filePath: "/x.py" }),
     result("c3", "read", file),
     user("u2", "now again"),
@@ -174,11 +176,11 @@ test("prune: earlier turns; originals untouched; dedupe, trim, long reads head+t
   const { messages, stats } = prune(msgs, { keepRecent: 2, chunk: 1 });
   expect(JSON.stringify(msgs)).toBe(before);                        // stored history untouched
   expect(messages[1].content.some((p) => p.type === "reasoning")).toBe(false);
-  expect(messages[8].content.some((p) => p.type === "reasoning")).toBe(true); // current turn kept
+  expect(messages[10].content.some((p) => p.type === "reasoning")).toBe(true); // current turn kept
   expect(messages[2].content[0].result.value).toBe("M a.py\n".repeat(60)); // same command, different result
-  expect(messages[4].content[0].result.value).toContain("Output omitted");    // identical journalctl repeated
-  expect(messages[6].content[0].result.value).toContain("trimmed to save context"); // old long read: head + tail
-  expect(messages[11].content[0].result.value).toBe(big);                     // recent steps of the current turn untouched
+  expect(messages[4].content[0].result.value).toContain("Output omitted");    // identical journalctl repeated in aged prefix
+  expect(messages[8].content[0].result.value).toContain("trimmed to save context"); // old long read: head + tail
+  expect(messages[13].content[0].result.value).toBe(big);                     // recent steps of the current turn untouched
   expect(stats.deduped).toBe(1);
   expect(stats.saved).toBeGreaterThan(20_000);
 });
@@ -514,4 +516,26 @@ test("model-switch handoff injects seamless single-model continuity and sanitize
   // Same-provider messages keep their reasoning untouched
   const sameProv = sanitizeForeignReasoning(msgs, "openai/gpt-6.3-astra", false);
   expect(sameProv).toBe(msgs);
+});
+
+test("prune: null/undefined parts never throw and recent duplicates never mutate cached aged prefix", async () => {
+  const { prune, supersedeSystemCatalog } = await import("../plugins/context-engine/prune.mjs");
+  const body = "x".repeat(400);
+  // Build 4 assistant steps with keepRecent=2, chunk=2 => aged prefix is steps 0..1 (end = step 2 index)
+  const msgs = [
+    { role: "user", content: [{ type: "text", text: "go" }] },
+    { role: "assistant", content: [null, undefined, { type: "reasoning", text: "r".repeat(500) }, { type: "tool-call", id: "c1", name: "read", input: { filePath: "/a.txt" } }] },
+    { role: "tool", content: [null, { type: "tool-result", id: "c1", name: "read", result: { type: "text", value: body } }] },
+    { role: "assistant", content: [{ type: "text", text: "step 2" }] },
+    // Recent window (step 3 & 4): repeats the exact same read c1
+    { role: "assistant", content: [{ type: "tool-call", id: "c2", name: "read", input: { filePath: "/a.txt" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c2", name: "read", result: { type: "text", value: body } }] },
+    { role: "assistant", content: [{ type: "text", text: "step 4" }] },
+  ];
+  const { messages: out, stats } = prune(msgs, { keepRecent: 2, chunk: 2 });
+  // Must not throw on null/undefined parts, and c1 in the aged prefix MUST NOT be deduped by c2 in the recent window!
+  expect(stats.deduped).toBe(0);
+  expect(out[2].content[1].result.value).toBe(body);
+  // Also verify supersedeSystemCatalog tolerates null parts
+  expect(supersedeSystemCatalog([{ text: "hi" }], [{ role: "system", content: [null, { text: "other" }] }])).toBe(0);
 });

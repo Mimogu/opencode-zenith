@@ -88,6 +88,18 @@ export function maskPaths(text) {
   });
 }
 
+const ROUTE_SCAN_MAX = 8192;
+const EXPLICIT_RE_CACHE = new WeakMap();
+function explicitRegex(s) {
+  let re = EXPLICIT_RE_CACHE.get(s);
+  if (!re) {
+    const esc = String(s.id || "").replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
+    re = new RegExp(`(^|\\s)/${esc}\\b|\\b${esc} skill\\b|\\bskill[: ]+${esc}\\b`, "i");
+    EXPLICIT_RE_CACHE.set(s, re);
+  }
+  return re;
+}
+
 export function route(prompt, index, agent = "") {
   const { skills, settings } = index;
   const text = maskPaths(prompt);
@@ -95,11 +107,12 @@ export function route(prompt, index, agent = "") {
   if (settings.opt_out_token && text.includes(settings.opt_out_token)) return [];
   if (agent && (settings.skip_agents || []).includes(agent)) return [];
 
+  const scanText = text.length > ROUTE_SCAN_MAX ? text.slice(0, ROUTE_SCAN_MAX) : text;
+
   // Explicit mentions win outright: "use the pdf skill", "/pdf", "skill: pdf".
   const explicit = new Set();
   for (const s of skills) {
-    const esc = s.id.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
-    if (new RegExp(`(^|\\s)/${esc}\\b|\\b${esc} skill\\b|\\bskill[: ]+${esc}\\b`, "i").test(text)) explicit.add(s.id);
+    if (explicitRegex(s).test(scanText)) explicit.add(s.id);
   }
 
   // keyword evidence: BM25 over each skill's name, description and example requests (skills.mjs adds
@@ -112,7 +125,7 @@ export function route(prompt, index, agent = "") {
     let score = 0;
     const why = [];
     if (explicit.has(s.id)) { score += 100; why.push("named"); }
-    const hits = s.routes.filter((r) => r.test(text)).length;
+    const hits = s.routes.filter((r) => r.test(scanText)).length;
     if (hits) { score += 10 + 0.5 * (hits - 1); why.push("route"); }
     const k = kwById.get(s.id);
     if (k) { score += 5 * k.cover; why.push(`kw:${k.terms.slice(0, 4).join(",")}`); }

@@ -461,6 +461,7 @@ export class Skills {
    * Returns { inject: [{id, why, content}], hint: [{id, summary, why}], scored }.
    */
   async select(text, { agent = "", sessionID = "", loaded = new Set() } = {}) {
+    text = String(text ?? "");
     const idx = this.refresh();
     if (!text.trim() || (idx.settings.opt_out_token && text.includes(idx.settings.opt_out_token))
         || (agent && (idx.settings.skip_agents || []).includes(agent))) {

@@ -13,7 +13,7 @@ const configDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
 const logFile = () => path.join(configDir(), "context-engine.log");
 function log(msg) { try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] subagent-dedupe ${msg}\n`); } catch {} }
 
-const CHANGES = /^(write|edit|patch|multiedit|shell|bash)$/; // tools after which a re-check is legitimate
+const CHANGES = /^(write|edit|patch|multiedit|apply_patch|hashline_edit|shell|bash)$/; // tools after which a re-check is legitimate
 const sessions = new Map(); // sessionID -> { changes: n, seen: Map(key -> { changes, at }), byCall: Map(call id -> key) }
 const MAX_PER_SESSION = 200;
 
@@ -24,12 +24,18 @@ function capMap(map, k, v, max = MAX_PER_SESSION) {
 }
 
 // the whole request: agent, full prompt and any other field (files, images, attachments).
-const canon = (x) =>
-  x === null || typeof x !== "object"
-    ? JSON.stringify(x)
-    : Array.isArray(x)
-      ? `[${x.map(canon).join(",")}]`
-      : `{${Object.keys(x).sort().map((k) => `${JSON.stringify(k)}:${canon(x[k])}`).join(",")}}`;
+const canon = (x, seen = new WeakSet()) => {
+  if (typeof x === "bigint") return JSON.stringify(`${x}n`);
+  if (x === null || typeof x !== "object") return JSON.stringify(x);
+  if (seen.has(x)) return '"[Circular]"';
+  seen.add(x);
+  try {
+    if (Array.isArray(x)) return `[${x.map((v) => canon(v, seen)).join(",")}]`;
+    return `{${Object.keys(x).sort().map((k) => `${JSON.stringify(k)}:${canon(x[k], seen)}`).join(",")}}`;
+  } finally {
+    seen.delete(x);
+  }
+};
 const keyOf = (input) => {
   const { description, prompt, ...rest } = input || {};
   return crypto.createHash("sha1").update(`${String(prompt || "").replace(/\s+/g, " ").trim()}\n${canon(rest)}`).digest("hex");
@@ -88,6 +94,7 @@ export function configuredAgentModel(agentName) {
 }
 
 export function routeChild(e, cfg = loadZenithConfig()) {
+  cfg = cfg || {};
   const tool = String(e?.tool || "").toLowerCase();
   if (!["subagent", "task"].includes(tool) || !e.input || typeof e.input !== "object") return null;
   const agentName = e.input?.agent || e.input?.subagent_type;

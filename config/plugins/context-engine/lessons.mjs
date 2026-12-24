@@ -97,7 +97,9 @@ export function utilityScore(lesson, now = Date.now()) {
   const severity = baseSev * outcomeFactor;
   const hits = Math.max(0, lesson.hits || 0);
   const last = lesson.last_hit || lesson.created || now;
-  const ageDays = Math.max(0, (now - last) / 86_400_000);
+  const ts = Number(last);
+  const safeLast = Number.isFinite(ts) && ts > 0 ? ts : now;
+  const ageDays = Math.max(0, (now - safeLast) / 86_400_000);
   const recencyDecay = Math.max(0.1, Math.exp(-ageDays / RECENCY_TAU_DAYS));
   return severity * (1 + Math.log(1 + hits)) * recencyDecay;
 }
