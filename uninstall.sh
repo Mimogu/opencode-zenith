@@ -70,7 +70,8 @@ for pair in \
   "zenith-dream:zenith_dream.py" \
   "zenith-loop:zenith_loop.py" \
   "zenith-race:zenith_race.py" \
-  "zenith-evolve:zenith_evolve.py"; do
+  "zenith-evolve:zenith_evolve.py" \
+  "zenith-swarm:zenith_swarm.py"; do
   name="${pair%%:*}"
   script="${pair#*:}"
   helper="$HOME/.local/bin/$name"

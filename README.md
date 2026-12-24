@@ -43,7 +43,7 @@ flowchart TB
     L2 <--> L3
 
     subgraph L3["Layer 3 · Out-of-Process Macro-Harness & Sleep-Time Daemons"]
-        Macro["Autonomous CLIs<br/>zenith-loop (/ralph-loop + bwrap)<br/>zenith-race (/race worktree tournament)<br/>zenith-evolve (/evolve + mutation test)"]
+        Macro["Autonomous CLIs<br/>zenith-loop (/ralph-loop + bwrap)<br/>zenith-race (/race worktree tournament)<br/>zenith-swarm (/swarm & /deep-research)<br/>zenith-evolve (/evolve + mutation test)"]
         Dream["Sleep-Time Memory<br/>zenith-dream (/dream · every 6h)<br/>SQLite L2 ↔ Obsidian Brain Graph"]
         Stack["On-Demand Stack<br/>sentinel.py · model_lab.py (04:00)<br/>opencode-stack-watch (auto-sleep 45s)"]
     end
@@ -63,6 +63,8 @@ flowchart TB
 | **🧠 Obsidian Brain-Graph Memory + `zenith-dream`** | Stores durable facts, architecture notes, and past sessions in SQLite (`l2_memory.db`) synced bidirectionally with an **Obsidian Markdown vault** (`~/.config/opencode/memory-vault/`). Every 6 hours, `zenith-dream` wakes up to deduplicate memories, connect `[[wikilinks]]`, retire outdated beliefs, and distill reusable rules. |
 | **🔁 Fresh-Context Autonomous Loops (`zenith-loop`)** | Run `/ralph-loop` to work through a `feature_list.json` checklist automatically. Each feature runs in a **brand-new OpenCode process** (zero context rot), optionally inside a Bubblewrap (`bwrap`) sandbox, and only marks a task done when your real test command (`verify_cmd`) passes. |
 | **🏁 Parallel Model Races + Critic (`zenith-race`)** | Stuck on a nasty bug? `/race` spins up isolated `git worktree` sandboxes, lets multiple models race to fix it in parallel, gates every candidate with your real test command, and has an independent **cross-model adversarial critic** pick the cleanest patch. |
+| **🐝 Parallel Multi-Worker Swarms (`zenith-swarm`)** | Run `/swarm` to coordinate parallel headless OpenCode workers over a shared SQLite WAL message board. Each worker edits in its own isolated `git worktree` (with `.env` safely excluded from commits), receives only its scoped brief + `#seq` board refs (strict progressive disclosure), and cleans up automatically after synthesis. |
+| **🔬 Parallel Deep Research (`/deep-research`)** | Need a thorough technical comparison? `/deep-research` splits your topic into orthogonal angles, launches parallel read-only researchers, synthesizes one cited Markdown report (`--out`), and can save findings directly into your Obsidian Brain Graph (`--save-to-vault`). |
 | **🧬 Self-Learning Engine (`zenith-evolve`)** | Weekly (or on demand via `/evolve`), Zenith mines recurring failure patterns from your sessions, benchmarks improvements against your personal 20-task suite, writes an actionable `evolution-report.md`, and runs **mutation testing** (`zenith-evolve mutate`) to catch weak tests that pass even when code is broken. |
 | **🛡️ Zero-Key Safe Routing & Auto-Failover** | Works out of the box with **zero paid API keys**. If a model hits a rate limit (`429`), errors (`5xx`), stalls for 120s, or runs out of quota, `auto-failover` silently switches to the next healthy model on your ranked ladder — and never touches paid routes unless your `zenith-config.json` policy allows it. |
 
@@ -155,7 +157,28 @@ zenith-evolve mutate --file src/auth.py --test-cmd "pytest"     # Run mutation t
 ```
 Or inside OpenCode chat: `/evolve --dry-run`. 👉 [Full `zenith-evolve` Guide](docs/GUIDE.md#4-making-opencode-learn-from-itself-with-zenith-evolve-evolve)
 
-### 5. Customize Models & Routing Profiles
+### 5. Coordinate Parallel Workers with `/swarm` (`zenith-swarm`)
+```bash
+# Preview the worker fan-out plan first
+zenith-swarm run --dir . --tasks tasks.json --mode code --worktrees --dry-run
+
+# Run parallel workers in isolated git worktrees and inspect the board progressively
+zenith-swarm run --dir . --tasks tasks.json --mode code --worktrees --max-workers 4
+zenith-swarm board --db .zenith-swarm/board.db --since 0 --summary
+```
+Or inside OpenCode chat: `/swarm run --dir . --tasks tasks.json --mode code --worktrees`. 👉 [Full `zenith-swarm` Guide](docs/GUIDE.md#5-interactive-swarms-with-zenith-swarm-swarm)
+
+### 6. Run Parallel Deep Research with `/deep-research`
+```bash
+# Fan out 4 parallel read-only research angles, write a cited report, and save to your Obsidian vault
+zenith-swarm research \
+  --topic "Compare SQLite WAL vs rollback journal for local AI memory" \
+  --out report.md \
+  --save-to-vault
+```
+Or inside OpenCode chat: `/deep-research "Compare SQLite WAL vs rollback journal" --save-to-vault`. 👉 [Full `/deep-research` Guide](docs/GUIDE.md#6-parallel-deep-research-with-deep-research-and-obsidian-vault)
+
+### 7. Customize Models & Routing Profiles
 - **API Keys (Optional):** Add free or paid keys to `~/.config/opencode/free-models.env` (`OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `OMNIROUTE_API_KEY`) and run `opencode service restart`.
 - **Spend & Failover Policy:** Edit `routingProfile` in `~/.config/opencode/zenith-config.json` (template: [config/zenith-config.example.json](config/zenith-config.example.json)):
 
@@ -172,7 +195,7 @@ Or inside OpenCode chat: `/evolve --dry-run`. 👉 [Full `zenith-evolve` Guide](
 ## 📚 Reference Hub (Click to Expand)
 
 <details>
-<summary><b>🕹️ All 31 Slash Commands</b> — Build, review, explore, automate, and evolve</summary>
+<summary><b>🕹️ All 33 Slash Commands</b> — Build, review, explore, automate, and evolve</summary>
 
 Full usage examples live in the [Complete Skills Catalog](docs/skills-catalog.md#1-slash-commands-command).
 
@@ -180,8 +203,8 @@ Full usage examples live in the [Complete Skills Catalog](docs/skills-catalog.md
 | :--- | :--- |
 | **Build, Debug & Test** | `/feature-dev` · `/plan` · `/debug` · `/build-fix` · `/tdd` · `/test-coverage` · `/refactor-clean` · `/verify` · `/eval` · `/scratch` |
 | **Review & Security** | `/code-review` · `/review-pr` · `/security-scan` · `/grill-me` |
-| **Exploration & Docs** | `/explore` · `/graphify` · `/update-docs` · `/aside` · `/checkpoint` |
-| **Media & Automation** | `/img` · `/video` · `/loop` · `/stop` · `/goal` · `/ralph-loop` · `/race` |
+| **Exploration & Docs** | `/explore` · `/deep-research` · `/graphify` · `/update-docs` · `/aside` · `/checkpoint` |
+| **Media & Automation** | `/img` · `/video` · `/loop` · `/stop` · `/goal` · `/ralph-loop` · `/race` · `/swarm` |
 | **Harness, Memory & Skills** | `/oc-status` · `/lab` · `/dream` · `/evolve` · `/skill-create` |
 
 | Command | What it does | Example |
@@ -191,6 +214,7 @@ Full usage examples live in the [Complete Skills Catalog](docs/skills-catalog.md
 | `/checkpoint` | Save verification state and progress checkpoint | `/checkpoint save migration progress` |
 | `/code-review` | Review code for quality, security, and maintainability | `/code-review check staged changes` |
 | `/debug` | Systematic 4-phase root-cause debugging workflow | `/debug checkout button fails on Safari` |
+| `/deep-research` | Parallel multi-angle read-only research & cited report (`zenith-swarm research`) | `/deep-research "SQLite WAL vs rollback" --save-to-vault` |
 | `/dream` | Run sleep-time memory consolidation & Obsidian sync (`zenith-dream`) | `/dream --dry-run` |
 | `/eval` | Evaluate changes against acceptance criteria | `/eval check this PR against the spec` |
 | `/evolve` | Run offline GEPA self-evolution report (`zenith-evolve`) | `/evolve --dry-run` |
@@ -212,6 +236,7 @@ Full usage examples live in the [Complete Skills Catalog](docs/skills-catalog.md
 | `/security-scan` | Audit agents, hooks, MCPs, permissions, and secrets | `/security-scan audit MCP permissions` |
 | `/skill-create` | Turn git history or workflows into reusable skills | `/skill-create make release checklist skill` |
 | `/stop` | Pause or delete a recurring `/loop` automation | `/stop pause the health-scan loop` |
+| `/swarm` | Parallel multi-worker swarm over a shared SQLite board (`zenith-swarm`) | `/swarm run --dir . --tasks tasks.json --worktrees` |
 | `/tdd` | Enforce TDD workflow with 80%+ coverage | `/tdd write tests then implement discount` |
 | `/test-coverage` | Analyze and improve test coverage | `/test-coverage raise coverage on billing` |
 | `/update-docs` | Update documentation for recent changes | `/update-docs document the new CLI flags` |
@@ -304,7 +329,7 @@ Zenith routes web tasks cleanly (see [config/CONNECTORS.md](config/CONNECTORS.md
 <details>
 <summary><b>🎛️ Environment Kill-Switches (<code>OPENCODE_NO_*</code>)</b></summary>
 
-Disable any individual harness layer without editing files (see [docs/GUIDE.md](docs/GUIDE.md#5-troubleshooting--kill-switches) for the full table):
+Disable any individual harness layer without editing files (see [docs/GUIDE.md](docs/GUIDE.md#7-troubleshooting--kill-switches) for the full table):
 
 - **Master switch:** `OPENCODE_CONTEXT_ENGINE=0` (disables the entire context engine)
 - **Per-prompt tags:** `#noskills`, `#nomem`, `#noimgread`, `#noinstall`
@@ -344,7 +369,7 @@ scripts/smoke-linux.sh
 - **How do I invoke a vault skill?** Just describe your task (the 2-tier router injects matching skills automatically) or mention `@skill-name` directly.
 - **Want optional semantic memory search?** BM25 keyword search works out of the box with zero setup. For local vector search, install [Ollama](https://ollama.com) and run `ollama pull embeddinggemma` (~620 MB).
 
-👉 See [docs/GUIDE.md](docs/GUIDE.md#5-troubleshooting--kill-switches) for more troubleshooting steps.
+👉 See [docs/GUIDE.md](docs/GUIDE.md#7-troubleshooting--kill-switches) for more troubleshooting steps.
 
 </details>
 

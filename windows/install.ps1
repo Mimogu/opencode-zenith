@@ -639,6 +639,7 @@ $zenithShims = @{
     'zenith-loop.cmd'   = 'zenith_loop.py'
     'zenith-race.cmd'   = 'zenith_race.py'
     'zenith-evolve.cmd' = 'zenith_evolve.py'
+    'zenith-swarm.cmd'  = 'zenith_swarm.py'
 }
 foreach ($shimName in $zenithShims.Keys) {
     $scriptPath = Join-Path $ConfigDir "scripts\$($zenithShims[$shimName])"

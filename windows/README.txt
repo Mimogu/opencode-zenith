@@ -19,7 +19,7 @@ What this installs
     the self-evolution report.
   A small background helper moves back to the better model when it recovers.
 - Zenith CLI commands on your PATH: zenith-dream, zenith-loop, zenith-race,
-  and zenith-evolve (installed alongside opencode / opencode2).
+  zenith-evolve, and zenith-swarm (installed alongside opencode / opencode2).
 - OmniRoute, a local AI gateway on http://localhost:20128, used as a
   fallback when the free OpenCode models run out.
 
@@ -59,7 +59,7 @@ Then open a new terminal.
 Useful
 ------
 - Model ranking status:   python "%USERPROFILE%\.config\opencode\oc-status.py"
-- Zenith harness CLIs:    zenith-dream, zenith-loop, zenith-race, zenith-evolve
+- Zenith harness CLIs:    zenith-dream, zenith-loop, zenith-race, zenith-evolve, zenith-swarm
 - OmniRoute dashboard:    http://localhost:20128
 - Setup log:              shown at the end of setup (in your TEMP folder)
 

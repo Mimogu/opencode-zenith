@@ -7,7 +7,9 @@ Welcome to the plain-English walkthrough for OpenCode Zenith's most powerful wor
 2. [Autonomous Building with `zenith-loop` (`/ralph-loop`)](#2-autonomous-building-with-zenith-loop-ralph-loop)
 3. [Racing Models on Tough Bugs with `zenith-race` (`/race`)](#3-racing-models-on-tough-bugs-with-zenith-race-race)
 4. [Making OpenCode Learn From Itself with `zenith-evolve` (`/evolve`)](#4-making-opencode-learn-from-itself-with-zenith-evolve-evolve)
-5. [Troubleshooting & Kill-Switches](#5-troubleshooting--kill-switches)
+5. [Interactive Swarms with `zenith-swarm` (`/swarm`)](#5-interactive-swarms-with-zenith-swarm-swarm)
+6. [Parallel Deep Research with `/deep-research` and Obsidian Vault](#6-parallel-deep-research-with-deep-research-and-obsidian-vault)
+7. [Troubleshooting & Kill-Switches](#7-troubleshooting--kill-switches)
 
 ---
 
@@ -212,7 +214,107 @@ zenith-evolve mutate \
 
 ---
 
-## 5. Troubleshooting & Kill-Switches
+## 5. Interactive Swarms with `zenith-swarm` (`/swarm`)
+
+When a feature or refactor splits cleanly into independent pieces, `zenith-swarm` fans the work out across **parallel headless OpenCode workers** that coordinate over a shared **SQLite WAL message board** — without ever colliding on the same files.
+
+### Why It Stays Fast & Token-Safe (Progressive Disclosure)
+- **Scoped worker briefs:** Each worker receives **only** its own task slice and a `#seq` board reference — never full repository trees or giant chat transcripts.
+- **2-Tier SkillRouter inherited:** Every spawned worker automatically uses Zenith's progressive-disclosure vault (only **8 core skills** auto-loaded; **282 specialist vault skills** loaded on demand).
+- **Safe `git worktree` isolation:** With `--worktrees`, each worker gets its own temporary worktree. Local `.env` / `.worktreeinclude` files are copied safely for tests, while `.env` is explicitly excluded from `git add` so secrets can never leak into a diff or commit. Temporary worktrees are cleaned up automatically when the swarm finishes.
+
+### Step 1: Create a `tasks.json` Slice Plan
+Give each worker a distinct name and disjoint files so parallel edits never conflict:
+```json
+{
+  "goal": "Add CSV export and unit tests for billing reports",
+  "tasks": [
+    {
+      "name": "serializer",
+      "prompt": "Implement CSV invoice serialization in src/billing/csv_export.py with UTF-8 BOM and ISO-8601 dates."
+    },
+    {
+      "name": "tests",
+      "prompt": "Add unit tests for CSV export edge cases in tests/test_csv_export.py."
+    }
+  ]
+}
+```
+
+### Step 2: Preview, Then Launch the Swarm
+Always preview the plan with `--dry-run` first:
+```bash
+# 1. Preview worker slices, models, and worktree layout (zero model calls)
+zenith-swarm run --dir /path/to/your-repo --tasks tasks.json --mode code --worktrees --dry-run
+
+# 2. Launch parallel workers in isolated git worktrees (optional --sandbox for Bubblewrap)
+zenith-swarm run \
+  --dir /path/to/your-repo \
+  --tasks tasks.json \
+  --mode code \
+  --worktrees \
+  --max-workers 4 \
+  --sandbox
+```
+You can also invoke it from OpenCode chat using `/swarm`.
+
+### Step 3: Inspect the Shared Message Board Progressively
+Instead of dumping an entire transcript, pull only the board messages you need:
+```bash
+# Check swarm & worker states
+zenith-swarm status --db /path/to/board.db
+
+# Compact summary of all posts since message #0
+zenith-swarm board --db /path/to/board.db --since 0 --summary
+
+# Pull exact messages by sequence number or cap the result count
+zenith-swarm board --db /path/to/board.db --seqs 1,4 --limit 10
+```
+
+---
+
+## 6. Parallel Deep Research with `/deep-research` and Obsidian Vault
+
+Need a thorough, cited technical report on an architecture decision, library comparison, or unfamiliar topic? `/deep-research` (`zenith-swarm research`) fans out **parallel read-only research workers** across orthogonal angles and synthesizes their findings into one clean Markdown report.
+
+### How It Works
+1. **Splits your topic into angles:** Generates **4 orthogonal angles** automatically (or uses your custom `--angles "a1,a2,a3,a4"`).
+2. **Parallel read-only research:** Spawns headless workers that post cited findings to the shared SQLite WAL board — strictly read-only, never touching your repository files.
+3. **Read-only synthesis:** A dedicated synthesizer combines all worker posts into a single cited Markdown report without creating stray files in your working directory.
+4. **Direct Obsidian vault save (`--save-to-vault`):** Optionally writes the synthesized report with clean YAML frontmatter straight into `~/.config/opencode/memory-vault/observations/`, ready for Graph View and `zenith-dream` consolidation.
+
+### Step 1: Preview Your Research Angles
+```bash
+zenith-swarm research \
+  --topic "Compare SQLite WAL vs rollback journal for local AI memory" \
+  --dry-run
+```
+
+### Step 2: Run Research & Save Directly to Your Obsidian Vault
+```bash
+# Run 4 parallel researchers, write report.md, and save to ~/.config/opencode/memory-vault/observations/
+zenith-swarm research \
+  --topic "Compare SQLite WAL vs rollback journal for local AI memory" \
+  --angles "concurrency,crash-recovery,disk-overhead,backup-safety" \
+  --max-workers 4 \
+  --out ./sqlite-wal-report.md \
+  --save-to-vault
+```
+Or run it directly inside OpenCode chat:
+```text
+/deep-research "Compare SQLite WAL vs rollback journal for local AI memory" --save-to-vault
+```
+
+### Step 3: View It in Your Obsidian Brain Graph
+After `--save-to-vault`, your report appears immediately in **`~/.config/opencode/memory-vault/observations/`**. To index it into SQLite L2 memory right away (instead of waiting for the 6-hour `zenith-dream` timer):
+```bash
+zenith-dream --import --dry-run   # Preview the new observation
+zenith-dream --import             # Import into l2_memory.db
+```
+
+---
+
+## 7. Troubleshooting & Kill-Switches
 
 ### Quick Health Checks
 Before changing settings, run Zenith's read-only diagnostics (zero model calls):
