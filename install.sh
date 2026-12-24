@@ -785,25 +785,43 @@ if content:
 if os.path.isfile(config_env):
     os.chmod(config_env, 0o600)
 
-# If NVIDIA_API_KEY was skipped and opencode.json still defaults to nvidia/*,
-# switch default model to a working free model so the first turn doesn't 401.
+# Align opencode.json defaults with the API keys actually configured so zero-key installs never 401.
 try:
     has_nv = bool(os.environ.get('NVIDIA_API_KEY', '') or get_key('NVIDIA_API_KEY'))
     has_or = bool(os.environ.get('OPENROUTER_API_KEY', '') or get_key('OPENROUTER_API_KEY'))
+    has_omni = bool(os.environ.get('OMNIROUTE_API_KEY', '') or get_key('OMNIROUTE_API_KEY'))
     oc_cfg_path = os.path.join(config_dir, 'opencode.json')
-    if not has_nv and os.path.isfile(oc_cfg_path):
+    if os.path.isfile(oc_cfg_path):
         with open(oc_cfg_path, 'r', encoding='utf-8') as f:
             oc_cfg = json.load(f)
-        fallback_model = 'openrouter/nvidia/nemotron-3.5-super-vl:free' if has_or else 'opencode/deepseek-v4.1-flash-free'
+        fallback_model = 'openrouter/nvidia/nemotron-3.5-super-vl:free' if has_or else 'opencode/muse-ember-1.1-free'
         changed = False
-        for field in ('model', 'small_model'):
-            if isinstance(oc_cfg.get(field), str) and oc_cfg[field].startswith('nvidia/'):
-                oc_cfg[field] = fallback_model
+        if not has_nv:
+            for field in ('model', 'small_model'):
+                if isinstance(oc_cfg.get(field), str) and oc_cfg[field].startswith('nvidia/'):
+                    oc_cfg[field] = fallback_model
+                    changed = True
+        agents = oc_cfg.setdefault('agents', {})
+        if has_omni:
+            if isinstance(agents.get('title'), dict) and agents['title'].get('model') == 'opencode/muse-ember-1.1-free':
+                agents['title']['model'] = 'omniroute/omni-quick'
                 changed = True
+            if isinstance(agents.get('compaction'), dict) and agents['compaction'].get('model') == 'opencode/muse-ember-1.1-free':
+                agents['compaction']['model'] = 'omniroute/omni-explore'
+                changed = True
+        else:
+            for field in ('model', 'small_model'):
+                if isinstance(oc_cfg.get(field), str) and oc_cfg[field].startswith('omniroute/'):
+                    oc_cfg[field] = fallback_model
+                    changed = True
+            for sub in ('title', 'compaction'):
+                if isinstance(agents.get(sub), dict) and str(agents[sub].get('model', '')).startswith('omniroute/'):
+                    agents[sub]['model'] = fallback_model
+                    changed = True
         if changed:
             with open(oc_cfg_path, 'w', encoding='utf-8') as f:
                 json.dump(oc_cfg, f, indent=2)
-            print(f'  [✓] NVIDIA skipped; default model set to {fallback_model}.')
+            print('  [✓] Aligned default models with configured provider keys.')
 except Exception:
     pass
 

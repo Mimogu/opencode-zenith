@@ -136,12 +136,11 @@ DEFAULT_BUDGET = 14          # assistant messages per daily round (opencode free
 # nvidia: NVIDIA NIM free API (40 req/min, 10,000 req/day per account), so its budget is not the constraint
 # explabs: Experiential Labs free tier, 10 req/min and 1M tokens/day shared by its free models
 # (~50 OpenCode steps), so the lab takes a small slice and leaves the rest for real sessions
-DEFAULT_BUDGETS = {"opencode": 14, "openrouter": 20, "omniroute": 24, "nvidia": 60, "explabs": 10}
+DEFAULT_BUDGETS = {"opencode": 8, "openrouter": 12, "omniroute": 24, "nvidia": 60, "explabs": 10}
 DEFAULT_PROVIDERS = ["opencode", "openrouter", "omniroute", "nvidia", "explabs"]
-# Added to a model's score when ranking, so a free OpenCode model wins near-ties.
-# nvidia sits between: free with a daily cap high enough for all-day use, but prompts are logged by NVIDIA
-# explabs: small daily cap and prompt capture on by default on Free, so below nvidia
-DEFAULT_BIAS = {"opencode": 8.0, "omniroute": 0.0, "openrouter": -2.0, "nvidia": 4.0, "explabs": 2.0}
+# Added to a model's score when ranking, so a free OpenCode model wins near-ties,
+# followed by fast local OmniRoute combos (Gemini/NVIDIA) ahead of throttled OpenRouter free pools.
+DEFAULT_BIAS = {"opencode": 8.0, "omniroute": 2.0, "openrouter": -2.0, "nvidia": 4.0, "explabs": 2.0}
 NON_CHAT = {"omniroute/omni-image"}
 # classifiers, guards and embedders are listed as free models but cannot run an agent turn
 NON_CHAT_RE = re.compile(r"(?i)(content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen)")

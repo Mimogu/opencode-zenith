@@ -5,10 +5,10 @@
   "small_model": "opencode/muse-ember-1.1-free",
   "agents": {
     "title": {
-      "model": "omniroute/omni-quick"
+      "model": "opencode/muse-ember-1.1-free"
     },
     "compaction": {
-      "model": "omniroute/omni-explore"
+      "model": "opencode/muse-ember-1.1-free"
     }
   },
   "permission": {
