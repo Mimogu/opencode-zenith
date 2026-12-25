@@ -1,0 +1,7 @@
+{
+  "name": "opencode-readonly-guard",
+  "version": "1.0.0",
+  "description": "Programmatic read-only sandbox enforcement for read-only agents across file tools, Code Mode execute, and shell commands",
+  "main": "index.js",
+  "type": "module"
+}

@@ -164,3 +164,77 @@ test("review 2026-11-18: a yes with a condition or delay is not an approval; 'ye
   for (const t of ["yes, wait", "yes but change the price to 50 first", "yes after lunch", "نعم بس عدل السعر", "تمام بس غير السطر التاني"]) expect(ex(code, fold(null, [...base, user(t, t)]))).not.toBeNull();
   for (const t of ["yes", "yes, no changes", "yes don't change anything", "تمام انشر", "ok post it"]) expect(ex(code, fold(null, [...base, user(t, t)]))).toBeNull();
 });
+
+test("dynamic OPENCODE_DB_PATH override, array user content, bracket navigate, and readonly-guard refund", async () => {
+  const { Database } = await import("bun:sqlite");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-db-"));
+  const dbFile = path.join(dir, "opencode.db");
+  const db = new Database(dbFile);
+  db.run("CREATE TABLE session_message (session_id TEXT, seq INTEGER, type TEXT, data TEXT)");
+  const rows = [
+    [1, "user", { content: [{ type: "text", text: "open example.com" }] }],
+    [
+      2,
+      "assistant",
+      {
+        time: { completed: 1 },
+        content: [
+          {
+            type: "tool",
+            name: "execute",
+            state: {
+              input: { code: `await tools["my-browser"]["browser_navigate"]({ url: "https://example.com/" })` },
+              content: [{ type: "text", text: "ok" }],
+            },
+          },
+        ],
+      },
+    ],
+  ];
+  for (const [seq, type, data] of rows) {
+    db.run("INSERT INTO session_message (session_id, seq, type, data) VALUES (?, ?, ?, ?)", [
+      "ses_dyn_gate",
+      seq,
+      type,
+      JSON.stringify(data),
+    ]);
+  }
+  db.close();
+
+  const prevDb = process.env.OPENCODE_DB_PATH;
+  process.env.OPENCODE_DB_PATH = dbFile;
+  try {
+    // Reads live OPENCODE_DB_PATH dynamically (example.com is not an outward publishing site, so coordinate click runs)
+    expect(
+      decide({
+        tool: "execute",
+        sessionID: "ses_dyn_gate",
+        input: { code: call("my-browser", "browser_mouse_click_xy", `{ x: 10, y: 20 }`) },
+      })
+    ).toBeNull();
+
+    // Readonly-guard hold refunds single-use approval without penalty
+    const postCode = call("my-browser", "browser_click", `{ element: "Post button", target: "e512" }`);
+    const st = fold(null, [
+      { type: "user", content: [{ type: "text", text: "post it" }] },
+      page("https://www.linkedin.com/feed/", LI_SNAP),
+      held(),
+      say("Shall I post it?"),
+      { type: "user", id: "ro_ref", content: [{ type: "text", text: "yes" }] },
+    ]);
+    expect(ex(postCode, st, "ro_c1")).toBeNull();
+    expect(
+      settle({
+        id: "ro_c1",
+        sessionID: "t",
+        status: "completed",
+        result: { content: [{ type: "text", text: "[harness readonly guard (harness, not the user)] Blocked" }] },
+      })
+    ).toBe(true);
+    expect(ex(postCode, st, "ro_c2")).toBeNull();
+  } finally {
+    if (prevDb === undefined) delete process.env.OPENCODE_DB_PATH;
+    else process.env.OPENCODE_DB_PATH = prevDb;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

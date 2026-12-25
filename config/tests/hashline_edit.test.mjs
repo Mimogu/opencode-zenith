@@ -1,5 +1,6 @@
 // bun test ~/.config/opencode/tests/hashline_edit.test.mjs
 import { test, expect, describe } from "bun:test";
+import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,7 @@ import plugin, {
   HASH_ALPHABET,
   DEFAULT_RLM_MAX_OUTPUT_BYTES,
   hashLine,
+  splitLines,
   formatHashlined,
   verifyAnchor,
   applyHashlineEdits,
@@ -15,7 +17,10 @@ import plugin, {
   handleHashlineRead,
   handleHashlineEdit,
   handleRlmAnalyze,
+  setSessionDirectory,
+  clearSessionDirectories,
 } from "../plugins/hashline-edit/index.js";
+import { clearSessionAgents, setSessionAgent } from "../plugins/readonly-guard/index.js";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hashline-edit-test-"));
 process.on("exit", () => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -428,5 +433,233 @@ describe("hashline-edit safety regressions", () => {
     } finally {
       fs.chmodSync(roFile, 0o644);
     }
+  });
+
+  test("Bug #7: resolves relative paths against session project directory (hooks, SQLite session_v2, ctx.location, workdir) instead of process.cwd()", async () => {
+    const projDir = fs.mkdtempSync(path.join(tmpDir, "session-proj-"));
+    fs.mkdirSync(path.join(projDir, "src"), { recursive: true });
+    const targetFile = path.join(projDir, "src", "hello.txt");
+    fs.writeFileSync(targetFile, "alpha\nbeta\n", "utf8");
+
+    const origDb = process.env.OPENCODE_DB_PATH;
+    try {
+      clearSessionDirectories();
+      clearSessionAgents();
+
+      // 1. Tracked via SQLite session_v2.directory (simulating `opencode serve --service` where process.cwd() != projDir)
+      const dbFile = path.join(tmpDir, "serve-sessions.db");
+      const db = new Database(dbFile);
+      db.run("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT, agent TEXT, permission TEXT)");
+      db.run("INSERT INTO session_v2 (id, directory, agent, permission) VALUES (?, ?, ?, ?)", [
+        "ses_serve_1",
+        projDir,
+        "build",
+        "[]",
+      ]);
+      db.close();
+      process.env.OPENCODE_DB_PATH = dbFile;
+
+      const readRes = await handleHashlineRead({ file_path: "src/hello.txt" }, { sessionID: "ses_serve_1" });
+      expect(readRes.content).toContain(targetFile);
+      expect(readRes.content).toContain(`2#${hashLine("beta")}|beta`);
+
+      const editRes = await handleHashlineEdit(
+        {
+          file_path: "src/hello.txt",
+          edits: [{ op: "replace_line", anchor: `2#${hashLine("beta")}`, content: "BETA_UPDATED" }],
+        },
+        { sessionID: "ses_serve_1" }
+      );
+      expect(editRes.content).toContain("Applied 1 edit(s)");
+      expect(fs.readFileSync(targetFile, "utf8")).toBe("alpha\nBETA_UPDATED\n");
+
+      // rlm_analyze resolves relative target_path AND defaults cwd to session directory when target_path is omitted
+      const rlmRel = await handleRlmAnalyze(
+        {
+          target_path: "src/hello.txt",
+          code: "print(open(TARGET_PATH, encoding='utf-8').read().strip())",
+        },
+        { sessionID: "ses_serve_1" }
+      );
+      expect(rlmRel.content.trim()).toBe("alpha\nBETA_UPDATED");
+
+      const rlmCwd = await handleRlmAnalyze(
+        {
+          code: "import os; print(os.path.realpath(os.getcwd()))",
+        },
+        { sessionID: "ses_serve_1" }
+      );
+      expect(rlmCwd.content.trim()).toBe(fs.realpathSync(projDir));
+
+      // 2. Plugin setup hooks (`session.hook("context")`, `ctx.location.directory`, `ctx.session.get`)
+      clearSessionDirectories();
+      let ctxHook = null;
+      const registered = new Map();
+      const projDir2 = fs.mkdtempSync(path.join(tmpDir, "session-proj2-"));
+      fs.writeFileSync(path.join(projDir2, "note.md"), "hello world\n", "utf8");
+
+      await plugin.setup({
+        location: { directory: projDir2 },
+        session: {
+          hook: (name, fn) => {
+            if (name === "context") ctxHook = fn;
+          },
+          get: async ({ sessionID }) => (sessionID === "ses_remote" ? { location: { directory: projDir2 } } : null),
+        },
+        tool: {
+          hook: () => {},
+          transform: async (fn) => fn({ add: (def) => registered.set(def.name, def) }),
+        },
+      });
+
+      const viaSessionGet = await registered.get("hashline_read").execute(
+        { file_path: "note.md" },
+        { sessionID: "ses_remote" }
+      );
+      expect(viaSessionGet.content).toContain(`1#${hashLine("hello world")}|hello world`);
+
+      ctxHook?.({ sessionID: "ses_hooked", directory: projDir });
+      const viaHook = await registered.get("hashline_read").execute(
+        { file_path: "src/hello.txt" },
+        { sessionID: "ses_hooked" }
+      );
+      expect(viaHook.content).toContain("BETA_UPDATED");
+
+      // Explicit workdir overrides session directory
+      const viaWorkdir = await handleHashlineRead({ file_path: "note.md", workdir: projDir2 });
+      expect(viaWorkdir.content).toContain("hello world");
+    } finally {
+      clearSessionDirectories();
+      clearSessionAgents();
+      if (origDb === undefined) delete process.env.OPENCODE_DB_PATH;
+      else process.env.OPENCODE_DB_PATH = origDb;
+    }
+  });
+
+  test("handleHashlineEdit enforces defense-in-depth read-only agent blocking and rejects whitespace-only file_path", async () => {
+    const victim = path.join(tmpDir, "ro-victim.txt");
+    fs.writeFileSync(victim, "keep\n", "utf8");
+    try {
+      setSessionAgent("ses_explorer_direct", "explorer");
+      const blocked = await handleHashlineEdit(
+        {
+          file_path: victim,
+          edits: [{ op: "replace_line", anchor: `1#${hashLine("keep")}`, content: "pwned" }],
+        },
+        { sessionID: "ses_explorer_direct" }
+      );
+      expect(blocked.content).toContain("[harness readonly guard");
+      expect(fs.readFileSync(victim, "utf8")).toBe("keep\n");
+
+      const blankRead = await handleHashlineRead({ file_path: "   " });
+      expect(blankRead.content).toBe("Error: file_path is required.");
+      const blankEdit = await handleHashlineEdit({ file_path: "   ", edits: [] });
+      expect(blankEdit.content).toBe("Error: file_path is required.");
+    } finally {
+      clearSessionAgents();
+    }
+  });
+
+  test("preserves UTF-8 BOM, dangling symlinks, exact 0775 file modes regardless of umask, and gives clear hint on stale 0#00", () => {
+    // 1. UTF-8 BOM preservation + clean line-1 hash
+    const bomText = "\uFEFFfirst\r\nsecond\r\n";
+    expect(splitLines(bomText).hasBom).toBe(true);
+    expect(formatHashlined(bomText).split("\n")[0]).toBe(`1#${hashLine("first")}|first`);
+    const bomEdited = applyHashlineEdits(bomText, [
+      { op: "replace_line", anchor: `1#${hashLine("first")}`, content: "FIRST_NEW" },
+    ]);
+    expect(bomEdited.ok).toBe(true);
+    expect(bomEdited.content).toBe("\uFEFFFIRST_NEW\r\nsecond\r\n");
+
+    // 2. Stale "0#00" on non-empty file gives fresh line-1 hint
+    const staleEmpty = applyHashlineEdits("existing\n", [
+      { op: "insert_after", anchor: "0#00", content: "added" },
+    ]);
+    expect(staleEmpty.ok).toBe(false);
+    expect(staleEmpty.errors[0].error).toContain("not empty");
+    expect(staleEmpty.errors[0].hint).toContain(`1#${hashLine("existing")}|existing`);
+
+    // 3. Dangling symlink is preserved (writes target file instead of clobbering symlink)
+    const danglingTarget = path.join(tmpDir, "dangling-real.txt");
+    const danglingLink = path.join(tmpDir, "dangling-link.txt");
+    fs.symlinkSync(danglingTarget, danglingLink);
+    writeFileAtomic(danglingLink, "created-through-symlink\n");
+    expect(fs.lstatSync(danglingLink).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(danglingTarget, "utf8")).toBe("created-through-symlink\n");
+
+    // 4. Exact 0o775 mode preserved despite process umask (e.g. 0o022)
+    const modeFile = path.join(tmpDir, "exec-775.sh");
+    fs.writeFileSync(modeFile, "#!/bin/sh\necho 1\n", "utf8");
+    fs.chmodSync(modeFile, 0o775);
+    writeFileAtomic(modeFile, "#!/bin/sh\necho 2\n");
+    expect(fs.statSync(modeFile).mode & 0o777).toBe(0o775);
+  });
+
+  test("rlm_analyze blocks _posixsubprocess, ctypes, non-ro sqlite3, writable mmap, os.utime, os.kill, signal override, and slices multi-byte UTF-8 <= 12KB", async () => {
+    const existingFile = path.join(tmpDir, "rlm-victim.txt");
+    fs.writeFileSync(existingFile, "immutable\n", "utf8");
+    const origMtime = fs.statSync(existingFile).mtimeMs;
+    const sqliteTarget = path.join(tmpDir, "pwn.sqlite");
+    const literalUriFile = path.join(tmpDir, "file:pwn_no_uri.db?mode=ro");
+
+    const extraBreakouts = [
+      `import ctypes; ctypes.CDLL(None)`,
+      `import _posixsubprocess; _posixsubprocess.fork_exec()`,
+      `import sqlite3; sqlite3.connect(${JSON.stringify(sqliteTarget)})`,
+      `import sqlite3; sqlite3.connect("file:" + ${JSON.stringify(sqliteTarget)} + "?mode=rwc", uri=True)`,
+      // Critical regression (#22): "file:...?mode=ro" WITHOUT uri=True (or with uri=False, or via _sqlite3 / Connection / raw C base)
+      `import sqlite3; sqlite3.connect("file:pwn_no_uri.db?mode=ro")`,
+      `import sqlite3; sqlite3.connect("file:pwn_no_uri.db?mode=ro", uri=False)`,
+      `import _sqlite3; _sqlite3.connect("file:pwn_no_uri.db?mode=ro")`,
+      `import sqlite3; sqlite3.Connection("file:pwn_no_uri.db?mode=ro")`,
+      `import sqlite3; sqlite3.Connection.__bases__[0]("file:pwn_no_uri.db?mode=ro")`,
+      `import os; os.utime(${JSON.stringify(existingFile)}, (0, 0))`,
+      `import os; os.kill(os.getppid(), 0)`,
+      `import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN)`,
+      `import os, mmap; fd = os.open(${JSON.stringify(existingFile)}, os.O_RDONLY); mmap.mmap(fd, 4)`,
+    ];
+
+    for (const code of extraBreakouts) {
+      const res = await runRlmAnalyze({ targetPath: tmpDir, code });
+      expect(res.ok).toBe(false);
+      expect(res.output).toContain("PermissionError");
+    }
+    expect(fs.existsSync(sqliteTarget)).toBe(false);
+    expect(fs.existsSync(literalUriFile)).toBe(false);
+    expect(fs.statSync(existingFile).mtimeMs).toBe(origMtime);
+
+    // Legitimate read-only SQLite (:memory: and mode=ro) and ACCESS_READ mmap STILL WORK!
+    const roDb = path.join(tmpDir, "legit-ro.sqlite");
+    const db = new Database(roDb);
+    db.run("CREATE TABLE items (name TEXT)");
+    db.run("INSERT INTO items VALUES ('ok_row')");
+    db.close();
+
+    const legitRes = await runRlmAnalyze({
+      targetPath: tmpDir,
+      code: `
+import mmap, os, sqlite3
+m = sqlite3.connect(":memory:")
+m.execute("CREATE TABLE t (x INT)")
+ro = sqlite3.connect("file:" + ${JSON.stringify(roDb)} + "?mode=ro", uri=True)
+val = ro.execute("SELECT name FROM items").fetchone()[0]
+fd = os.open(${JSON.stringify(existingFile)}, os.O_RDONLY)
+mm = mmap.mmap(fd, 9, access=mmap.ACCESS_READ)
+data = mm[:].decode("utf-8")
+mm.close()
+os.close(fd)
+print(f"{val}:{data}")
+`,
+    });
+    expect(legitRes.ok).toBe(true);
+    expect(legitRes.output.trim()).toBe("ok_row:immutable");
+
+    // Multi-byte 4-byte emoji flood never exceeds DEFAULT_RLM_MAX_OUTPUT_BYTES or emits broken U+FFFD
+    const emojiRes = await runRlmAnalyze({
+      code: `print("🚀🔥日本語" * 5000)`,
+    });
+    expect(emojiRes.truncated).toBe(true);
+    expect(Buffer.byteLength(emojiRes.output, "utf8")).toBeLessThanOrEqual(DEFAULT_RLM_MAX_OUTPUT_BYTES);
+    expect(emojiRes.output.includes("\uFFFD")).toBe(false);
   });
 });

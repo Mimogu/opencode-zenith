@@ -9,11 +9,16 @@ import { fileURLToPath } from "node:url";
 import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const configDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
+const IS_REPO_CHECKOUT = fs.existsSync(path.join(SELF_DIR, "..", ".git"));
+const configDir = () => path.resolve(process.env.OPENCODE_CONFIG_DIR || SELF_DIR);
 const logFile = () => path.join(configDir(), "context-engine.log");
-function log(msg) { try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] subagent-dedupe ${msg}\n`); } catch {} }
+function log(msg) {
+  if (!process.env.OPENCODE_CONFIG_DIR && IS_REPO_CHECKOUT) return;
+  try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] subagent-dedupe ${msg}\n`); } catch {}
+}
 
 const CHANGES = /^(write|edit|patch|multiedit|apply_patch|hashline_edit|shell|bash)$/; // tools after which a re-check is legitimate
+const EXECUTE_MUTATING_RE = /\btools\s*(?:\?\.)?\s*(?:\[\s*["'`](write|edit|patch|multiedit|apply_patch|hashline_edit|shell|bash)["'`]\s*\]|\.\s*(write|edit|patch|multiedit|apply_patch|hashline_edit|shell|bash)\b)|\{\s*[^}]*\b(write|edit|patch|multiedit|apply_patch|hashline_edit|shell|bash)\b[^}]*\}\s*=\s*tools\b|\b(?:fs|fsPromises)\s*\.\s*(?:writeFile|writeFileSync|appendFile|appendFileSync|rm|rmSync|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync)\s*\(|\bBun\s*\.\s*write\s*\(/;
 const sessions = new Map(); // sessionID -> { changes: n, seen: Map(key -> { changes, at }), byCall: Map(call id -> key) }
 const MAX_PER_SESSION = 200;
 
@@ -53,7 +58,10 @@ export function decide(e) {
     if (sessions.size > 300) sessions.delete(sessions.keys().next().value);
   }
   const tool = String(e.tool || "").toLowerCase();
-  if (CHANGES.test(tool)) { s.changes += 1; return null; }
+  if (CHANGES.test(tool) || (tool === "execute" && EXECUTE_MUTATING_RE.test(String(e.input?.code || "")))) {
+    s.changes += 1;
+    return null;
+  }
   if (tool !== "subagent" && tool !== "task") return null;
   const agentName = e.input?.agent || e.input?.subagent_type;
   const key = keyOf(e.input);
@@ -72,8 +80,15 @@ export function settle(e) {
   const key = s && e?.id && s.byCall.get(e.id);
   if (!key) return;
   s.byCall.delete(e.id);
+  const contentText = Array.isArray(e.result?.content)
+    ? e.result.content.map((c) => c?.text || "").join("\n")
+    : typeof e.result?.content === "string"
+      ? e.result.content
+      : "";
   const out = JSON.stringify(e.output ?? e.result ?? "");
-  if (e.error || /"type":"error"|\bstate="(failed|error)"|^"?Error\b/.test(out)) s.seen.delete(key);
+  if (e.status === "error" || e.error || /^Error\b/m.test(contentText) || /"type":"error"|\bstate="(failed|error)"|^"?Error\b/.test(out)) {
+    s.seen.delete(key);
+  }
 }
 
 export function configuredAgentModel(agentName) {
@@ -119,11 +134,18 @@ export function routeChild(e, cfg = loadZenithConfig()) {
       "doc-updater": "explore",
       architect: "plan",
       planner: "plan",
+      plan: "plan",
       verifier: "review",
       review: "review",
+      reviewer: "review",
       "code-reviewer": "review",
       "security-reviewer": "review",
       "database-reviewer": "review",
+      "thermo-review": "review",
+      "thermo-quality-review": "review",
+      "comment-sicko": "review",
+      quick: "quick",
+      local: "quick",
     }[agentName];
     chain = categories?.[category] ?? categories?.build ?? [];
   } catch {}

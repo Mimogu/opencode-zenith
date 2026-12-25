@@ -180,17 +180,23 @@ permissions:
     resource: "godot --headless --check-only*"
     effect: allow
   - action: shell
-    resource: "echo *"
-    effect: allow
-  - action: shell
-    resource: "printf *"
-    effect: allow
-  - action: shell
     resource: "git branch"
     effect: allow
   - action: shell
     resource: "git branch *"
     effect: allow
+  - action: shell
+    resource: "git branch -d*"
+    effect: deny
+  - action: shell
+    resource: "git branch -D*"
+    effect: deny
+  - action: shell
+    resource: "git branch -m*"
+    effect: deny
+  - action: shell
+    resource: "git branch -M*"
+    effect: deny
   - action: shell
     resource: "git rev-parse *"
     effect: allow
@@ -213,6 +219,9 @@ permissions:
     resource: "python -m mypy*"
     effect: allow
   - action: edit
+    resource: "*"
+    effect: deny
+  - action: hashline_edit
     resource: "*"
     effect: deny
   - action: playwright_*

@@ -63,3 +63,60 @@ test("hashline_edit & apply_patch reset dedupe; circular/BigInt inputs and null 
   // routeChild with null cfg does not throw
   expect(() => routeChild({ tool: "subagent", input: { agent: "explorer", prompt: "hi" } }, null)).not.toThrow();
 });
+
+test("Code Mode execute mutations reset dedupe, settle refunds status:error, and routeChild maps thermo-review/comment-sicko/quick to proper categories", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { settle, routeChild } = await import("../plugins/subagent-dedupe/index.js");
+
+  // 1. Mutating Code Mode execute resets dedupe, while read-only Code Mode execute does NOT
+  expect(decide(sub("s8", "Audit plugins"))).toBeNull();
+  decide({ tool: "execute", sessionID: "s8", input: { code: `return await tools["hashline_read"]({ file_path: "a.js" });` } });
+  expect(decide(sub("s8", "Audit plugins"))).toContain("Not started again");
+  decide({ tool: "execute", sessionID: "s8", input: { code: `await tools["hashline_edit"]({ file_path: "a.js", edits: [] });` } });
+  expect(decide(sub("s8", "Audit plugins"))).toBeNull();
+
+  // 2. settle refunds OpenCode v2 status === "error" or content starting with "Error:"
+  expect(decide({ ...sub("s9", "Run check"), id: "err_call_1" })).toBeNull();
+  settle({ sessionID: "s9", id: "err_call_1", status: "completed", result: { content: [{ type: "text", text: "Error: subagent timed out" }] } });
+  expect(decide({ ...sub("s9", "Run check"), id: "err_call_2" })).toBeNull();
+
+  // 3. routeChild maps thermo-review, thermo-quality-review, comment-sicko to review ladder (not build)
+  const tmpCfg = fs.mkdtempSync(path.join(os.tmpdir(), "dedupe-ladder-"));
+  const prevCfg = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = tmpCfg;
+  try {
+    fs.writeFileSync(
+      path.join(tmpCfg, "ladders.json"),
+      JSON.stringify({
+        categories: {
+          build: ["omniroute/build-only-free"],
+          review: ["omniroute/review-only-free"],
+          plan: ["omniroute/plan-only-free"],
+          quick: ["omniroute/quick-only-free"],
+        },
+      })
+    );
+    const policy = {
+      version: 1,
+      routingProfile: "free-only",
+      providers: ["omniroute"],
+      localModels: [],
+      nonFreeModels: [],
+      excludedModels: ["opencode/muse-ember-1.1-free"],
+    };
+    for (const reviewAgent of ["thermo-review", "thermo-quality-review", "comment-sicko", "reviewer"]) {
+      const ev = { tool: "subagent", input: { agent: reviewAgent, prompt: "audit diff" } };
+      expect(routeChild(ev, policy)).toBeNull();
+      expect(ev.input.model).toBe("omniroute/review-only-free");
+    }
+    const planEv = { tool: "subagent", input: { agent: "plan", prompt: "design" } };
+    expect(routeChild(planEv, policy)).toBeNull();
+    expect(planEv.input.model).toBe("omniroute/plan-only-free");
+  } finally {
+    if (prevCfg === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevCfg;
+    fs.rmSync(tmpCfg, { recursive: true, force: true });
+  }
+});

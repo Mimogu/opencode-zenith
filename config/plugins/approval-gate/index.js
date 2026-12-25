@@ -29,14 +29,27 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const configDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
+const IS_REPO_CHECKOUT = fs.existsSync(path.join(SELF_DIR, "..", ".git"));
+const configDir = () => path.resolve(process.env.OPENCODE_CONFIG_DIR || SELF_DIR);
 const logFile = () => path.join(configDir(), "context-engine.log");
 const approvalsFile = () => path.join(configDir(), "state", "approvals.json");
-const DB = process.env.OPENCODE_DB_PATH || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "opencode/opencode.db");
+function dbPath() {
+  if (process.env.OPENCODE_DB_PATH) return process.env.OPENCODE_DB_PATH;
+  const cfg = configDir();
+  const liveCfg = path.resolve(path.join(os.homedir(), ".config", "opencode"));
+  if (process.env.OPENCODE_CONFIG_DIR && cfg !== liveCfg) {
+    const isolated = path.join(cfg, "state", "opencode.db");
+    if (fs.existsSync(isolated)) return isolated;
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "opencode/opencode.db");
+}
 export const TAG = "[harness approval gate";
 const HELD_MARK = `${TAG} (harness, not the user)] Held`;
 
-function log(msg) { try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] approval-gate ${msg}\n`); } catch {} }
+function log(msg) {
+  if (!process.env.OPENCODE_CONFIG_DIR && IS_REPO_CHECKOUT) return;
+  try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] approval-gate ${msg}\n`); } catch {}
+}
 
 // controls that publish, send or commit something outside the machine
 export const PUBLISH = /\b(post|re-?post|publish|submit|send|share|apply|bid|place (?:a |the )?bid|make (?:an? )?offer|connect|invite|follow|comment|reply|confirm|pay|purchase|buy|checkout|donate|schedule|endorse|hire)\b|نشر|انشر|إرسال|ارسال|أرسل|ارسل|تقديم|قدم|أضف عرض|اضف عرض|إضافة عرض|تأكيد|ادفع|دفع|شراء|تعليق/i;
@@ -132,9 +145,15 @@ export function fold(state, messages) {
   const st = state || { host: "", labels: new Map(), held: 0, askedAfterHold: false, approval: null, n: 0, users: 0 };
   for (const m of messages) {
     st.n += 1;
-    if (m.type === "user" && typeof m.text === "string") {
+    if (m.type === "user") {
+      const rawUserText = typeof m.text === "string"
+        ? m.text
+        : Array.isArray(m.content)
+          ? m.content.map((p) => (typeof p?.text === "string" ? p.text : "")).join(" ")
+          : null;
+      if (rawUserText === null) continue;
       st.users += 1;
-      const t = m.text.replace(/​.*$/, "").trim();
+      const t = rawUserText.replace(/​.*$/, "").trim();
       // an approval answers a question the agent asked after a hold; anything else resets it
       // "yes, wait" / "yes but change the price first" is not an approval (2026-11-18 review: it was)
       const ok = st.held && st.askedAfterHold && t.length <= 160 && APPROVE.test(t) && !REFUSE.test(t.replace(NOTHING_TO_CHANGE, " "));
@@ -150,7 +169,8 @@ export function fold(state, messages) {
       const out = (p.state?.content || []).map((c) => c?.text || "").join("\n").replace(/\\"/g, '"').replace(/\\n/g, "\n");
       if (out.includes(HELD_MARK)) { st.held = st.n; st.askedAfterHold = false; }
       // the page the browser is on: the newest "Page URL:" line or navigate call (not tab lists)
-      for (const u of `${code}\n${out}`.matchAll(/(?:Page URL:\s*|browser_navigate\s*\(\s*\{\s*url\s*:\s*["'`]|navigate_page\s*\(\s*\{[^}]*?url\s*:\s*["'`]|\.navigate\s*\(\s*\{[^}]*?url\s*:\s*["'`]|\.goto\s*\(\s*["'`])(https?:\/\/[^\s"'`\\)]+)/g)) st.host = hostOf(u[1]) || st.host;
+      for (const u of code.matchAll(/(?:(?:\.|\[["'`])?(?:browser_navigate|navigate_page|new_page|navigate|goto)(?:["'`]\])?\s*\(\s*(?:\{[^}]*?url\s*:\s*)?["'`]|tabs\s*\(\s*\{[^}]*?action\s*:\s*["'`]new["'`][^}]*?url\s*:\s*["'`])(https?:\/\/[^\s"'`\\)]+)/g)) st.host = hostOf(u[1]) || st.host;
+      for (const u of out.matchAll(/Page URL:\s*(https?:\/\/[^\s"'`\\)]+)/g)) st.host = hostOf(u[1]) || st.host;
       // element labels from the newest snapshot only: refs are reused when the page changes
       const snap = new Map();
       for (const x of out.matchAll(/-\s+(\w+)\s+"([^"]*)"[^\n]*?\[ref=([\w]+)\]/g)) snap.set(x[3], `${x[1]} "${x[2]}"`);
@@ -165,27 +185,44 @@ export function fold(state, messages) {
   return st;
 }
 
-const cache = new Map(); // sessionID -> { seq, state }
-function sessionState(sessionID) {
-  let c = cache.get(sessionID);
+const cache = new Map(); // `${dbFile}::${sessionID}` -> { seq, state }
+function querySessionMessages(file, sessionID, afterSeq) {
   try {
     const { Database } = require("bun:sqlite");
-    const db = new Database(DB, { readonly: true });
+    const db = new Database(file, { readonly: true });
     try {
-      const rows = db.query("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq")
-        .all(sessionID, c?.seq ?? -1);
-      const msgs = rows.map((r) => { try { return { seq: r.seq, type: r.type, ...JSON.parse(r.data) }; } catch { return { seq: r.seq, type: r.type }; } });
-      // rows are updated in place while a step runs (a held message or snapshot arrives later): only final
-      // rows go into the cache; the rest are folded into a copy for this call and read again next time
-      let k = 0;
-      while (k < msgs.length && (msgs[k].type !== "assistant" || msgs[k].time?.completed)) k++;
-      c = { seq: k ? msgs[k - 1].seq : c?.seq ?? -1, state: fold(c?.state, msgs.slice(0, k)) };
-      cache.set(sessionID, c);
-      if (cache.size > 200) cache.delete(cache.keys().next().value);
-      if (k === msgs.length) return c.state;
-      const copy = { ...c.state, labels: new Map(c.state.labels), approval: c.state.approval && { ...c.state.approval } };
-      return fold(copy, msgs.slice(k));
+      return db.query("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionID, afterSeq);
     } finally { db.close(); }
+  } catch (err) {
+    try {
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        return db.prepare("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionID, afterSeq);
+      } finally { db.close(); }
+    } catch {
+      throw err;
+    }
+  }
+}
+
+function sessionState(sessionID) {
+  const file = dbPath();
+  const cacheKey = `${file}::${sessionID}`;
+  let c = cache.get(cacheKey);
+  try {
+    const rows = querySessionMessages(file, sessionID, c?.seq ?? -1);
+    const msgs = rows.map((r) => { try { return { seq: r.seq, type: r.type, ...JSON.parse(r.data) }; } catch { return { seq: r.seq, type: r.type }; } });
+    // rows are updated in place while a step runs (a held message or snapshot arrives later): only final
+    // rows go into the cache; the rest are folded into a copy for this call and read again next time
+    let k = 0;
+    while (k < msgs.length && (msgs[k].type !== "assistant" || msgs[k].time?.completed)) k++;
+    c = { seq: k ? msgs[k - 1].seq : c?.seq ?? -1, state: fold(c?.state, msgs.slice(0, k)) };
+    cache.set(cacheKey, c);
+    if (cache.size > 200) cache.delete(cache.keys().next().value);
+    if (k === msgs.length) return c.state;
+    const copy = { ...c.state, labels: new Map(c.state.labels), approval: c.state.approval && { ...c.state.approval } };
+    return fold(copy, msgs.slice(k));
   } catch (err) {
     log(`${sessionID} history unreadable (${err.message}): treating the page as a publishing site`);
     return null;
@@ -226,7 +263,7 @@ export function consume(key, text) {
 // A call held by tab-guard or the circuit breaker also published nothing, so it refunds without counting against MAX_REFUNDS.
 const CLICK_RAN = /### Ran Playwright code[\s\S]{0,400}?\.(click|dblclick|tap|press|check)\s*\(/;
 export const FAILED = /^\s*### Error\b|\bError: Ref \S+ not found\b|\bElement (is )?not (found|visible|attached)\b|\bTimeout \d+ms exceeded\b/m;
-const HARNESS_HELD = /\[harness tab guard|\[HARNESS CIRCUIT BREAKER/;
+const HARNESS_HELD = /\[harness tab guard|\[HARNESS CIRCUIT BREAKER|\[harness readonly guard/;
 export function settle(e) {
   const key = pending.get(e?.id);
   if (!key) return false;
@@ -275,7 +312,7 @@ export function decide(e, { state } = {}) {
   if (shell ? !/ydotool|xdotool|wtype|desk\.sh|9222|devtools|cdp|playwright|puppeteer|selenium/i.test(code) : !commits(code).length) return null;
   const st = state === undefined ? sessionState(e.sessionID) : state;
   // a navigate earlier in this very script moves the page; any other url text does not
-  const nav = [...code.matchAll(/(?:browser_navigate\s*\(\s*\{\s*url\s*:|navigate_page\s*\(\s*\{[^}]*?url\s*:|\.navigate\s*\(\s*\{[^}]*?url\s*:|\.goto\s*\()\s*["'`](https?:\/\/[^"'`]+)/g)].at(-1);
+  const nav = [...code.matchAll(/(?:(?:\.|\[["'`])?(?:browser_navigate|navigate_page|new_page|navigate|goto)(?:["'`]\])?\s*\(\s*(?:\{[^}]*?url\s*:)?|tabs\s*\(\s*\{[^}]*?action\s*:\s*["'`]new["'`][^}]*?url\s*:)\s*["'`](https?:\/\/[^"'`]+)/g)].at(-1);
   const host = nav ? hostOf(nav[1]) : st ? st.host || "" : UNKNOWN;
   const found = shell ? riskyShell(code, host) : risky(code, host, st?.labels || new Map());
   if (!found.length) return null;

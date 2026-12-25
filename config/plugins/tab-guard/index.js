@@ -14,13 +14,26 @@ import { fileURLToPath } from "url";
 
 const require = createRequire(import.meta.url);
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const configDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
-const DB = process.env.OPENCODE_DB_PATH || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "opencode/opencode.db");
+const IS_REPO_CHECKOUT = fs.existsSync(path.join(SELF_DIR, "..", ".git"));
+const configDir = () => path.resolve(process.env.OPENCODE_CONFIG_DIR || SELF_DIR);
+function dbPath() {
+  if (process.env.OPENCODE_DB_PATH) return process.env.OPENCODE_DB_PATH;
+  const cfg = configDir();
+  const liveCfg = path.resolve(path.join(os.homedir(), ".config", "opencode"));
+  if (process.env.OPENCODE_CONFIG_DIR && cfg !== liveCfg) {
+    const isolated = path.join(cfg, "state", "opencode.db");
+    if (fs.existsSync(isolated)) return isolated;
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "opencode/opencode.db");
+}
 const logFile = () => path.join(configDir(), "context-engine.log");
 export const TAG = "[harness tab guard";
-function log(msg) { try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] tab-guard ${msg}\n`); } catch {} }
+function log(msg) {
+  if (!process.env.OPENCODE_CONFIG_DIR && IS_REPO_CHECKOUT) return;
+  try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] tab-guard ${msg}\n`); } catch {}
+}
 
-const CALL = /tools\s*(?:\[\s*["'`](my-browser|my-firefox|browse)["'`]\s*\]|\.(my_browser|my_firefox|browse))\s*\.\s*(\w+)\s*\(/g;
+const CALL = /tools\s*(?:\[\s*["'`](my-browser|my-firefox|browse)["'`]\s*\]|\.(my_browser|my_firefox|browse))\s*(?:\.\s*(\w+)|\[\s*["'`](\w+)["'`]\s*\])\s*\(/g;
 // the user asking for work in their current tab lifts the guard for that turn; a negation near it does not
 // ("don't touch my tab", "keep this tab as is"); "my tab"/"open tab" alone are too ambiguous to count
 export const THIS_TAB = /\b(in|on|use|using|with)\s+(this|the current|my current|the same|this same)\s+(browser\s+)?tab\b|في (التبويب|التاب) (ده|هذا|الحالي)|(نفس|هذا) (التبويب|التاب)|\bclose\s+(all\s+)?(the\s+|this\s+|that\s+|your\s+|opened\s+|open\s+)*(browser\s+)?tabs?\b|\bclose tabs?\b|اقفل\s+(كل\s+)?(التابات|التبويبات|التاب|التبويب)|اغلق\s+(كل\s+)?(التابات|التبويبات|التاب|التبويب)/i;
@@ -101,7 +114,8 @@ export function callsIn(code) {
   const src = String(code || "");
   for (const m of src.matchAll(CALL)) {
     const server = m[1] || (m[2] === "my_browser" ? "my-browser" : (m[2] === "my_firefox" ? "my-firefox" : "browse"));
-    out.push({ server, name: m[3], ...classify(server, m[3], argsAt(src, m.index + m[0].length)) });
+    const fnName = m[3] || m[4];
+    out.push({ server, name: fnName, ...classify(server, fnName, argsAt(src, m.index + m[0].length)) });
   }
   return out;
 }
@@ -152,7 +166,7 @@ export function fold(state, messages) {
       const calls = callsIn(code);
       if (!calls.length) continue;
       const out = (p.state?.content || []).map((c) => c?.text || "").join("\n").replace(/\\"/g, '"').replace(/\\n/g, "\n");
-      if (/\[harness tab guard|\[harness approval gate/.test(out)) continue; // held: nothing ran
+      if (/\[harness tab guard|\[harness approval gate|\[harness readonly guard|\[HARNESS CIRCUIT BREAKER/.test(out)) continue; // held: nothing ran
       for (const c of calls) {
         if (c.kind === "new") {
           // the index the new tab got: Firefox "new page [2] →", Playwright "- 3: (current) [..]", browse '{"tab":1545729747}'
@@ -208,21 +222,39 @@ export function heldMessage(d) {
 // into a copy for this call and read again next time.
 const cache = new Map();
 const isFinal = (m) => m.type !== "assistant" || !!m.time?.completed;
-function sessionState(sessionID) {
-  let c = cache.get(sessionID);
+function querySessionMessages(file, sessionID, afterSeq) {
   try {
     const { Database } = require("bun:sqlite");
-    const db = new Database(DB, { readonly: true });
+    const db = new Database(file, { readonly: true });
     try {
-      const rows = db.query("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionID, c?.seq ?? -1);
-      const msgs = rows.map((r) => { try { return { seq: r.seq, type: r.type, ...JSON.parse(r.data) }; } catch { return { seq: r.seq, type: r.type }; } });
-      let k = 0;
-      while (k < msgs.length && isFinal(msgs[k])) k++;
-      c = { seq: k ? msgs[k - 1].seq : c?.seq ?? -1, state: fold(c?.state, msgs.slice(0, k)) };
-      cache.set(sessionID, c);
-      if (cache.size > 200) cache.delete(cache.keys().next().value);
-      return k < msgs.length ? fold(clone(c.state), msgs.slice(k)) : c.state;
+      return db.query("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionID, afterSeq);
     } finally { db.close(); }
+  } catch (err) {
+    try {
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        return db.prepare("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionID, afterSeq);
+      } finally { db.close(); }
+    } catch {
+      throw err;
+    }
+  }
+}
+
+function sessionState(sessionID) {
+  const file = dbPath();
+  const cacheKey = `${file}::${sessionID}`;
+  let c = cache.get(cacheKey);
+  try {
+    const rows = querySessionMessages(file, sessionID, c?.seq ?? -1);
+    const msgs = rows.map((r) => { try { return { seq: r.seq, type: r.type, ...JSON.parse(r.data) }; } catch { return { seq: r.seq, type: r.type }; } });
+    let k = 0;
+    while (k < msgs.length && isFinal(msgs[k])) k++;
+    c = { seq: k ? msgs[k - 1].seq : c?.seq ?? -1, state: fold(c?.state, msgs.slice(0, k)) };
+    cache.set(cacheKey, c);
+    if (cache.size > 200) cache.delete(cache.keys().next().value);
+    return k < msgs.length ? fold(clone(c.state), msgs.slice(k)) : c.state;
   } catch (err) { log(`${sessionID} history unreadable (${err.message})`); return null; }
 }
 

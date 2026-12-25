@@ -13,9 +13,11 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const HOME = os.homedir();
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const configDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
-const DATA = process.env.XDG_DATA_HOME || path.join(HOME, ".local/share");
-export const UNDO_DIR = process.env.OPENCODE_UNDO_DIR || path.join(DATA, "opencode/undo");
+const IS_REPO_CHECKOUT = fs.existsSync(path.join(SELF_DIR, "..", ".git"));
+const configDir = () => path.resolve(process.env.OPENCODE_CONFIG_DIR || SELF_DIR);
+const dataDir = () => process.env.XDG_DATA_HOME || path.join(HOME, ".local/share");
+export const UNDO_DIR = process.env.OPENCODE_UNDO_DIR || path.join(dataDir(), "opencode/undo");
+const undoRoot = () => process.env.OPENCODE_UNDO_DIR || path.join(dataDir(), "opencode/undo");
 const logFile = () => path.join(configDir(), "context-engine.log");
 const MAX_ITEM = 300 * 1048576; // one deleted path larger than this is not copied (logged instead)
 export const MAX_SINGLE_FILE = 25 * 1024 * 1024; // 25 MB max single-file backup cap
@@ -24,6 +26,7 @@ const KEEP_MS = 14 * 86_400_000;
 const KEEP_BYTES = 2 * 1024 ** 3;
 
 function log(msg) {
+  if (!process.env.OPENCODE_CONFIG_DIR && IS_REPO_CHECKOUT) return;
   try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] undo-guard ${msg}\n`); } catch {}
 }
 
@@ -280,7 +283,7 @@ function copyFiltered(src, dest, maxSingleFile, skipped) {
 const stamp = (d = new Date()) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}-${String(d.getHours()).padStart(2, "0")}${String(d.getMinutes()).padStart(2, "0")}${String(d.getSeconds()).padStart(2, "0")}`;
 
 /** Copy `files` under a new run folder. Returns { dir, saved[], skipped[] }. */
-export function backup(files, { sessionID = "", why = "", root = UNDO_DIR, maxItem = MAX_ITEM, maxFile = MAX_SINGLE_FILE } = {}) {
+export function backup(files, { sessionID = "", why = "", root = undoRoot(), maxItem = MAX_ITEM, maxFile = MAX_SINGLE_FILE } = {}) {
   const saved = [], skipped = [];
   // a folder and something inside it: the folder covers both
   const tops = files.filter((f) => !files.some((o) => o !== f && f.startsWith(o + "/")));
@@ -314,7 +317,7 @@ export function backup(files, { sessionID = "", why = "", root = UNDO_DIR, maxIt
 }
 
 /** Drop runs older than 14 days, then the oldest until the folder is under 2 GB. */
-export function prune(root = UNDO_DIR, { keepMs = KEEP_MS, keepBytes = KEEP_BYTES, now = Date.now() } = {}) {
+export function prune(root = undoRoot(), { keepMs = KEEP_MS, keepBytes = KEEP_BYTES, now = Date.now() } = {}) {
   let runs = [];
   try { runs = fs.readdirSync(root).filter((n) => /^\d{8}-\d{6}-/.test(n)).sort(); } catch { return 0; }
   let removed = 0;
@@ -328,42 +331,141 @@ export function prune(root = UNDO_DIR, { keepMs = KEEP_MS, keepBytes = KEEP_BYTE
   return removed;
 }
 
+function dbPath() {
+  if (process.env.OPENCODE_DB_PATH) return process.env.OPENCODE_DB_PATH;
+  const cfg = configDir();
+  const liveCfg = path.resolve(path.join(HOME, ".config", "opencode"));
+  if (process.env.OPENCODE_CONFIG_DIR && cfg !== liveCfg) {
+    const isolated = path.join(cfg, "state", "opencode.db");
+    if (fs.existsSync(isolated)) return isolated;
+  }
+  return path.join(dataDir(), "opencode/opencode.db");
+}
+
 function sessionDir(sessionID) {
   if (!sessionID) return null;
+  const file = dbPath();
+  if (!file || !fs.existsSync(file)) return null;
   try {
     const { Database } = require("bun:sqlite");
-    const db = new Database(process.env.OPENCODE_DB_PATH || path.join(DATA, "opencode/opencode.db"), { readonly: true });
+    const db = new Database(file, { readonly: true });
     try { return db.query("SELECT directory FROM session_v2 WHERE id = ?").get(sessionID)?.directory || null; } finally { db.close(); }
-  } catch { return null; }
+  } catch {
+    try {
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(file, { readOnly: true });
+      try { return db.prepare("SELECT directory FROM session_v2 WHERE id = ?").get(sessionID)?.directory || null; } finally { db.close(); }
+    } catch { return null; }
+  }
 }
 
 const overwritten = new Set(); // `${sessionID}:${file}`: the first version per session is the one worth keeping
+
+function recordProtectedEditTarget(rawPath, baseDir, sessionID, targets) {
+  if (!rawPath || typeof rawPath !== "string") return;
+  const f = expandHome(rawPath.trim(), baseDir);
+  const key = `${sessionID}:${f}`;
+  if (!f || overwritten.has(key) || !isProtected(f)) return;
+  let st;
+  try { st = fs.statSync(f); } catch { return; }
+  if (!st.isFile() || st.size > MAX_FILE) return;
+  let target = f;
+  try { target = fs.realpathSync(f); } catch {}
+  overwritten.add(key);
+  while (overwritten.size > 5000) overwritten.delete(overwritten.values().next().value);
+  if (!targets.includes(target)) targets.push(target);
+}
+
+function extractPatchTargets(patchBody) {
+  const out = [];
+  const text = String(patchBody || "");
+  if (!text) return out;
+  for (const m of text.matchAll(/^\*\*\*\s+(?:Update|Delete)\s+File:\s+(.+)$/gm)) {
+    if (m[1]?.trim()) out.push(m[1].trim());
+  }
+  for (const m of text.matchAll(/^(?:---|\+\+\+)\s+(?:[ab]\/)?([^\t\r\n]+)$/gm)) {
+    const p = m[1]?.trim();
+    if (p && p !== "/dev/null") out.push(p);
+  }
+  return out;
+}
+
+const EXEC_EDIT_CALL_RE = /\btools\s*(?:\?\.)?\s*(?:\[\s*["'`](write|edit|patch|multiedit|apply_patch|hashline_edit)["'`]\s*\]|\.\s*(write|edit|patch|multiedit|apply_patch|hashline_edit))\s*\(\s*\{([\s\S]*?)\}\s*\)/g;
+const EXEC_SHELL_CALL_RE = /\btools\s*(?:\?\.)?\s*(?:\[\s*["'`](shell|bash)["'`]\s*\]|\.\s*(shell|bash))\s*\(\s*\{([\s\S]*?)\}\s*\)/g;
+
+function unescapeJsString(raw) {
+  return String(raw || "").replace(/\\(["'`\\nrt])/g, (_, ch) =>
+    ch === "n" ? "\n" : ch === "r" ? "\r" : ch === "t" ? "\t" : ch
+  );
+}
+
+function extractExecuteBackupTargets(code, baseDir, sessionID) {
+  const src = String(code || "");
+  const targets = [];
+
+  for (const m of src.matchAll(EXEC_EDIT_CALL_RE)) {
+    const body = m[3] || "";
+    for (const pm of body.matchAll(/\b(?:file_path|filePath|path)\s*:\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)) {
+      recordProtectedEditTarget(unescapeJsString(pm[2]), baseDir, sessionID, targets);
+    }
+    for (const pm of body.matchAll(/\b(?:patchText|patch|diff)\s*:\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)) {
+      for (const p of extractPatchTargets(unescapeJsString(pm[2]))) {
+        recordProtectedEditTarget(p, baseDir, sessionID, targets);
+      }
+    }
+  }
+
+  for (const m of src.matchAll(EXEC_SHELL_CALL_RE)) {
+    const body = m[3] || "";
+    const cm = body.match(/\bcommand\s*:\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/);
+    if (cm) {
+      const cmd = unescapeJsString(cm[2]);
+      if (/\b(rm|shred|unlink|find|tee|sed|perl|truncate|cp|mv|install|ln|rsync)\b|>/.test(cmd)) {
+        for (const t of rmTargets(cmd, baseDir)) {
+          if (!targets.includes(t)) targets.push(t);
+        }
+      }
+    }
+  }
+
+  return targets;
+}
 
 export function onTool(e) {
   if (process.env.OPENCODE_NO_UNDO_GUARD === "1") return null;
   const tool = String(e?.tool ?? "").toLowerCase();
   const input = e?.input;
   if (!input || typeof input !== "object") return null;
+  const baseDir = input.workdir || input.cwd || sessionDir(e.sessionID) || HOME;
   let files = [], why = "";
   if (tool === "shell" || tool === "bash") {
     const command = String(input.command || "");
     if (!/\b(rm|shred|unlink|find|tee|sed|perl|truncate|cp|mv|install|ln|rsync)\b|>/.test(command)) return null;
-    files = rmTargets(command, input.workdir || input.cwd || sessionDir(e.sessionID) || HOME);
+    files = rmTargets(command, baseDir);
     why = command;
-  } else if (/^(write|edit|patch|multiedit|hashline_edit)$/.test(tool)) {
-    const p = input.path ?? input.filePath ?? input.file_path;
-    if (!p) return null;
-    const f = expandHome(String(p), input.workdir || sessionDir(e.sessionID) || HOME);
-    const key = `${e.sessionID}:${f}`;
-    if (!f || overwritten.has(key) || !isProtected(f)) return null;
-    let st; try { st = fs.statSync(f); } catch { return null; }
-    if (!st.isFile() || st.size > MAX_FILE) return null;
-    let target = f;
-    try { target = fs.realpathSync(f); } catch {}
-    overwritten.add(key);
-    if (overwritten.size > 5000) overwritten.clear();
-    files = [target];
-    why = `${tool} ${f}`;
+  } else if (/^(write|edit|patch|multiedit|apply_patch|hashline_edit)$/.test(tool)) {
+    const rawCandidates = [];
+    const direct = input.path ?? input.filePath ?? input.file_path;
+    if (typeof direct === "string" && direct.trim()) rawCandidates.push(direct);
+    if (Array.isArray(input.edits)) {
+      for (const ed of input.edits) {
+        const ep = ed?.path ?? ed?.filePath ?? ed?.file_path;
+        if (typeof ep === "string" && ep.trim()) rawCandidates.push(ep);
+      }
+    }
+    if (tool === "patch" || tool === "apply_patch") {
+      rawCandidates.push(...extractPatchTargets(input.patchText ?? input.patch ?? input.diff ?? input.content));
+    }
+    if (!rawCandidates.length) return null;
+    for (const p of rawCandidates) {
+      recordProtectedEditTarget(p, baseDir, e.sessionID, files);
+    }
+    why = `${tool} ${rawCandidates[0]}`;
+  } else if (tool === "execute") {
+    const code = String(input.code || "");
+    if (!code.trim()) return null;
+    files = extractExecuteBackupTargets(code, baseDir, e.sessionID);
+    why = `execute ${code.replace(/\s+/g, " ").slice(0, 140)}`;
   }
   if (!files.length) return null;
   const r = backup(files, { sessionID: e.sessionID, why });

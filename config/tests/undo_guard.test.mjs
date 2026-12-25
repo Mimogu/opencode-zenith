@@ -121,3 +121,71 @@ test("unbalanced '[' in glob does not throw SyntaxError and onTool backs up real
     fs.rmSync(realDir, { recursive: true, force: true });
   }
 });
+
+test("Code Mode execute (tools['hashline_edit'], tools.edit, tools.shell) and apply_patch back up protected files and honor dynamic OPENCODE_DB_PATH", async () => {
+  const { Database } = await import("bun:sqlite");
+  const { onTool } = await import("../plugins/undo-guard/index.js");
+  const undoTmp = fs.mkdtempSync(path.join(os.tmpdir(), "undo-exec-root-"));
+  const dbTmp = fs.mkdtempSync(path.join(os.tmpdir(), "undo-db-"));
+  const dbFile = path.join(dbTmp, "opencode.db");
+
+  const f1 = path.join(dir, "exec-hashline.conf");
+  const f2 = path.join(dir, "exec-patch.conf");
+  const f3 = path.join(dir, "exec-shell.conf");
+  fs.writeFileSync(f1, "HASHLINE_V1\n");
+  fs.writeFileSync(f2, "PATCH_V1\n");
+  fs.writeFileSync(f3, "SHELL_V1\n");
+
+  const db = new Database(dbFile);
+  db.run("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT)");
+  db.run("INSERT INTO session_v2 (id, directory) VALUES (?, ?)", ["ses_undo_exec", dir]);
+  db.close();
+
+  const prevDb = process.env.OPENCODE_DB_PATH;
+  const prevUndo = process.env.OPENCODE_UNDO_DIR;
+  process.env.OPENCODE_DB_PATH = dbFile;
+  process.env.OPENCODE_UNDO_DIR = undoTmp;
+  try {
+    // 1. Code Mode `execute` invoking `tools["hashline_edit"]` with relative path resolved via session_v2.directory
+    const r1 = onTool({
+      tool: "execute",
+      sessionID: "ses_undo_exec",
+      input: {
+        code: `await tools["hashline_edit"]({ file_path: "exec-hashline.conf", edits: [{ op: "replace_line", anchor: "1#AA", content: "V2" }] });`,
+      },
+    });
+    expect(r1).not.toBeNull();
+    expect(r1.dir.startsWith(undoTmp)).toBe(true);
+    expect(r1.saved).toContain(fs.realpathSync(f1));
+    expect(fs.readFileSync(path.join(r1.dir, fs.realpathSync(f1)), "utf8")).toBe("HASHLINE_V1\n");
+
+    // 2. Direct `apply_patch` extracting `*** Update File:` target
+    const r2 = onTool({
+      tool: "apply_patch",
+      sessionID: "ses_undo_exec",
+      input: {
+        patchText: `*** Begin Patch\n*** Update File: exec-patch.conf\n@@\n-PATCH_V1\n+PATCH_V2\n*** End Patch`,
+      },
+    });
+    expect(r2).not.toBeNull();
+    expect(r2.saved).toContain(fs.realpathSync(f2));
+
+    // 3. Code Mode `execute` invoking `tools.shell`
+    const r3 = onTool({
+      tool: "execute",
+      sessionID: "ses_undo_exec",
+      input: {
+        code: `await tools.shell({ command: "rm -f exec-shell.conf" });`,
+      },
+    });
+    expect(r3).not.toBeNull();
+    expect(r3.saved).toContain(f3);
+  } finally {
+    if (prevDb === undefined) delete process.env.OPENCODE_DB_PATH;
+    else process.env.OPENCODE_DB_PATH = prevDb;
+    if (prevUndo === undefined) delete process.env.OPENCODE_UNDO_DIR;
+    else process.env.OPENCODE_UNDO_DIR = prevUndo;
+    fs.rmSync(undoTmp, { recursive: true, force: true });
+    fs.rmSync(dbTmp, { recursive: true, force: true });
+  }
+});

@@ -92,17 +92,23 @@ permissions:
     resource: "tree *"
     effect: allow
   - action: shell
-    resource: "echo *"
-    effect: allow
-  - action: shell
-    resource: "printf *"
-    effect: allow
-  - action: shell
     resource: "git branch"
     effect: allow
   - action: shell
     resource: "git branch *"
     effect: allow
+  - action: shell
+    resource: "git branch -d*"
+    effect: deny
+  - action: shell
+    resource: "git branch -D*"
+    effect: deny
+  - action: shell
+    resource: "git branch -m*"
+    effect: deny
+  - action: shell
+    resource: "git branch -M*"
+    effect: deny
   - action: shell
     resource: "git rev-parse *"
     effect: allow
@@ -110,8 +116,14 @@ permissions:
     resource: "npm audit*"
     effect: allow
   - action: shell
+    resource: "npm audit fix*"
+    effect: deny
+  - action: shell
     resource: "pnpm audit*"
     effect: allow
+  - action: shell
+    resource: "pnpm audit --fix*"
+    effect: deny
   - action: shell
     resource: "yarn audit*"
     effect: allow
@@ -131,6 +143,9 @@ permissions:
     resource: "govulncheck*"
     effect: allow
   - action: edit
+    resource: "*"
+    effect: deny
+  - action: hashline_edit
     resource: "*"
     effect: deny
   - action: playwright_*

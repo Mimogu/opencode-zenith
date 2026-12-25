@@ -99,3 +99,65 @@ test("browse batch navigate tracks all tab IDs and ignores held logs", () => {
   const stAfterHeld = fold(st, [asst(tool(`await tools.browse.tabs({ action: "close", tab: 1545729749 })`, heldOutput))]);
   expect(stAfterHeld.ownIdx["browse"].has(1545729749)).toBe(true);
 });
+
+test("bracket-notation method calls and dynamic OPENCODE_DB_PATH session history work", async () => {
+  const { Database } = await import("bun:sqlite");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+
+  // Bracket-notation `tools["my-browser"]["browser_navigate"]` is caught
+  expect(
+    decide(run(`await tools["my-browser"]["browser_navigate"]({ url: "https://example.com" })`), { state: null })
+  ).not.toBeNull();
+  expect(
+    decide(run(`await tools.browse["close"]({ tab: 0 })`), { state: null })
+  ).not.toBeNull();
+
+  // Dynamic OPENCODE_DB_PATH lookup without import-time freeze
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tab-guard-db-"));
+  const dbFile = path.join(dir, "opencode.db");
+  const db = new Database(dbFile);
+  db.run("CREATE TABLE session_message (session_id TEXT, seq INTEGER, type TEXT, data TEXT)");
+  db.run("INSERT INTO session_message (session_id, seq, type, data) VALUES (?, ?, ?, ?)", [
+    "ses_dyn_tab",
+    1,
+    "assistant",
+    JSON.stringify({
+      time: { completed: 1 },
+      content: [
+        {
+          type: "tool",
+          state: {
+            input: { code: `await tools["my-browser"]["browser_tabs"]({ action: "new" })` },
+            content: [{ type: "text", text: "- 0: [User](https://a.com)\n- 1: (current) [Blank](about:blank)" }],
+          },
+        },
+      ],
+    }),
+  ]);
+  db.close();
+
+  const prevDb = process.env.OPENCODE_DB_PATH;
+  process.env.OPENCODE_DB_PATH = dbFile;
+  try {
+    expect(
+      decide({
+        tool: "execute",
+        sessionID: "ses_dyn_tab",
+        input: { code: `await tools["my-browser"]["browser_navigate"]({ url: "https://example.com" })` },
+      })
+    ).toBeNull();
+    expect(
+      decide({
+        tool: "execute",
+        sessionID: "ses_dyn_tab",
+        input: { code: `await tools["my-browser"]["browser_tabs"]({ action: "close", index: 0 })` },
+      })?.why
+    ).toMatch(/tab 0/);
+  } finally {
+    if (prevDb === undefined) delete process.env.OPENCODE_DB_PATH;
+    else process.env.OPENCODE_DB_PATH = prevDb;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
