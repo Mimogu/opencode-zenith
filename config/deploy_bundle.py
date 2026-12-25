@@ -25,6 +25,9 @@ PRIVATE = (
 )
 
 TEMPLATE_DEFAULT_PROVIDERS = frozenset({"opencode", "openrouter", "omniroute", "explabs", "nvidia"})
+# Files the running harness rewrites (model_lab/sentinel ladders, recall_eval calibration). On upgrade the
+# live copy wins; the bundle only contributes missing keys, and retired models are dropped from ladders.
+PRESERVE_RUNTIME_JSON = frozenset({"ladders.json", "memory-calibration.json"})
 PLACEHOLDER_KEY_PREFIXES = ("sk-your-", "nvapi-your-", "omni-your-", "your-", "<")
 ENV_KEY_TO_PROVIDER: tuple[tuple[str, str], ...] = (
     ("OMNIROUTE_API_KEY", "omniroute"),
@@ -64,6 +67,40 @@ def _ensure_executable_if_script(dest: Path, *, in_bin: bool = False) -> None:
                 dest.chmod(mode | exec_bits)
 
 
+def _strip_retired(value: Any) -> Any:
+    if isinstance(value, list):
+        return [v for v in value if not (isinstance(v, str) and is_retired_model(v))]
+    if isinstance(value, dict):
+        return {
+            k: _strip_retired(v) for k, v in value.items()
+            if not (isinstance(k, str) and "/" in k and is_retired_model(k))
+        }
+    return value
+
+
+def merge_runtime_json(bundle_file: Path, live_file: Path) -> bool:
+    """Keep the live runtime JSON, add top-level keys only the bundle has, drop retired models.
+    Returns False (leaving the live file untouched) when either side is unreadable."""
+    try:
+        live = json.loads(live_file.read_text(encoding="utf-8-sig"))
+        bundle = json.loads(bundle_file.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(live, dict) or not isinstance(bundle, dict):
+        return False
+    merged = dict(live)
+    for key, val in bundle.items():
+        if key not in merged:
+            merged[key] = val
+        elif isinstance(val, dict) and isinstance(merged[key], dict) and key in ("categories", "settings"):
+            merged[key] = {**val, **merged[key]}
+    if live_file.name == "ladders.json":
+        merged = _strip_retired(merged)
+    if merged != live:
+        atomic_write_json(live_file, merged)
+    return True
+
+
 def copy_bundle(source: Path, target: Path, *, _is_root: bool = True) -> None:
     if linked(target):
         raise ValueError(f"Refusing to deploy through a link: {target}")
@@ -78,6 +115,9 @@ def copy_bundle(source: Path, target: Path, *, _is_root: bool = True) -> None:
         dest = target / name
         if linked(item) or linked(dest):
             raise ValueError(f"Unexpected link in bundle or destination: {name}")
+        if _is_root and name in PRESERVE_RUNTIME_JSON and dest.is_file():
+            merge_runtime_json(item, dest)
+            continue
         if item.is_dir():
             copy_bundle(item, dest, _is_root=False)
         else:

@@ -419,6 +419,8 @@ Re-running `./install.sh` (Linux) or `windows\install.bat` (Windows) is the supp
 - `zenith-config.json`, `opencode.json`, `paths.json`
 - `memory-vault/`, `l2_memory.db` and any `*.db*` / `*.sqlite*`, `state/`, logs, caches (`__pycache__`, `node_modules`)
 
+`ladders.json` (your live model rankings, including paid / `google-ai-plan` routes) and `memory-calibration.json` (your calibrated embedding model) are runtime state: an existing copy is kept, the bundle only adds keys it is missing, and retired models are removed from the ladders.
+
 `opencode.json` is re-rendered from `opencode.json.template` and then merged with your previous file: your default `model` / `small_model` (for example `google-ai-plan/gemini-4-neon`), theme, keybinds, `plugins`, MCP servers, title/compaction agents and your own providers and models are kept. Retired models (`nemotron-3-ultra-550b-a55b`, `ddgw/*`) are dropped from the merge. Scripts in `bin/` and `scripts/` are made executable.
 
 ### Provider Auto-Detection in `zenith-config.json`

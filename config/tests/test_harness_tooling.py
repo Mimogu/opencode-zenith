@@ -276,6 +276,62 @@ class DeployBundleAndProviderSyncTest(unittest.TestCase):
                 self.assertTrue(os.access(dst / "bin" / "zenith-doctor", os.X_OK))
                 self.assertTrue(os.access(dst / "oc-status.py", os.X_OK))
 
+    def test_copy_bundle_preserves_live_ladders_and_calibration_runtime_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src_cfg"
+            dst = root / "live_cfg"
+            src.mkdir()
+            dst.mkdir()
+            (src / "ladders.json").write_text(json.dumps({
+                "schema_version": 2,
+                "categories": {"build": ["opencode/muse-ember-1.1-free"], "newcat": ["opencode/x-free"]},
+                "settings": {"budgets": {"opencode": 14}, "new_setting": True},
+                "scores": {},
+            }), encoding="utf-8")
+            (src / "memory-calibration.json").write_text(
+                json.dumps({"_active": "embeddinggemma", "embeddinggemma": {"fact_min": 0.5}, "new-model": {}}),
+                encoding="utf-8",
+            )
+            (dst / "ladders.json").write_text(json.dumps({
+                "schema_version": 2,
+                "categories": {"build": [
+                    "google-ai-plan/gemini-4-neon",
+                    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+                    "ddgw/gpt-4o-mini",
+                ]},
+                "paid": {"categories": {"build": ["google-ai-plan/gemini-4-neon"]}},
+                "settings": {"budgets": {"opencode": 30}},
+                "scores": {"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": {"build": 70},
+                           "google-ai-plan/gemini-4-neon": {"build": 95}},
+            }), encoding="utf-8")
+            (dst / "memory-calibration.json").write_text(
+                json.dumps({"_active": "qwen3-embedding:0.6b", "qwen3-embedding:0.6b": {"fact_min": 0.7}}),
+                encoding="utf-8",
+            )
+
+            deploy_bundle.copy_bundle(src, dst)
+
+            ladders = json.loads((dst / "ladders.json").read_text(encoding="utf-8"))
+            self.assertEqual(ladders["categories"]["build"], ["google-ai-plan/gemini-4-neon"])
+            self.assertEqual(ladders["categories"]["newcat"], ["opencode/x-free"])
+            self.assertEqual(ladders["paid"]["categories"]["build"], ["google-ai-plan/gemini-4-neon"])
+            self.assertEqual(ladders["settings"]["budgets"], {"opencode": 30})
+            self.assertTrue(ladders["settings"]["new_setting"])
+            self.assertEqual(set(ladders["scores"]), {"google-ai-plan/gemini-4-neon"})
+            cal = json.loads((dst / "memory-calibration.json").read_text(encoding="utf-8"))
+            self.assertEqual(cal["_active"], "qwen3-embedding:0.6b")
+            self.assertEqual(cal["qwen3-embedding:0.6b"], {"fact_min": 0.7})
+            self.assertIn("new-model", cal)
+
+            # A fresh target (no live file yet) still receives the bundled copy verbatim.
+            fresh = root / "fresh_cfg"
+            deploy_bundle.copy_bundle(src, fresh)
+            self.assertEqual(
+                (fresh / "ladders.json").read_text(encoding="utf-8"),
+                (src / "ladders.json").read_text(encoding="utf-8"),
+            )
+
     def test_parse_env_keys_handles_exports_quotes_comments_and_placeholders(self):
         env_text = """
         # Comment line
