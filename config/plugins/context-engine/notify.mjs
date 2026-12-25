@@ -11,9 +11,16 @@ import { execFile } from "child_process";
 import os from "os";
 import path from "path";
 
-const DB = process.env.OPENCODE_DB_PATH || path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "opencode/opencode.db");
-// taskbench and the real-task runner put their sessions here
-const QUIET_DIR = /\/pip-scratch\/opencode\/(taskbench|rt)(\/|$)/;
+function resolveDbPath() {
+  if (process.env.OPENCODE_DB_PATH) return process.env.OPENCODE_DB_PATH;
+  const liveCfg = path.resolve(path.join(os.homedir(), ".config", "opencode"));
+  if (process.env.OPENCODE_CONFIG_DIR && path.resolve(process.env.OPENCODE_CONFIG_DIR) !== liveCfg) {
+    return path.join(path.resolve(process.env.OPENCODE_CONFIG_DIR), "state", "opencode.db");
+  }
+  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "opencode/opencode.db");
+}
+// taskbench, real-task runner, and hermesbench put their sessions here
+const QUIET_DIR = /\/pip-scratch\/opencode\/(taskbench|rt|hermesbench)(\/|$)/;
 
 const TEXT = {
   checking: ["Checking the reply…", "An AI review is running. If it finds a problem, a corrected reply follows.", 120_000, "low"],
@@ -28,7 +35,8 @@ const TEXT = {
 
 function sessionInfo(sessionID) {
   try {
-    const db = new Database(DB, { readonly: true });
+    const dbPath = resolveDbPath();
+    const db = new Database(dbPath, { readonly: true });
     const s = db.query("SELECT parent_id, directory, title FROM session_v2 WHERE id = ?").get(sessionID);
     db.close();
     return s;

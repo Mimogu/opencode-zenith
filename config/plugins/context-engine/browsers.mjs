@@ -76,7 +76,15 @@ export class Browsers {
   async decide(text) {
     if (process.env.OPENCODE_NO_BROWSER_INTENT === "1" || !text) return null;
     const own = OWN_BROWSER.some((r) => r.test(text));
-    const list = await this.load();
+    let timer = null;
+    const list = await Promise.race([
+      this.load(),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(this.list || []), own ? 5000 : 2000);
+        timer.unref?.();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
     const hits = this.named(text, list);
     const fmt = (b) => `${b.name} (id \`${b.id}\`, check its browse connection before use)`;
     if (hits.length) {

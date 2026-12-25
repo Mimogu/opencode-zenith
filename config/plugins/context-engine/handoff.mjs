@@ -104,12 +104,26 @@ export function extractSessionState(messages) {
           .slice(0, 6)
           .map((t) => `[${t.status || "pending"}] ${clip(t.content, 100)}`);
       }
-      const filePath = inp.path || inp.filePath || inp.file_path || inp.target || "";
-      if (filePath && typeof filePath === "string") {
+      const filePaths = [];
+      const directPath = inp.path || inp.filePath || inp.file_path || inp.target || "";
+      if (directPath && typeof directPath === "string") filePaths.push(directPath);
+      if (Array.isArray(inp.edits)) {
+        for (const ed of inp.edits) {
+          const ep = ed?.path || ed?.filePath || ed?.file_path;
+          if (ep && typeof ep === "string") filePaths.push(ep);
+        }
+      }
+      if (name === "apply_patch" || name === "patch") {
+        const patchBody = String(inp.patch || inp.patchText || inp.diff || "");
+        for (const pm of patchBody.matchAll(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/gm)) {
+          if (pm[1]?.trim()) filePaths.push(pm[1].trim());
+        }
+      }
+      for (const filePath of filePaths) {
         if (HANDOFF_DOC_RE.test(filePath)) pushUnique(handoffDocs, filePath, 6);
-        if (/^(write|edit|patch|multiedit|apply_patch|create|delete)/.test(name)) {
+        if (/^(write|edit|patch|multiedit|apply_patch|hashline_edit|create|delete)/.test(name)) {
           pushUnique(modified, filePath, 10);
-        } else if (/^read/.test(name)) {
+        } else if (/^(read|hashline_read)/.test(name)) {
           pushUnique(inspected, filePath, 8);
         }
       }

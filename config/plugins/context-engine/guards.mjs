@@ -8,6 +8,7 @@
 //         until read(filePath) is called).
 //      c) Period-2 A <-> B <-> A <-> B failure ping-pong loop.
 import crypto from "crypto";
+import os from "os";
 import path from "path";
 import { resultText } from "./linkcheck.mjs";
 
@@ -53,7 +54,7 @@ const canon = (x) => {
   return `{${Object.keys(x).sort().map((k) => `${JSON.stringify(k)}:${canon(x[k])}`).join(",")}}`;
 };
 const hash = (s) => crypto.createHash("sha1").update(s).digest("hex").slice(0, 16);
-const FAILED_TEXT = /^\s*(error|Error:|ERROR)\b|\bcommand not found\b|\bNo such file or directory\b|\bPermission denied\b|\bTraceback \(most recent call last\)|\bexit(?:ed with)? code [1-9]\d*\b|^\s*### Error\b|\boldString not found\b|\bFailed to apply patch\b/m;
+const FAILED_TEXT = /^\s*(error|Error:|ERROR)\b|\bcommand not found\b|\bNo such file or directory\b|\bPermission denied\b|\bTraceback \(most recent call last\)|\bexit(?:ed with)? code [1-9]\d*\b|^\s*### Error\b|\boldString not found\b|\bFailed to apply patch\b|^\s*hashline_edit (?:aborted|failed)\b|^\s*\[rlm_analyze exit=[1-9]/m;
 
 export function loopNote(name, count, failed) {
   if (failed) {
@@ -126,8 +127,9 @@ export function addGuardNotes(messages, { loops = true, injection = true } = {})
 // ---- Upgrade 3: Multi-Pattern Trajectory Stuck Detector & Mechanical Circuit Breaker ----
 
 const ANSI_RE = /\x1B\[[0-?]*[ -/]*[@-~]/g;
-const EDIT_TOOLS = new Set(["edit", "patch", "multiedit", "apply_patch"]);
-const DIAGNOSTIC_READ_TOOLS = new Set(["read", "grep", "glob", "list"]);
+const EDIT_TOOLS = new Set(["edit", "patch", "multiedit", "apply_patch", "hashline_edit"]);
+const FILE_READ_TOOLS = new Set(["read", "hashline_read"]);
+const DIAGNOSTIC_READ_TOOLS = new Set(["read", "hashline_read", "rlm_analyze", "grep", "glob", "list"]);
 const RING_BUFFER_MAX = 16;
 
 export function stripVolatileNoise(text) {
@@ -160,11 +162,19 @@ export function extractFailureCount(text) {
   return null;
 }
 
+function expandHome(p) {
+  const s = String(p || "").trim();
+  if (s === "~") return os.homedir();
+  if (s.startsWith("~/") || s.startsWith("~\\")) return path.join(os.homedir(), s.slice(2));
+  return s;
+}
+
 function normFilePath(raw, cwd = "") {
-  const s = String(raw || "").trim();
+  const s = expandHome(raw);
   if (!s) return "";
   if (path.isAbsolute(s)) return path.normalize(s);
-  return cwd ? path.resolve(cwd, s) : path.normalize(s).replace(/^\.\//, "");
+  const base = expandHome(cwd);
+  return base ? path.resolve(base, s) : path.normalize(s).replace(/^\.\//, "");
 }
 
 export function extractTargetOrStem(tool, input) {
@@ -172,8 +182,16 @@ export function extractTargetOrStem(tool, input) {
   const inp = input && typeof input === "object" ? input : {};
   const cwd = typeof (inp.workdir ?? inp.cwd) === "string" ? (inp.workdir ?? inp.cwd) : "";
 
-  if (EDIT_TOOLS.has(name) || name === "write" || name === "read" || name === "grep" || name === "glob" || name === "list") {
-    let raw = inp.filePath ?? inp.path ?? inp.file_path ?? inp.target ?? "";
+  if (
+    EDIT_TOOLS.has(name) ||
+    name === "write" ||
+    FILE_READ_TOOLS.has(name) ||
+    name === "rlm_analyze" ||
+    name === "grep" ||
+    name === "glob" ||
+    name === "list"
+  ) {
+    let raw = inp.filePath ?? inp.path ?? inp.file_path ?? inp.target_path ?? inp.target ?? "";
     if (!raw && Array.isArray(inp.edits) && inp.edits[0]) {
       raw = inp.edits[0].filePath ?? inp.edits[0].path ?? inp.edits[0].file_path ?? "";
     }
@@ -216,9 +234,11 @@ function extractEventOutcome(ev) {
   } else if (typeof ev?.result === "string") {
     rawText = ev.result;
   } else if (ev?.result && typeof ev.result === "object") {
-    const partsText = Array.isArray(ev.result.content)
-      ? ev.result.content.map((c) => c?.text || "").join("\n")
-      : "";
+    const partsText = typeof ev.result.content === "string"
+      ? ev.result.content
+      : Array.isArray(ev.result.content)
+        ? ev.result.content.map((c) => c?.text || "").join("\n")
+        : "";
     rawText = [partsText, ev.result.output, ev.result.value, ev.result?.error?.message]
       .filter((x) => typeof x === "string" && x.length > 0)
       .join("\n");
@@ -331,8 +351,8 @@ export class ThrashCircuitBreaker {
     const target = extractTargetOrStem(tool, ev.input);
     const actionKey = `${tool}:${target}`;
 
-    // 1. Check blind-edit hold on `filePath` (>= 2 consecutive failed edits on same file -> hold 3rd until read(filePath))
-    if (tool === "read" && target) {
+    // 1. Check blind-edit hold on `filePath` (>= 2 consecutive failed edits on same file -> hold 3rd until read/hashline_read(filePath))
+    if (FILE_READ_TOOLS.has(tool) && target) {
       if (st.blindEdits.has(target)) {
         st.blindEdits.delete(target);
       } else {
@@ -347,7 +367,7 @@ export class ThrashCircuitBreaker {
       const entry = st.blindEdits.get(target);
       if (entry.count >= 2) {
         st.trippedRecently = true;
-        const msg = `${BREAKER_TAG} Held ${entry.count + 1}rd consecutive blind ${tool} on "${entry.rawPath}" after ${entry.count} failed edits without inspecting the file. Call read({ filePath: "${entry.rawPath}" }) first to inspect the exact current lines before attempting another edit.`;
+        const msg = `${BREAKER_TAG} Held ${entry.count + 1}rd consecutive blind ${tool} on "${entry.rawPath}" after ${entry.count} failed edits without inspecting the file. Call read({ filePath: "${entry.rawPath}" }) or hashline_read({ file_path: "${entry.rawPath}" }) first to inspect the exact current lines before attempting another edit.`;
         this.log(`${ev.sessionID || "?"} circuit-breaker HELD blind-edit on ${entry.rawPath}`);
         throw new Error(msg);
       }
@@ -407,7 +427,7 @@ export class ThrashCircuitBreaker {
     }
 
     // Track consecutive failed edits per filePath
-    if (tool === "read" && target && !failed) {
+    if (FILE_READ_TOOLS.has(tool) && target && !failed) {
       st.blindEdits.delete(target);
     } else if (EDIT_TOOLS.has(tool) && target) {
       if (failed) {

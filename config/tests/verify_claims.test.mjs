@@ -179,11 +179,15 @@ test("review status notifications: harness test sessions and subagents stay quie
   const src = (await import("fs")).readFileSync(new URL("../plugins/verify-claims/index.js", import.meta.url), "utf-8");
   expect(src).toMatch(/await waitDone\(sessionID, "answer-check", startedAt\);\s*if \(!claimedSince\(sessionID, startedAt\)\) notify\(sessionID, kind\)/);
   expect(src).toContain('notify(ev.sessionID, "error")');
-  const { markDone, waitDone } = await import("../plugins/context-engine/nudge-gate.mjs");
+  const { markStart, markDone, waitDone } = await import("../plugins/context-engine/nudge-gate.mjs");
   const t2 = Date.now();
-  setTimeout(() => markDone("s-wait", "answer-check"), 300);
+  markStart("s-wait", "answer-check", t2);
+  setTimeout(() => markDone("s-wait", "answer-check"), 120);
   expect(await waitDone("s-wait", "answer-check", t2, 3000)).toBe(true);
-  expect(await waitDone("s-never", "answer-check", Date.now(), 500)).toBe(false);
+  // Sequential / unstarted peer check returns false immediately without blocking
+  const tUnstarted = performance.now();
+  expect(await waitDone("s-never", "answer-check", Date.now(), 20_000)).toBe(false);
+  expect(performance.now() - tUnstarted).toBeLessThan(30);
 });
 
 test("a read-only answer's 'What I did not do' section and offers are not claims of changes (2026-11-06 disk)", () => {
@@ -451,4 +455,117 @@ test("defensive guards: firstOrBoth([]), parseVerdict, and non-array inputs in e
   expect(VC.transcript(null)).toBe("");
   expect(VC.transcript([{ type: "assistant", content: "not-an-array" }])).toBe("");
   expect(check([{ type: "user", text: "fix it" }, { type: "assistant", content: "not-an-array" }])).toBeNull();
+});
+
+test("Code Mode execute calls to tools['hashline_edit'] / tools.hashline_edit / tools['write'] count as mutations, extract touched paths, and flag aborted hashline_edit", async () => {
+  const fs = await import("fs"), os = await import("os"), path = await import("path");
+  const { Database } = await import("bun:sqlite");
+  const execPart = (code, out = "Applied 1 edit(s)", status = "completed") => ({
+    type: "tool",
+    name: "execute",
+    state: { status, input: { code }, content: [{ type: "text", text: out }] },
+  });
+  const hashlinePart = (file_path, out = "Applied 1 edit(s)", status = "completed") => ({
+    type: "tool",
+    name: "hashline_edit",
+    state: {
+      status,
+      input: { file_path, edits: [{ op: "replace_line", anchor: "1#AA", content: "x = 2" }] },
+      content: [{ type: "text", text: out }],
+    },
+  });
+
+  // 1. Read-only Code Mode tools stay readOnly
+  const roEv = evidence([
+    execPart('return await tools["hashline_read"]({ file_path: "/repo/a.py" });', "1#AA|x = 1"),
+    execPart('return await tools.rlm_analyze({ code: "print(1)", target_path: "/repo/a.py" });', "1"),
+  ]);
+  expect(roEv.readOnly).toBe(2);
+  expect(roEv.mutations.length).toBe(0);
+  expect(roEv.touched).toEqual([]);
+
+  // 2. Bracket, dot, and direct hashline_edit / write / apply_patch inside execute count as mutations & populate ev.touched
+  const mutEv = evidence([
+    execPart('await tools["hashline_edit"]({ file_path: "~/.config/xdg-desktop-portal-wlr/config", edits: [{ op: "replace_line", anchor: "2#BC", content: "chooser_type=dmenu" }] });'),
+    execPart("await tools.hashline_edit({ filePath: '/tmp/other.py', edits: [] });"),
+    execPart('await hashline_edit({ "path": "/tmp/third.py", edits: [] });'),
+    execPart('await tools["write"]({ file_path: "/tmp/fourth.py", content: "ok" });'),
+    execPart('await tools["apply_patch"]({ patchText: "*** Update File: /tmp/fifth.py\\n@@" });'),
+  ]);
+  expect(mutEv.readOnly).toBe(0);
+  expect(mutEv.mutations.length).toBe(5);
+  expect(mutEv.touched).toEqual([
+    "~/.config/xdg-desktop-portal-wlr/config",
+    "/tmp/other.py",
+    "/tmp/third.py",
+    "/tmp/fourth.py",
+    "/tmp/fifth.py",
+  ]);
+
+  // 3. End-to-end check() passes when hashline_edit ran inside execute (no false-positive nudge!)
+  const okTurn = [
+    user("fix my screen sharing"),
+    reply(
+      HALLUCINATED,
+      [
+        execPart(
+          'await tools["hashline_edit"]({ file_path: "~/.config/xdg-desktop-portal-wlr/config", edits: [{ op: "replace_line", anchor: "2#BC", content: "chooser_type=dmenu" }] });'
+        ),
+        shell("systemctl --user restart xdg-desktop-portal-wlr"),
+      ]
+    ),
+  ];
+  expect(check(okTurn, { stat: statNew })).toBeNull();
+
+  // 4. Aborted hashline_edit ("hashline_edit aborted with ZERO changes..." or "Error reading ...") counts as FAILED, not a succeeded mutation!
+  const abortedEv = evidence([
+    hashlinePart("~/.config/xdg-desktop-portal-wlr/config", "hashline_edit aborted with ZERO changes to /home/u/.config/xdg-desktop-portal-wlr/config:\n- Stale anchor \"2#BC\""),
+    hashlinePart("/tmp/missing.py", "Error reading /tmp/missing.py: ENOENT"),
+    execPart('await tools["hashline_edit"]({ file_path: "/tmp/bad.py", edits: [] });', "hashline_edit aborted with ZERO changes to /tmp/bad.py:\n- Invalid anchor"),
+  ]);
+  expect(abortedEv.mutations.length).toBe(0);
+  expect(abortedEv.failed.length).toBe(3);
+  expect(abortedEv.touched).toEqual([]);
+
+  const abortedTurn = [
+    user("fix my screen sharing"),
+    reply(
+      "Edited `~/.config/xdg-desktop-portal-wlr/config`.",
+      [hashlinePart("~/.config/xdg-desktop-portal-wlr/config", "hashline_edit aborted with ZERO changes to ~/.config/xdg-desktop-portal-wlr/config:\n- Stale anchor")]
+    ),
+  ];
+  const abortedCheck = check(abortedTurn, { stat: statOld });
+  expect(abortedCheck).not.toBeNull();
+  expect(abortedCheck.problems[0]).toContain("Every command or edit that could have made a change failed");
+
+  // 5. deliveredFiles resolves bare filename from hashline_edit input.file_path, and coreFacts honors OPENCODE_MEMORY_DB + valid_until IS NULL
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "vc-hashline-"));
+  const prevMemDb = process.env.OPENCODE_MEMORY_DB;
+  try {
+    const imgPath = path.join(tmpDir, "preview.png");
+    fs.writeFileSync(imgPath, "PNG");
+    const mediaTurn = [
+      user("update preview", T0),
+      reply("Done: updated `preview.png`.", [hashlinePart(imgPath, "Applied 1 edit(s)")]),
+    ];
+    expect(VC.deliveredFiles(mediaTurn, "png", { stat: () => ({ mtimeMs: T0 + 1000 }) })).toEqual([imgPath]);
+
+    const memDb = path.join(tmpDir, "l2_memory.db");
+    const db = new Database(memDb);
+    db.exec(`
+      CREATE TABLE facts (id INTEGER PRIMARY KEY, title TEXT, content TEXT, superseded_by INTEGER, deleted INTEGER DEFAULT 0, valid_until TEXT);
+      CREATE TABLE l1_promotion_queue (id INTEGER PRIMARY KEY, fact_id INTEGER, status TEXT);
+      INSERT INTO facts VALUES (1, 'Active Fact', 'Keep me', NULL, 0, NULL);
+      INSERT INTO facts VALUES (2, 'Invalidated Fact', 'Drop me', NULL, 0, '2026-12-01T00:00:00Z');
+      INSERT INTO l1_promotion_queue VALUES (1, 1, 'approved');
+      INSERT INTO l1_promotion_queue VALUES (2, 2, 'approved');
+    `);
+    db.close();
+    process.env.OPENCODE_MEMORY_DB = memDb;
+    expect(VC.coreFacts()).toEqual(["- Active Fact: Keep me"]);
+  } finally {
+    if (prevMemDb === undefined) delete process.env.OPENCODE_MEMORY_DB;
+    else process.env.OPENCODE_MEMORY_DB = prevMemDb;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -13,19 +13,25 @@ import { browserSheet, browserServers, browserToolNames } from "./browsers.mjs";
 
 const TAG = "[harness hint";
 const KNOWN_MCP = [...browserServers(), "context7", "memory"];
-let MCP_SERVERS = null;
+const DEFAULT_BASE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const mcpCache = new Map();
 function mcpServers() {
-  if (!MCP_SERVERS) {
-    try {
-      const base = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-      const cfgFile = ["opencode.json", "opencode.json.template"].map((f) => path.join(base, f)).find((f) => fs.existsSync(f));
+  const base = path.resolve(process.env.OPENCODE_CONFIG_DIR || DEFAULT_BASE);
+  if (mcpCache.has(base)) return mcpCache.get(base);
+  let list = [...KNOWN_MCP];
+  try {
+    const cfgFile = ["opencode.json", "opencode.json.template"]
+      .flatMap((f) => [path.join(base, f), path.join(DEFAULT_BASE, f)])
+      .find((f) => fs.existsSync(f));
+    if (cfgFile) {
       const mcp = JSON.parse(fs.readFileSync(cfgFile, "utf-8")).mcp || {};
       const configured = Object.keys(mcp.servers || mcp);
-      MCP_SERVERS = [...new Set([...configured, ...KNOWN_MCP])];
+      list = [...new Set([...configured, ...KNOWN_MCP])];
     }
-    catch { MCP_SERVERS = [...KNOWN_MCP]; }
-  }
-  return MCP_SERVERS;
+  } catch {}
+  if (mcpCache.size > 32) mcpCache.clear();
+  mcpCache.set(base, list);
+  return list;
 }
 // hosts that answer plain fetches with 403/503/challenges but work in a real browser
 const BOT_WALL = /\b(amazon\.[a-z.]+|jumia\.[a-z.]+|noon\.com|aliexpress\.com|ebay\.[a-z.]+|walmart\.com|bestbuy\.com|linkedin\.com|instagram\.com|facebook\.com|x\.com|twitter\.com|reddit\.com|cloudflare)\b/i;
@@ -113,7 +119,7 @@ function browserHint(name, input, text) {
  *  itself check it (validators.mjs). Depends only on the call's input, so every step sends the same bytes. */
 function configHint(name, input) {
   if (!input) return "";
-  const files = /^(write|edit|patch|multiedit)$/.test(name) ? [input.path ?? input.filePath ?? input.file_path]
+  const files = /^(write|edit|patch|multiedit|hashline_edit)$/.test(name) ? [input.path ?? input.filePath ?? input.file_path]
     : /^(shell|bash)$/.test(name) ? shellWrites(input.command, input.workdir) : [];
   for (const f of files) {
     const v = f && validatorFor(f, input.workdir);

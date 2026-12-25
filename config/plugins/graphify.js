@@ -13,7 +13,7 @@ import { join } from "path";
 export const REMINDER_NOTE =
   "\n[graphify] Project knowledge graph detected at graphify-out/graph.json — inspect graphify-out/GRAPH_REPORT.md before broad grep sweeps.";
 
-const WATCHED_TOOLS = new Set(["shell", "bash", "read", "grep", "glob"]);
+const WATCHED_TOOLS = new Set(["shell", "bash", "read", "hashline_read", "rlm_analyze", "grep", "glob"]);
 const MAX_REMINDED = 500;
 
 const hasGraph = (directory) =>
@@ -72,7 +72,7 @@ export default {
   // OpenCode 2: hook execute.after so shell commands are never modified before permission checks.
   async setup(ctx) {
     await ctx?.tool?.hook?.("execute.after", (event) => {
-      if (!event || event.status === "error") return;
+      if (!event || event.status === "error" || event.error) return;
       const tool = String(event.tool ?? "").toLowerCase();
       if (!WATCHED_TOOLS.has(tool)) return;
       const dir = ctx?.location?.directory || event.input?.workdir || event.input?.cwd;

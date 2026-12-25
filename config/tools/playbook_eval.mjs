@@ -1,7 +1,24 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { fileURLToPath } from "url";
 import { Playbooks } from "../plugins/context-engine/playbooks.mjs";
-const pb = new Playbooks(new URL("../playbooks.json", import.meta.url).pathname, new URL("../state/playbook-vectors.json", import.meta.url).pathname);
+import { warmup } from "../plugins/context-engine/embed.mjs";
+
+// Warm Ollama and load the active embedding model before evaluating so a cold model load never
+// causes timeout-induced false misses on the first test prompts.
+await warmup(25_000);
+
+const cfgDir = fileURLToPath(new URL("..", import.meta.url));
+const isRepoCheckout = !process.env.OPENCODE_CONFIG_DIR && fs.existsSync(path.join(cfgDir, "..", ".git"));
+const vecCachePath = process.env.OPENCODE_CONFIG_DIR
+  ? path.join(process.env.OPENCODE_CONFIG_DIR, "state", "playbook-vectors.json")
+  : isRepoCheckout
+    ? path.join(os.tmpdir(), "opencode-zenith-playbook-vectors.json")
+    : path.join(cfgDir, "state", "playbook-vectors.json");
+
+const pb = new Playbooks(path.join(cfgDir, "playbooks.json"), vecCachePath);
 pb.refresh();
-await new Promise((r) => setTimeout(r, 200));
 if (pb.embedding) await pb.embedding;
 const cases = [
   ["i have a book open fullscreen in brave, take screenshots of each page 1 by 1 and make a pdf", "capture-pages"],

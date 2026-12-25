@@ -53,8 +53,12 @@ export function resolveRtkPath(): string | null {
   for (const dir of dirs) {
     for (const ext of exts) {
       const fullPath = join(dir, `rtk${ext}`)
-      if (existsSync(fullPath) && !statSync(fullPath).isDirectory()) {
-        return (cachedRtkPath = fullPath)
+      try {
+        if (existsSync(fullPath) && !statSync(fullPath).isDirectory()) {
+          return (cachedRtkPath = fullPath)
+        }
+      } catch {
+        // Ignore unreadable or broken PATH entries.
       }
     }
   }

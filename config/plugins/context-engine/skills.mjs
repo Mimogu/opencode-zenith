@@ -412,19 +412,24 @@ export class Skills {
     }
     if (!this.embedding) {
       this.embedding = (async () => {
-        let changed = false;
-        if (missing.length) {
-          const flat = missing.flatMap((x) => x.texts);
-          const vecs = await embedDocs(flat);
-          if (vecs) {
-            let k = 0;
-            for (const x of missing) { this.vectors.set(x.id, vecs.slice(k, k + x.texts.length)); k += x.texts.length; }
-            changed = true;
+        try {
+          let changed = false;
+          if (missing.length) {
+            const flat = missing.flatMap((x) => x.texts);
+            const vecs = await embedDocs(flat);
+            if (vecs) {
+              let k = 0;
+              for (const x of missing) { this.vectors.set(x.id, vecs.slice(k, k + x.texts.length)); k += x.texts.length; }
+              changed = true;
+            }
           }
+          if (this.vectors.size && (await this.computeBias(cached))) changed = true;
+          if (changed) this.writeCache();
+        } catch {
+          // Background embedding errors must never escape as unhandled rejections.
+        } finally {
+          this.embedding = null;
         }
-        if (this.vectors.size && (await this.computeBias(cached))) changed = true;
-        if (changed) this.writeCache();
-        this.embedding = null;
       })();
     }
   }

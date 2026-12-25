@@ -24,13 +24,14 @@ import { fileURLToPath } from "url";
 import { spawnSync, execFile } from "child_process";
 import { createRequire } from "module";
 const require = createRequire(import.meta.url);
-import { begin as gateBegin, tryClaim, claimedSince, waitDone } from "../context-engine/nudge-gate.mjs";
+import { begin as gateBegin, tryClaim, claimedSince, markStart, markDone, waitDone } from "../context-engine/nudge-gate.mjs";
 import { isPinned, isStrong, strongModel, toModel } from "../context-engine/strong-model.mjs";
 import { allowed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import { notifyReview } from "../context-engine/notify.mjs";
 export { strongModel };
 
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const IS_REPO_CHECKOUT = fs.existsSync(path.join(SELF_DIR, "..", ".git"));
 const getDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
 const logFile = () => path.join(getDir(), "context-engine.log");
 const MAX_ROUNDS = 3;      // nudges that ask for more work; from round 2 on, a stronger model does it
@@ -43,6 +44,7 @@ const SKIP_AGENTS = new Set([
 ]);
 
 function log(msg) {
+  if (!process.env.OPENCODE_CONFIG_DIR && IS_REPO_CHECKOUT) return;
   try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] verify-claims ${msg}\n`); } catch {}
 }
 
@@ -127,34 +129,74 @@ function toolParts(messages) {
   return out;
 }
 
+const TOOL_OUTPUT_FAILURE_RE = /^\s*(?:Error(?::|\s+(?:reading|writing|applying|editing)\b)|### Error\b|oldString not found|Failed to apply|hashline_edit (?:aborted|failed)\b|Stale anchor\b|Invalid anchor\b|Hash mismatch\b|\[rlm_analyze exit=[1-9])/im;
+const EXEC_MUTATING_CALL_RE = /\b(?:hashline_edit|apply_patch|multiedit|(?:write|edit|patch|shell|bash|exec|create|delete|remove|unlink|rename|move|append|install|uninstall|click|type|fill|press|select|upload|navigate|memory_add|memory_supersede|memory_forget)\w*)\s*\(|tools\s*\[\s*["'`](?:hashline_edit|apply_patch|multiedit|(?:write|edit|patch|shell|bash|exec|create|delete|remove|unlink|rename|move|append|install|uninstall|click|type|fill|press|select|upload|navigate)[\w-]*)["'`]\s*\]\s*\(|tools\s*\[\s*["'`][\w-]+["'`]\s*\]\s*(?:\.\s*|\[\s*["'`])(?:hashline_edit|apply_patch|multiedit|(?:write|edit|patch|shell|bash|exec|create|delete|remove|unlink|rename|move|append|install|uninstall|click|type|fill|press|select|upload|navigate|memory_add|memory_supersede|memory_forget|knobs_set|knobs_reset|settings_set)[\w-]*)["'`\s\]]*\(/i;
+const EXEC_PATH_ARG_RE = /(?:^|[{\s,;])(?:file_path|filePath|path|target|["'`](?:file_path|filePath|path|target)["'`])\s*:\s*["'`]([^"'`\r\n]+)["'`]/gm;
+
+function partOutputText(st) {
+  if (!st || typeof st !== "object") return "";
+  if (typeof st.content === "string") return st.content;
+  if (Array.isArray(st.content)) return st.content.map((c) => (typeof c === "string" ? c : c?.text || "")).join("\n");
+  if (typeof st.output === "string") return st.output;
+  if (typeof st.error === "string") return st.error;
+  return "";
+}
+
 export function evidence(parts) {
   const ev = { mutations: [], failed: [], readOnly: 0, touched: [] };
   if (!Array.isArray(parts)) return ev;
   for (const p of parts) {
     if (!p || typeof p !== "object") continue;
     const st = p.state || {};
-    const ok = st.status === "completed" && (st.metadata?.exit === undefined || st.metadata.exit === 0);
+    const outText = partOutputText(st);
+    const outputFailed = Boolean(outText && TOOL_OUTPUT_FAILURE_RE.test(outText.slice(0, 800)));
+    const ok =
+      st.status === "completed" &&
+      !st.error &&
+      (st.metadata?.exit === undefined || st.metadata.exit === 0) &&
+      !outputFailed;
     const input = st.input || {};
     const name = p.name || "";
     let mutating = false;
     let text = "";
+    const candidateTouched = [];
     if (/^(edit|write|patch|multiedit|apply_patch|hashline_edit)$/.test(name)) {
       mutating = true;
-      text = [input.path, input.filePath, input.file_path, input.patchText].filter(Boolean).join(" ");
-      for (const m of String(input.patchText || "").matchAll(/\*\*\* (?:Update|Add|Delete) File: (\S+)/g)) ev.touched.push(m[1]);
-      for (const k of ["path", "filePath", "file_path"]) if (input[k]) ev.touched.push(String(input[k]));
+      const patchBody = String(input.patchText || input.patch || input.diff || "");
+      text = [input.path, input.filePath, input.file_path, input.target, patchBody].filter(Boolean).join(" ");
+      for (const m of patchBody.matchAll(/\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(\S+)/g)) candidateTouched.push(m[1]);
+      for (const k of ["path", "filePath", "file_path", "target"]) if (input[k]) candidateTouched.push(String(input[k]));
+      if (Array.isArray(input.edits)) {
+        for (const ed of input.edits) {
+          for (const k of ["path", "filePath", "file_path"]) if (ed?.[k]) candidateTouched.push(String(ed[k]));
+        }
+      }
     } else if (name === "shell" || name === "bash") {
       text = String(input.command || "");
       mutating = MUTATING_SHELL.some((r) => r.test(text));
     } else if (name === "execute") {
       text = String(input.code || "");
-      mutating = /\b(write|edit|patch|shell|exec|create|delete|remove|install|click|type|fill|navigate)\w*\s*\(/i.test(text);
+      mutating = EXEC_MUTATING_CALL_RE.test(text);
+      if (mutating) {
+        EXEC_PATH_ARG_RE.lastIndex = 0;
+        for (const m of text.matchAll(EXEC_PATH_ARG_RE)) {
+          if (m[1]?.trim()) candidateTouched.push(m[1].trim());
+        }
+        for (const m of text.matchAll(/\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+([^\s"'`\\]+)/g)) {
+          if (m[1]?.trim()) candidateTouched.push(m[1].trim());
+        }
+      }
     } else if (name === "subagent" || name === "task") {
       text = String(input.prompt || "").slice(0, 200);
       mutating = true; // delegated: its own session is checked by this plugin when it finishes
     }
     if (!mutating) { ev.readOnly++; continue; }
-    (ok ? ev.mutations : ev.failed).push({ name, text: text.slice(0, 300) });
+    if (ok) {
+      for (const tp of candidateTouched) ev.touched.push(tp);
+      ev.mutations.push({ name, text: text.slice(0, 300) });
+    } else {
+      ev.failed.push({ name, text: text.slice(0, 300) });
+    }
   }
   return ev;
 }
@@ -180,10 +222,15 @@ const expand = (p) => (p.startsWith("~") ? path.join(os.homedir(), p.slice(1)) :
 
 export const CANCEL_REQUEST = /^\s*(?:ok\s+)?(?:stop|cancel|abort|never\s*mind|leave it|quit|exit|don'?t bother|forget it)\b/i;
 
+function loadActivePolicy() {
+  const cfgPath = path.join(getDir(), "zenith-config.json");
+  return fs.existsSync(cfgPath) ? loadZenithConfig(cfgPath) : loadZenithConfig();
+}
+
 /** Review only weak free models: strong or paid models skip verify-claims automatically. */
-export function shouldSkipReview(model, cfg = loadZenithConfig()) {
+export function shouldSkipReview(model, cfg = loadActivePolicy()) {
   if (!model || typeof model !== "string") return false;
-  return isStrong(model, cfg) || isPaidModel(model, cfg);
+  return isStrong(model, cfg, getDir()) || isPaidModel(model, cfg);
 }
 
 /** messages: session.context() list. Returns null (fine) or { claims, problems[] }. */
@@ -254,7 +301,7 @@ export function deliveredMedia(turn, opts = {}) { return deliveredFiles(turn, ME
 export function deliveredFiles(turn, ext, { stat = (p) => fs.statSync(p), since = turn[0]?.time?.created || 0 } = {}) {
   const MEDIA_PATH = pathRe(ext), MEDIA_NAME = nameRe(ext);
   const text = finalText(turn);
-  const toolText = toolParts(turn).map((p) => { const i = p.state?.input || {}; return [i.command, i.path, i.filePath, i.code].filter(Boolean).join("\n"); }).join("\n");
+  const toolText = toolParts(turn).map((p) => { const i = p.state?.input || {}; return [i.command, i.path, i.filePath, i.file_path, i.code].filter(Boolean).join("\n"); }).join("\n");
   const known = [...new Set([...(text.match(MEDIA_PATH) || []), ...(toolText.match(MEDIA_PATH) || [])])];
   const named = new Set((text.match(MEDIA_NAME) || []).map((n) => n.toLowerCase()));
   const found = known.filter((k) => named.has(path.basename(k).toLowerCase()));
@@ -825,15 +872,32 @@ export function ladderEscalation(cur, data, isCooling = () => false) {
 /** After MAX_ROUNDS. A change request gets the changed / not done / to check report; a question
  *  (research, shopping, "how much...") gets its answer with the doubtful points marked: 2026-11-06 a
  *  1 TB SSD question ended in "What changed this session ... screw type unverified". */
+function resolveMemoryDbPath() {
+  if (process.env.OPENCODE_MEMORY_DB) return process.env.OPENCODE_MEMORY_DB;
+  const cfgDir = path.resolve(getDir());
+  const liveCfg = path.resolve(path.join(os.homedir(), ".config", "opencode"));
+  if (process.env.OPENCODE_CONFIG_DIR && cfgDir !== liveCfg) {
+    return path.join(cfgDir, "state", "l2_memory.db");
+  }
+  return path.join(os.homedir(), ".local/share/opencode/upgraded_memory/l2_memory.db");
+}
+
 /** Core memory facts (always given to the agent), as "- title: content" lines; [] when unavailable. */
 export function coreFacts() {
   try {
+    const dbFile = resolveMemoryDbPath();
+    if (!fs.existsSync(dbFile)) return [];
     const { Database } = require("bun:sqlite");
-    const db = new Database(path.join(os.homedir(), ".local/share/opencode/upgraded_memory/l2_memory.db"), { readonly: true });
-    const rows = db.query(`SELECT f.title, f.content FROM l1_promotion_queue q JOIN facts f ON f.id = q.fact_id
-      WHERE q.status = 'approved' AND f.superseded_by IS NULL AND f.deleted = 0`).all();
-    db.close();
-    return rows.map((r) => `- ${r.title}: ${String(r.content).slice(0, 900)}`);
+    const db = new Database(dbFile, { readonly: true });
+    try {
+      const hasValidUntil = db.query("PRAGMA table_info(facts)").all().some((c) => c?.name === "valid_until");
+      const activeWhere = `f.superseded_by IS NULL AND f.deleted = 0${hasValidUntil ? " AND f.valid_until IS NULL" : ""}`;
+      const rows = db.query(`SELECT f.title, f.content FROM l1_promotion_queue q JOIN facts f ON f.id = q.fact_id
+        WHERE q.status = 'approved' AND ${activeWhere}`).all();
+      return rows.map((r) => `- ${r.title}: ${String(r.content).slice(0, 900)}`);
+    } finally {
+      db.close();
+    }
   } catch { return []; }
 }
 
@@ -908,7 +972,9 @@ export default {
       }),
 
       api.session.hook("experimental.idle", async (ev) => {
-        const startedAt = gateBegin();
+        const sid = ev?.sessionID;
+        const startedAt = gateBegin(ev);
+        if (sid) markStart(sid, "verify-claims", startedAt);
         try {
           if ((ev.background || []).some((b) => b.sessionID === ev.sessionID || !b.sessionID)) return; // work still running
           const messages = withCompaction(await api.session.context({ sessionID: ev.sessionID }));
@@ -1037,7 +1103,9 @@ export default {
           await another(reviewNudge(v, n + 1), v.reason);
         } catch (e) {
           log(`error ${e.stack || e.message}`);
-          notify(ev.sessionID, "error");
+          if (ev?.sessionID) notify(ev.sessionID, "error");
+        } finally {
+          if (sid) markDone(sid, "verify-claims");
         }
       }),
     ]);

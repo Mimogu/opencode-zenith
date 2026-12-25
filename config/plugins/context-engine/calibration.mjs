@@ -13,7 +13,11 @@ const DEFAULTS = { fact_min: 0.58, episode_min: 0.58, rel_gap: 0.08, duplicate: 
 
 export function calibration(model = EMBED_MODEL) {
   try {
-    const all = JSON.parse(fs.readFileSync(FILE, "utf-8"));
+    const cfgCal = process.env.OPENCODE_CONFIG_DIR
+      ? path.join(process.env.OPENCODE_CONFIG_DIR, "memory-calibration.json")
+      : "";
+    const target = cfgCal && fs.existsSync(cfgCal) ? cfgCal : FILE;
+    const all = JSON.parse(fs.readFileSync(target, "utf-8"));
     // "_keyword" holds the model-independent keyword-only thresholds
     return { ...DEFAULTS, ...(all._keyword || {}), ...(all[model] || {}) };
   } catch {

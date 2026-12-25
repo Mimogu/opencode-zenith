@@ -100,6 +100,7 @@ function readToolAfterText(ev) {
   if (typeof ev.result === "string") return ev.result;
   if (ev.result && typeof ev.result === "object") {
     if (typeof ev.result.value === "string") return ev.result.value;
+    if (typeof ev.result.content === "string") return ev.result.content;
     if (Array.isArray(ev.result.content)) {
       const texts = ev.result.content.filter((c) => c?.type === "text" && typeof c.text === "string");
       if (texts.length) return texts.map((c) => c.text).join("\n");
@@ -115,7 +116,9 @@ function replaceToolAfterText(ev, nextText) {
     ev.result = nextText;
   } else if (ev.result && typeof ev.result === "object") {
     const nextResult = { ...ev.result };
-    if (Array.isArray(nextResult.content)) {
+    if (typeof nextResult.content === "string") {
+      nextResult.content = nextText;
+    } else if (Array.isArray(nextResult.content)) {
       const nonText = nextResult.content.filter((c) => c?.type !== "text");
       nextResult.content = [{ type: "text", text: nextText }, ...nonText];
     }

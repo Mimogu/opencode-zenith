@@ -288,10 +288,16 @@ function extractTouchedFiles(messages, extra = []) {
   for (const m of Array.isArray(messages) ? messages : []) {
     if (!Array.isArray(m?.content)) continue;
     for (const p of m.content) {
-      if (p?.type !== "tool-call" || !["edit", "write", "patch", "multiedit", "apply_patch"].includes(p.name)) continue;
+      if (p?.type !== "tool-call" || !["edit", "write", "patch", "multiedit", "apply_patch", "hashline_edit"].includes(p.name)) continue;
       const inp = p.state?.input || p.input || {};
       const f = inp.path || inp.filePath || inp.file_path;
       if (f) files.add(String(f));
+      if (Array.isArray(inp.edits)) {
+        for (const ed of inp.edits) {
+          const ef = ed?.path || ed?.filePath || ed?.file_path;
+          if (ef) files.add(String(ef));
+        }
+      }
     }
   }
   return [...files];

@@ -199,7 +199,15 @@ export function configIssues(tools) {
       const cmd = String(input.command || "");
       for (const [f, v] of pending) if (v.ran.test(cmd)) pending.delete(f);
       for (const f of shellWrites(cmd, input.workdir)) { const v = validatorFor(f, input.workdir); if (v && !v.ran.test(cmd)) pending.set(v.file, v); }
-    } else if (/^(write|edit|patch|multiedit)$/.test(name)) {
+    } else if (/^(write|edit|patch|multiedit|apply_patch|hashline_edit)$/.test(name)) {
+      const out = typeof st.content === "string"
+        ? st.content
+        : Array.isArray(st.content)
+          ? st.content.map((c) => c?.text || "").join("\n")
+          : String(st.output || "");
+      if (/^\s*(?:Error(?::|\s+(?:reading|writing)\b)|### Error\b|oldString not found|Failed to apply|hashline_edit (?:aborted|failed)\b)/im.test(out.slice(0, 600))) {
+        continue;
+      }
       const v = validatorFor(input.path ?? input.filePath ?? input.file_path, input.workdir);
       if (v) pending.set(v.file, v);
     }

@@ -50,7 +50,7 @@ import {
   CANCEL_REPLY_NOTE,
 } from "./progress.mjs";
 import { AnswerCheck } from "./answercheck.mjs";
-import { begin as gateBegin, tryClaim, markDone } from "./nudge-gate.mjs";
+import { begin as gateBegin, tryClaim, markStart, markDone } from "./nudge-gate.mjs";
 import { strongModel, isStrong, isPinned, toModel, modelString } from "./strong-model.mjs";
 import { ModelHandoffTracker, sanitizeForeignReasoning, buildCompactionAnchor } from "./handoff.mjs";
 import { appsIn } from "./apps.mjs";
@@ -64,6 +64,7 @@ import { ReadViewport } from "./read-viewport.mjs";
 import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 
 const DEFAULT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const IS_REPO_CHECKOUT = fs.existsSync(path.join(DEFAULT_DIR, "..", ".git"));
 export function resolveConfigDir() {
   return path.resolve(process.env.OPENCODE_CONFIG_DIR || DEFAULT_DIR);
 }
@@ -99,8 +100,10 @@ const SUMMARY_AGENTS = new Set(["title", "summary", "compaction"]);
 const SUBAGENT = /^\s*You are a subagent spawned by another session/;
 
 function makeLogger(configDir) {
+  const isUnsetRepoRun = !process.env.OPENCODE_CONFIG_DIR && path.resolve(configDir) === DEFAULT_DIR && IS_REPO_CHECKOUT;
   const logFile = path.join(configDir, "context-engine.log");
   return function log(msg) {
+    if (isUnsetRepoRun) return;
     try {
       fs.mkdirSync(configDir, { recursive: true });
       if (fs.existsSync(logFile) && fs.statSync(logFile).size > 1024 * 1024) {
@@ -272,7 +275,10 @@ function getSharedResources(configDir, { doRecall, doSkills, doPlaybooks }) {
   let shared = sharedByConfigDir.get(configDir);
   if (!shared) {
     const log = makeLogger(configDir);
-    const stateDir = path.join(configDir, "state");
+    const isUnsetRepoRun = !process.env.OPENCODE_CONFIG_DIR && path.resolve(configDir) === DEFAULT_DIR && IS_REPO_CHECKOUT;
+    const stateDir = isUnsetRepoRun
+      ? path.join(os.tmpdir(), "opencode-zenith-repo-state")
+      : path.join(configDir, "state");
     const routesPath = resolveConfigFile(configDir, "skill-routes.json");
     const playbooksPath = resolveConfigFile(configDir, "playbooks.json");
     const zenithCfgPath = path.join(configDir, "zenith-config.json");
@@ -355,6 +361,7 @@ function getSharedResources(configDir, { doRecall, doSkills, doPlaybooks }) {
       sentStepNoticeKeys: new Set(),  // `${sessionID}:${noticeKey}` deduplication
       lockedToolNotices: new Map(),   // Map<sessionID, Map<toolResultId, string>> fallback tail locks
       sessionRecalledTitles: new Map(),
+      sessionDirs: new Map(),
       mediaSeen: new Map(),
       toolPruneSeen: new Set(),
       breakerTurnTrips: new Map(),    // Map<sessionID, { turnId, count }>
@@ -486,6 +493,7 @@ export default {
       sentStepNoticeKeys,
       lockedToolNotices,
       sessionRecalledTitles,
+      sessionDirs,
       mediaSeen,
       toolPruneSeen,
       breakerTurnTrips,
@@ -546,6 +554,7 @@ export default {
 
     function writeCheckpoint(ev, label = "") {
       if (!ev?.sessionID || !/^ses_[a-zA-Z0-9_-]+$/.test(ev.sessionID)) return null;
+      if (!process.env.OPENCODE_CONFIG_DIR && DIR === DEFAULT_DIR && IS_REPO_CHECKOUT) return null;
       const dir = path.join(DIR, "state", "checkpoints");
       try {
         const envMap = turnEnvelopes.get(ev.sessionID);
@@ -584,7 +593,7 @@ export default {
       const dropAll = ["title", "summary"].includes(ev.agent);
       const dropEdit = ["explore", "explorer", "plan"].includes(ev.agent);
       if (!dropAll && !dropEdit) return;
-      const EDIT_TOOLS = ["edit", "write", "patch", "multiedit", "apply_patch"];
+      const EDIT_TOOLS = ["edit", "write", "patch", "multiedit", "apply_patch", "hashline_edit"];
       let dropped = [];
       if (Array.isArray(ev.tools)) {
         const before = ev.tools.length;
@@ -769,6 +778,10 @@ export default {
       api.session.hook("context", async (ev) => {
         const isSkippedAgent = SKIP_AGENTS.has(ev?.agent);
         try {
+          if (ev?.sessionID && (ev.directory || ev.cwd || api?.location?.directory)) {
+            sessionDirs.set(ev.sessionID, ev.directory || ev.cwd || api?.location?.directory);
+            if (sessionDirs.size > 300) sessionDirs.delete(sessionDirs.keys().next().value);
+          }
           pruneTools(ev);
           const breakerTripped = breaker.consumeRecentTrip(ev.sessionID);
           if (!Array.isArray(ev.system) || isSkippedAgent) {
@@ -1048,8 +1061,10 @@ export default {
       );
       hookRegistrations.push(
         api.tool.hook("execute.after", (ev) => {
+          const fallbackDir =
+            ev?.directory || ev?.workdir || ev?.cwd || sessionDirs.get(ev?.sessionID) || api?.location?.directory || "";
           try { breaker.afterExecute(ev); } catch (e) { log(`breaker after error: ${e.message}`); }
-          try { runPostEditSensor(ev); } catch (e) { log(`post-edit sensor error: ${e.message}`); }
+          try { runPostEditSensor(ev, { directory: fallbackDir }); } catch (e) { log(`post-edit sensor error: ${e.message}`); }
           try { readViewport.onAfter(ev); } catch (e) { log(`read-viewport error: ${e.message}`); }
           return ev;
         })
@@ -1072,12 +1087,14 @@ export default {
       });
       hookRegistrations.push(
         api.session.hook("experimental.idle", async (ev) => {
+          const sid = ev?.sessionID;
+          const startedAt = gateBegin(ev);
+          if (sid) markStart(sid, "answer-check", startedAt);
           try {
-            const startedAt = gateBegin();
             const r = await checker.onIdle(ev, startedAt);
-            if (r === null && process.env.OPENCODE_ANSWER_CHECK_DEBUG) log(`answer-check ${ev?.sessionID}: skipped (${checker.lastSkip})`);
+            if (r === null && process.env.OPENCODE_ANSWER_CHECK_DEBUG) log(`answer-check ${sid}: skipped (${checker.lastSkip})`);
           } catch (e) { log(`answer-check error: ${e.stack || e.message}`); }
-          finally { if (ev?.sessionID) markDone(ev.sessionID, "answer-check"); }
+          finally { if (sid) markDone(sid, "answer-check"); }
         })
       );
     }

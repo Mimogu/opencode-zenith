@@ -92,14 +92,17 @@ export async function embedQuery(text, timeoutMs = Date.now() - lastOk > COLD_AF
   }
   if (inflight.has(key)) return inflight.get(key);
   queriesInFlight++;
-  const p = call([PREFIX.query + key], timeoutMs).then((r) => {
-    queriesInFlight--;
-    inflight.delete(key);
-    if (!r || !r[0]) return null;
-    cache.set(key, r[0]);
-    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-    return r[0];
-  });
+  const p = call([PREFIX.query + key], timeoutMs)
+    .then((r) => {
+      if (!r || !r[0]) return null;
+      cache.set(key, r[0]);
+      if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+      return r[0];
+    })
+    .finally(() => {
+      queriesInFlight = Math.max(0, queriesInFlight - 1);
+      inflight.delete(key);
+    });
   inflight.set(key, p);
   return p;
 }
@@ -147,9 +150,17 @@ export async function ensureServer(waitMs = 20_000) {
   return false;
 }
 
+/** Start Ollama if needed and wait until the embedding model is loaded into memory. */
+export async function warmup(timeoutMs = 20_000) {
+  const up = await ensureServer(timeoutMs);
+  if (!up) return false;
+  const r = await call([PREFIX.query + "warm"], timeoutMs);
+  return Boolean(r && r[0]);
+}
+
 /** Start Ollama if needed, then load the model so the first real query is warm (~50 ms instead of 1.2–1.6 s). */
 export function warm() {
-  ensureServer().then((up) => up && call([PREFIX.query + "warm"], 15_000)).catch(() => {});
+  warmup(15_000).catch(() => {});
 }
 
 export const _testing = { cache, inflight, reset: () => { cache.clear(); inflight.clear(); downUntil = 0; } };

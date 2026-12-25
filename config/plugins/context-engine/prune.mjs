@@ -1,11 +1,16 @@
 // Cache-Aligned JetBrains Observation Masking & Cross-Epoch Stale-Read Tombstoning.
 // All replacements live in the request view, never in stored session history.
+import os from "os";
+
 const defaultKeep = () => Number(process.env.OPENCODE_PRUNE_KEEP || 10);
 const defaultChunk = () => Number(process.env.OPENCODE_PRUNE_CHUNK || 10);
 const CACHE_PRUNE_MIN_TOKENS = 48_000;
 const CACHE_PRUNE_MIN_UTIL = 0.35;
 
-const EDIT_TOOLS = new Set(["edit", "write", "patch", "multiedit", "apply_patch"]);
+const EDIT_TOOLS = new Set(["edit", "write", "patch", "multiedit", "apply_patch", "hashline_edit"]);
+const FILE_READ_TOOLS = new Set(["read", "hashline_read"]);
+const PURE_READ_TOOLS = new Set(["read", "hashline_read", "grep", "glob", "list"]);
+const TOOL_INLINE_FAIL_RE = /^\s*(?:Error(?::|\s+(?:reading|writing|applying|editing)\b)|### Error\b|oldString not found|Failed to apply|hashline_edit (?:aborted|failed)\b|Stale anchor\b|Invalid anchor\b|\[rlm_analyze exit=[1-9])/im;
 const DIAG_ABORT_RE = /\b(error|failed|warning|traceback|exception|denied|fatal|signature)\b/i;
 const SHELL_DIAG_LINE_RE = /\b(error|fail(?:ed|ure)?|fatal|panic|exception|traceback|denied|errno|undefined|cannot|syntaxerror|typeerror|referenceerror|assertionerror)\b|^\s*(?:E\s+|FAIL\b|✖|×|### Error)/i;
 const SHELL_FAIL_TEXT_RE = /\b(?:exit(?:ed with)? code [1-9]\d*|Process exited with code [1-9]\d*|command not found)\b|^Traceback \(most recent call last\):|^\s*### Error\b/m;
@@ -19,10 +24,16 @@ function stable(v) {
 }
 
 function normPathKey(rawPath, cwd = "") {
-  const p = String(rawPath || "").trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\.\//, "");
+  let p = String(rawPath || "").trim().replace(/\\/g, "/");
+  if (p === "~") p = os.homedir().replace(/\\/g, "/");
+  else if (p.startsWith("~/")) p = `${os.homedir().replace(/\\/g, "/")}/${p.slice(2)}`;
+  p = p.replace(/\/+/g, "/").replace(/^\.\//, "");
   if (!p) return "";
   if (p.startsWith("/")) return p;
-  const base = String(cwd || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  let base = String(cwd || "").trim().replace(/\\/g, "/");
+  if (base === "~") base = os.homedir().replace(/\\/g, "/");
+  else if (base.startsWith("~/")) base = `${os.homedir().replace(/\\/g, "/")}/${base.slice(2)}`;
+  base = base.replace(/\/+$/, "");
   return base ? `${base}/${p}` : p;
 }
 
@@ -54,14 +65,18 @@ function extractModifiedPaths(name, input) {
 }
 
 function readRange(input) {
-  const start = Math.max(1, Number(input?.offset ?? input?.startLine ?? 1) || 1);
-  const limit = input?.limit != null ? Number(input.limit) : null;
-  const end =
-    limit != null && Number.isFinite(limit) && limit > 0
-      ? start + limit - 1
-      : input?.endLine != null && Number.isFinite(Number(input.endLine))
-        ? Number(input.endLine)
-        : Infinity;
+  const start = Math.max(1, Number(input?.offset ?? input?.startLine ?? input?.start_line ?? 1) || 1);
+  const limit = input?.limit != null ? Number(input.limit) : input?.max_lines != null ? Number(input.max_lines) : null;
+  const explicitEnd = input?.endLine ?? input?.end_line;
+  let end = Infinity;
+  if (explicitEnd != null && Number.isFinite(Number(explicitEnd))) {
+    end = Number(explicitEnd);
+    if (limit != null && Number.isFinite(limit) && limit > 0) {
+      end = Math.min(end, start + limit - 1);
+    }
+  } else if (limit != null && Number.isFinite(limit) && limit > 0) {
+    end = start + limit - 1;
+  }
   return { start, end };
 }
 
@@ -73,8 +88,12 @@ function resultFailureState(result) {
   const exit = result.state?.metadata?.exit ?? result.state?.exit ?? result.metadata?.exit;
   if (typeof exit === "number" && exit !== 0) return true;
   if (Boolean(exit)) return true;
-  if ((result.name === "shell" || result.name === "bash") && typeof result.result?.value === "string") {
-    if (SHELL_FAIL_TEXT_RE.test(result.result.value.slice(0, 4000))) return true;
+  if (typeof result.result?.value === "string") {
+    const head = result.result.value.slice(0, 4000);
+    if ((result.name === "shell" || result.name === "bash") && SHELL_FAIL_TEXT_RE.test(head)) return true;
+    if ((EDIT_TOOLS.has(result.name) || FILE_READ_TOOLS.has(result.name) || result.name === "rlm_analyze") && TOOL_INLINE_FAIL_RE.test(head.slice(0, 800))) {
+      return true;
+    }
   }
   return false;
 }
@@ -119,7 +138,7 @@ function analyzePairs(messages) {
           calls.set(p.id, calls.has(p.id) ? null : { call: p, epoch, callMsgIdx: msgIdx, stepNum });
         }
         if (
-          !["read", "grep", "glob", "list"].includes(p.name) &&
+          !PURE_READ_TOOLS.has(p.name) &&
           !(["shell", "bash"].includes(p.name) && /^(git status|journalctl -b)$/.test(p.input?.command))
         ) {
           epoch++;
@@ -155,7 +174,7 @@ function duplicates(pairs, end = Infinity) {
     if (callMsgIdx >= end || resMsgIdx >= end) continue;
     if (!call.input || result.result.value.length < 200) continue;
     if (
-      !["read", "grep", "glob", "list"].includes(call.name) &&
+      !PURE_READ_TOOLS.has(call.name) &&
       !(["shell", "bash"].includes(call.name) && /^(git status|journalctl -b)$/.test(call.input.command))
     ) {
       continue;
@@ -175,7 +194,7 @@ function findStaleReadsInPrefix(succeededPairs, end) {
     if (info.callMsgIdx >= end || info.resMsgIdx >= end) continue;
     const name = info.call.name;
     const inp = info.call.input || {};
-    if (name === "read") {
+    if (FILE_READ_TOOLS.has(name)) {
       const rawPath = inp.filePath ?? inp.path ?? inp.file_path ?? "";
       const key = normPathKey(rawPath, inp.workdir ?? inp.cwd ?? "");
       if (key) {
@@ -233,8 +252,8 @@ function findStaleReadsInPrefix(succeededPairs, end) {
 const catalog = "The Code Mode tool catalog has changed.";
 
 export function trim(text, name) {
-  if (!/^(read|shell|bash|grep|glob|list|webfetch|websearch|execute)$/.test(name)) return text;
-  const isRead = name === "read";
+  if (!/^(read|hashline_read|rlm_analyze|shell|bash|grep|glob|list|webfetch|websearch|execute)$/.test(name)) return text;
+  const isRead = name === "read" || name === "hashline_read";
   const isExec = name === "execute";
   const minLen = isRead ? 6000 : isExec ? 3000 : 2500;
   if (text.length <= minLen) return text;
@@ -242,8 +261,8 @@ export function trim(text, name) {
   const tail = isRead ? 1000 : 800;
   if (text.length <= head + tail + 120) return text;
   const middle = text.slice(head, -tail);
-  // No diagnostic-word abort on read, webfetch, websearch, or execute!
-  if (!/^(read|webfetch|websearch|execute)$/.test(name) && DIAG_ABORT_RE.test(middle)) {
+  // No diagnostic-word abort on read, hashline_read, webfetch, websearch, or execute!
+  if (!/^(read|hashline_read|webfetch|websearch|execute)$/.test(name) && DIAG_ABORT_RE.test(middle)) {
     return text;
   }
   return `${text.slice(0, head)}\n[… ${middle.length} chars of earlier ${name} output trimmed to save context; original retained in session history …]\n${text.slice(-tail)}`;

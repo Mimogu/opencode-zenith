@@ -113,6 +113,28 @@ test("keyword fallback: must cover the query, superseded/deleted excluded, acces
   expect(formatRecall({ facts: [], episodes: [], core: [] })).toBe("");
 });
 
+test("memory recall excludes facts invalidated via valid_until (matching Python agy_recall)", async () => {
+  const file = path.join(TMP, "mem-valid-until.db");
+  const db = new Database(file);
+  db.exec(`
+    CREATE TABLE facts (id INTEGER PRIMARY KEY, domain TEXT, title TEXT, content TEXT, origin TEXT,
+      superseded_by INTEGER, deleted INTEGER DEFAULT 0, valid_until TEXT, access_count INTEGER DEFAULT 0,
+      last_accessed_at TEXT, created_at TEXT);
+    CREATE TABLE l1_promotion_queue (id INTEGER PRIMARY KEY, fact_id INTEGER UNIQUE, access_count INTEGER, status TEXT DEFAULT 'pending');
+    INSERT INTO facts (id, domain, title, content, superseded_by, deleted, valid_until) VALUES
+      (1, 'general', 'active gateway port', 'OmniRoute gateway runs on localhost port 20128', NULL, 0, NULL),
+      (2, 'general', 'expired gateway port', 'OmniRoute gateway runs on localhost port 19999', NULL, 0, '2026-12-01T00:00:00Z'),
+      (3, 'general', 'core active pref', 'Always prefer bun test', NULL, 0, NULL),
+      (4, 'general', 'core expired pref', 'Old deprecated pref', NULL, 0, '2026-11-15T00:00:00Z');
+    INSERT INTO l1_promotion_queue (fact_id, access_count, status) VALUES (3, 10, 'approved'), (4, 10, 'approved');
+  `);
+  db.close();
+  const r = new Recall(file);
+  const out = await r.recall("omniroute gateway localhost port", { sessionID: "vu_1" });
+  expect(out.facts.map((f) => f.id)).toEqual([1]);
+  expect(out.core.map((f) => f.id)).toEqual([3]);
+});
+
 test("semantic path ranks by cosine and gates weak matches", async () => {
   const file = path.join(TMP, "mem2.db");
   const db = memoryDb(file);

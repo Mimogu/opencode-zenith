@@ -42,7 +42,7 @@ const { prune, trim, maskFailedShell } = await import("../plugins/context-engine
 const { ThrashCircuitBreaker, BREAKER_TAG, stripVolatileNoise } = await import("../plugins/context-engine/guards.mjs");
 const { buildCompactionAnchor } = await import("../plugins/context-engine/handoff.mjs");
 const { classifyEffort, applyEffortOption, sanitizeModelOptions, supportsReasoning, isClaudeOrAnthropicModel, isFreeTierModel } = await import("../plugins/context-engine/effort-router.mjs");
-const { runPostEditSensor, checkFileSyntaxAndSymbols, SENSOR_TAG } = await import("../plugins/context-engine/post-edit-sensor.mjs");
+const { runPostEditSensor, checkFileSyntaxAndSymbols, checkPythonAstFallback, extractEditedPaths, SENSOR_TAG } = await import("../plugins/context-engine/post-edit-sensor.mjs");
 const { ReadViewport, UNBOUNDED_READ_MAX_CHARS, BOUNDED_READ_MAX_CHARS } = await import("../plugins/context-engine/read-viewport.mjs");
 const contextEngineMod = await import("../plugins/context-engine/index.js");
 const contextEngine = contextEngineMod.default;
@@ -347,6 +347,7 @@ test("Upgrade 1: Cross-turn prompt-cache prefix locking (turnEnvelopes), mid-tur
   process.env.OPENCODE_NO_VISION = "1";
   process.env.OPENCODE_NO_LINKCHECK = "1";
   process.env.OPENCODE_NO_ANSWER_CHECK = "1";
+  process.env.OPENCODE_NO_BROWSER_INTENT = "1";
 
   try {
     const hooks = {};
@@ -445,7 +446,7 @@ test("Upgrade 1: Cross-turn prompt-cache prefix locking (turnEnvelopes), mid-tur
     });
     expect(shared.turnEnvelopes.has("ses_lock2")).toBe(false);
   } finally {
-    for (const k of ["OPENCODE_NO_SKILL_ROUTER", "OPENCODE_NO_RECALL", "OPENCODE_NO_VISION", "OPENCODE_NO_LINKCHECK", "OPENCODE_NO_ANSWER_CHECK"]) {
+    for (const k of ["OPENCODE_NO_SKILL_ROUTER", "OPENCODE_NO_RECALL", "OPENCODE_NO_VISION", "OPENCODE_NO_LINKCHECK", "OPENCODE_NO_ANSWER_CHECK", "OPENCODE_NO_BROWSER_INTENT"]) {
       delete process.env[k];
     }
     process.env.OPENCODE_CONFIG_DIR = SUITE_TMP;
@@ -850,10 +851,147 @@ test("Upgrade 6: Post-Edit Syntax & Symbol Micro-Sensor appends 0 bytes on valid
   expect(badTs).toContain(SENSOR_TAG);
   expect(badTs).toContain("Fix before continuing.");
 
-  // Python: catches BOTH syntax error (E9) AND undefined symbol (F821)!
+  // Python: catches BOTH syntax error (E9) AND undefined symbol (F821) WITH ruff AND WITHOUT ruff (pure-stdlib Python AST fallback)!
   const badPySym = runWrite("bad_sym.py", "def compute(x):\n    return undefined_helper_fn(x)\n");
   expect(badPySym).toContain(SENSOR_TAG);
   expect(badPySym).toContain("undefined_helper_fn");
+
+  // Explicitly exercise BOTH Python check paths (1: default/ruff path; 2: pure-stdlib Python AST fallback & ENOENT PATH without ruff)
+  const complexValidPy = [
+    "from __future__ import annotations",
+    "import os.path",
+    "from typing import TYPE_CHECKING, Any as AnyAlias",
+    "if TYPE_CHECKING:",
+    "    import json",
+    "",
+    "GLOBAL_CONST = 10",
+    "_CACHE = None",
+    "",
+    "def init_cache():",
+    "    global _CACHE",
+    "    if _CACHE is None:",
+    "        _CACHE = {'path': __file__, 'mod': __name__, 'pkg': __package__}",
+    "    return build_node()",
+    "",
+    "def build_node() -> Node:",
+    "    items = [1, 2, 3]",
+    "    squares = [last := x * x for x in items if x > 0]",
+    "    with open(__file__, 'rb') as fh:",
+    "        _ = fh.name",
+    "    try:",
+    "        val = last + GLOBAL_CONST",
+    "    except Exception as err:",
+    "        val = len(str(err))",
+    "    counter = 0",
+    "    def bump():",
+    "        nonlocal counter",
+    "        counter += 1",
+    "        return counter",
+    "    return Node(val + bump() + len(squares))",
+    "",
+    "class Node:",
+    "    DEFAULT_V: int = 7",
+    "    DERIVED_V = DEFAULT_V + 1",
+    "    def __init__(self, v: int = DEFAULT_V) -> None:",
+    "        self.v = v",
+    "    def clone(self) -> Node:",
+    "        cls = __class__",
+    "        return cls(self.v)",
+    "",
+    "__all__ = ['Node', 'init_cache', 'build_node']",
+    "",
+  ].join("\n");
+  const validPyPath = path.join(dir, "complex_valid.py");
+  fs.writeFileSync(validPyPath, complexValidPy);
+  expect(checkFileSyntaxAndSymbols(validPyPath, { preferPythonAstFallback: false })).toBeNull();
+  const tAst0 = performance.now();
+  expect(checkPythonAstFallback(validPyPath)).toBeNull();
+  expect(performance.now() - tAst0).toBeLessThan(350);
+
+  // Class body names are NOT visible inside method bodies without `self.`; bad future annotations, leaked except vars, and bad __all__ are caught!
+  const classScopeBugPy = [
+    "from __future__ import annotations",
+    "class Worker:",
+    "    CLASS_ONLY = 99",
+    "    def run(self) -> MissingForwardType:",
+    "        try:",
+    "            return CLASS_ONLY + missing_fn()",
+    "        except RuntimeError as caught_err:",
+    "            pass",
+    "        return caught_err",
+    "",
+    "__all__ = ['Worker', 'NonExistentSymbol']",
+  ].join("\n");
+  const classBugPath = path.join(dir, "class_scope_bug.py");
+  fs.writeFileSync(classBugPath, classScopeBugPy);
+  // Check WITH ruff (or default path)
+  const defaultPyIssues = checkFileSyntaxAndSymbols(classBugPath);
+  expect(defaultPyIssues).not.toBeNull();
+  expect(defaultPyIssues.join("\n")).toContain("CLASS_ONLY");
+  expect(defaultPyIssues.join("\n")).toContain("missing_fn");
+
+  // Check WITHOUT ruff via pure-stdlib Python AST fallback AND via simulated ENOENT PATH containing only a symlink to python3!
+  const fallbackIssues = checkPythonAstFallback(classBugPath);
+  expect(fallbackIssues).not.toBeNull();
+  expect(fallbackIssues.join("\n")).toContain("CLASS_ONLY");
+  expect(fallbackIssues.join("\n")).toContain("missing_fn");
+  expect(fallbackIssues.join("\n")).toContain("caught_err");
+  expect(fallbackIssues.join("\n")).toContain("MissingForwardType");
+
+  const pySyntaxPath = path.join(dir, "syntax_bug.py");
+  fs.writeFileSync(pySyntaxPath, "def broken(x:\n    return x\n");
+  expect(checkPythonAstFallback(pySyntaxPath)?.join("\n")).toContain("SyntaxError");
+
+  const dunderAllBugPath = path.join(dir, "all_bug.py");
+  fs.writeFileSync(dunderAllBugPath, "x = 1\n__all__ = ['x', 'missing_export']\n");
+  expect(checkPythonAstFallback(dunderAllBugPath)?.join("\n")).toContain("missing_export");
+
+  // Simulate machine WITHOUT `ruff` on PATH (ruff spawnSync -> ENOENT)
+  const noRuffBin = path.join(dir, "no-ruff-bin");
+  fs.mkdirSync(noRuffBin, { recursive: true });
+  const py3Target = ["/usr/bin/python3", "/bin/python3"].find((p) => fs.existsSync(p));
+  if (py3Target) {
+    fs.symlinkSync(py3Target, path.join(noRuffBin, "python3"));
+    const origPath = process.env.PATH;
+    process.env.PATH = noRuffBin;
+    try {
+      const noRuffOut = runWrite("no_ruff_undef.py", "def f(a):\n    return totally_undefined_var + a\n");
+      expect(noRuffOut).toContain(SENSOR_TAG);
+      expect(noRuffOut).toContain("totally_undefined_var");
+      expect(runWrite("no_ruff_ok.py", complexValidPy)).toBe("Wrote file.");
+    } finally {
+      process.env.PATH = origPath;
+    }
+  }
+
+  // `hashline_edit` integration: supports string `result.content`, relative `file_path` resolved via session/workdir `directory`,
+  // and skips sensor runs when `hashline_edit` reports hash mismatch / abort!
+  const subWorkdir = path.join(dir, "subproj");
+  fs.mkdirSync(subWorkdir, { recursive: true });
+  fs.writeFileSync(path.join(subWorkdir, "rel_mod.py"), "def broken_rel():\n    return unknown_rel_symbol()\n");
+  expect(extractEditedPaths("hashline_edit", { file_path: "rel_mod.py" }, subWorkdir)).toEqual([
+    { display: "rel_mod.py", resolved: path.join(subWorkdir, "rel_mod.py") },
+  ]);
+
+  // 1) Aborted hashline_edit (hash mismatch) MUST skip sensor even though file on disk has an issue
+  const abortedHashlineEv = {
+    status: "completed",
+    tool: "hashline_edit",
+    input: { file_path: "rel_mod.py", edits: [{ op: "replace_line", anchor: "1#ZZ", content: "def ok():" }] },
+    result: { content: `hashline_edit aborted with ZERO changes to ${path.join(subWorkdir, "rel_mod.py")}:\n- Stale anchor "1#ZZ"` },
+  };
+  expect(runPostEditSensor(abortedHashlineEv, { directory: subWorkdir })).toBeNull();
+  expect(abortedHashlineEv.result.content).not.toContain(SENSOR_TAG);
+
+  // 2) Succeeded hashline_edit with relative `file_path` + session `directory` appends diagnostic to string `result.content`!
+  const okHashlineEv = {
+    status: "completed",
+    tool: "hashline_edit",
+    input: { file_path: "rel_mod.py", edits: [{ op: "replace_line", anchor: "1#AA", content: "def broken_rel():" }] },
+    result: { content: `Applied 1 edit(s) to ${path.join(subWorkdir, "rel_mod.py")} (now 2 lines).` },
+  };
+  expect(runPostEditSensor(okHashlineEv, { directory: subWorkdir })).toContain(SENSOR_TAG);
+  expect(okHashlineEv.result.content).toContain("unknown_rel_symbol");
 
   const badSh = runWrite("bad.sh", "#!/bin/bash\nif [ -f foo ]; then\n  echo hi\n");
   expect(badSh).toContain(SENSOR_TAG);
@@ -1034,6 +1172,7 @@ test("Upgrade 8: Adaptive Planner-Executor & Escalating Effort Router (routine l
   process.env.OPENCODE_NO_LINKCHECK = "1";
   process.env.OPENCODE_NO_ANSWER_CHECK = "1";
   process.env.OPENCODE_NO_PLAYBOOKS = "1";
+  process.env.OPENCODE_NO_BROWSER_INTENT = "1";
 
   try {
     const hooks = {};
@@ -1080,7 +1219,7 @@ test("Upgrade 8: Adaptive Planner-Executor & Escalating Effort Router (routine l
     expect(ev.effortHint).toBeDefined();
     expect(shared.effortTelemetry.some((t) => t.sessionID === "ses_eff_tail")).toBe(true);
   } finally {
-    for (const k of ["OPENCODE_NO_SKILL_ROUTER", "OPENCODE_NO_RECALL", "OPENCODE_NO_VISION", "OPENCODE_NO_LINKCHECK", "OPENCODE_NO_ANSWER_CHECK", "OPENCODE_NO_PLAYBOOKS"]) {
+    for (const k of ["OPENCODE_NO_SKILL_ROUTER", "OPENCODE_NO_RECALL", "OPENCODE_NO_VISION", "OPENCODE_NO_LINKCHECK", "OPENCODE_NO_ANSWER_CHECK", "OPENCODE_NO_PLAYBOOKS", "OPENCODE_NO_BROWSER_INTENT"]) {
       delete process.env[k];
     }
     process.env.OPENCODE_CONFIG_DIR = SUITE_TMP;
@@ -1169,4 +1308,82 @@ test("Upgrade 9: Dynamic Self-Healing providerCapabilities (stallMsForModel, ato
     if (prevStall === undefined) delete process.env.OPENCODE_STALL_MS;
     else process.env.OPENCODE_STALL_MS = prevStall;
   }
+});
+
+test("Hashline & RLM integration across ThrashCircuitBreaker, prune tombstoning, effort-router, and read-only tool pruning", async () => {
+  // 1. ThrashCircuitBreaker holds 3rd consecutive failed `hashline_edit` and unlocks when `hashline_read` inspects the file
+  const breaker = new ThrashCircuitBreaker();
+  const sid = "ses_hl_breaker";
+  breaker.onUserTurn(sid, "u_hl");
+  for (let i = 1; i <= 2; i++) {
+    const ed = { id: `hle_${i}`, sessionID: sid, tool: "hashline_edit", input: { file_path: "/repo/src/mod.py", edits: [] } };
+    breaker.beforeExecute(ed);
+    breaker.afterExecute({
+      ...ed,
+      status: "completed",
+      result: { content: 'hashline_edit aborted with ZERO changes to /repo/src/mod.py:\n- Stale anchor "4#AB"' },
+    });
+  }
+  expect(() =>
+    breaker.beforeExecute({ id: "hle_3", sessionID: sid, tool: "hashline_edit", input: { file_path: "/repo/src/mod.py", edits: [] } })
+  ).toThrow(BREAKER_TAG);
+
+  // `hashline_read` on `/repo/src/mod.py` unlocks the blind-edit hold!
+  const hlRead = { id: "hlr_1", sessionID: sid, tool: "hashline_read", input: { file_path: "/repo/src/mod.py" } };
+  expect(() => breaker.beforeExecute(hlRead)).not.toThrow();
+  breaker.afterExecute({ ...hlRead, status: "completed", result: { content: "1#AA|x = 1" } });
+  expect(() =>
+    breaker.beforeExecute({ id: "hle_4", sessionID: sid, tool: "hashline_edit", input: { file_path: "/repo/src/mod.py", edits: [] } })
+  ).not.toThrow();
+
+  // 2. prune tombstones an aged `hashline_read` superseded by a succeeded `hashline_edit`, but NOT when `hashline_edit` aborted!
+  const msgs = [
+    { id: "u1", role: "user", content: [{ type: "text", text: "edit files" }] },
+    { id: "a1", role: "assistant", content: [{ type: "tool-call", id: "r1", name: "hashline_read", input: { file_path: "/src/a.py" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "r1", name: "hashline_read", result: { type: "text", value: "1#AA|line\n".repeat(900) } }] },
+    { id: "a2", role: "assistant", content: [{ type: "tool-call", id: "e1", name: "hashline_edit", input: { file_path: "/src/a.py", edits: [] } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "e1", name: "hashline_edit", result: { type: "text", value: "Applied 1 edit(s) to /src/a.py" } }] },
+    { id: "a3", role: "assistant", content: [{ type: "tool-call", id: "r2", name: "hashline_read", input: { file_path: "/src/b.py" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "r2", name: "hashline_read", result: { type: "text", value: "1#BB|keep\n".repeat(900) } }] },
+    { id: "a4", role: "assistant", content: [{ type: "tool-call", id: "e2", name: "hashline_edit", input: { file_path: "/src/b.py", edits: [] } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "e2", name: "hashline_edit", result: { type: "text", value: "hashline_edit aborted with ZERO changes to /src/b.py" } }] },
+  ];
+  const pruned = prune(msgs, { keepRecent: 0, chunk: 1 });
+  expect(pruned.stats.tombstoned).toBe(1);
+  expect(pruned.messages[2].content[0].result.value).toContain("Stale read of /src/a.py");
+  expect(pruned.messages[6].content[0].result.value).not.toContain("Stale read"); // e2 aborted!
+
+  // 3. Effort router treats pure `hashline_read` + `rlm_analyze` gather steps and single `hashline_edit` steps as low/executor
+  const hlGather = [
+    { role: "user", content: "Inspect module" },
+    {
+      role: "assistant",
+      content: [
+        { type: "tool-call", id: "g1", name: "hashline_read", input: { file_path: "a.py" } },
+        { type: "tool-call", id: "g2", name: "rlm_analyze", input: { code: "print(1)" } },
+      ],
+    },
+    {
+      role: "tool",
+      content: [
+        { type: "tool-result", id: "g1", name: "hashline_read", result: { type: "text", value: "1#AA|x=1" } },
+        { type: "tool-result", id: "g2", name: "rlm_analyze", result: { type: "text", value: "1" } },
+      ],
+    },
+  ];
+  expect(classifyEffort({ agent: "build", messages: hlGather }).effort).toBe("low");
+
+  // 4. `pruneTools` strips `hashline_edit` for read-only `explore` / `plan` agents while keeping `hashline_read`
+  const hooks = {};
+  await contextEngine.setup({ session: { hook: async (name, fn) => { hooks[name] = fn; }, switchModel: async () => {} } });
+  const roEv = {
+    sessionID: "ses_prune_hl",
+    agent: "explore",
+    model: { providerID: "omniroute", id: "omni-explore" },
+    system: [],
+    messages: [],
+    tools: { read: {}, hashline_read: {}, edit: {}, hashline_edit: {} },
+  };
+  await hooks.context(roEv);
+  expect(Object.keys(roEv.tools).sort()).toEqual(["hashline_read", "read"]);
 });

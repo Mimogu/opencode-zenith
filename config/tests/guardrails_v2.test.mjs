@@ -331,6 +331,14 @@ describe("graphify.js permission-safe execute.after hook", () => {
     after(ev4);
     expect(ev4.output).toContain(REMINDER_NOTE.trim());
 
+    // Also fires when first tool call of session is hashline_read or rlm_analyze, and skips errored calls
+    const evErr = { tool: "hashline_read", sessionID: "ses_graph_hl", error: new Error("ENOENT"), result: "Error" };
+    after(evErr);
+    expect(evErr.result).toBe("Error");
+    const evHl = { tool: "hashline_read", sessionID: "ses_graph_hl", status: "completed", result: { content: "1#AA|x" } };
+    after(evHl);
+    expect(evHl.result.content).toContain(REMINDER_NOTE.trim());
+
     // LRU Set cap at 500 entries
     for (let i = 0; i < 520; i++) {
       after({ tool: "shell", sessionID: `ses_graph_cap_${i}`, result: "ok" });
@@ -526,11 +534,21 @@ describe("approval-gate + tab-guard refund, subagent-dedupe, godot-headless, ver
     expect(decideSubagent({ tool: "task", sessionID: "ses_cap_200", id: "id_again", input: { subagent_type: "explorer", prompt: "p_0" } })).toBeNull();
   });
 
-  test("godot-headless handles multiline scripts and timeout [flags] <sec> prefixes", () => {
+  test("godot-headless handles multiline scripts, timeout [flags] <sec> prefixes, and both shell and bash tool hooks", async () => {
     const script = "cd game\ngodot4 -s test.gd\ntimeout -k 5 30s godot --path . --quit-after 2\ntimeout --preserve-status --signal=TERM 60 /usr/bin/godot4 res://main.tscn";
     expect(headless(script)).toBe(
       "cd game\ngodot4 --headless -s test.gd\ntimeout -k 5 30s godot --headless --path . --quit-after 2\ntimeout --preserve-status --signal=TERM 60 /usr/bin/godot4 --headless res://main.tscn"
     );
+    const godotPlugin = (await import("../plugins/godot-headless.js")).default;
+    let beforeHook;
+    await godotPlugin.setup({
+      tool: { hook: async (name, fn) => { if (name === "execute.before") beforeHook = fn; } },
+    });
+    for (const toolName of ["shell", "bash", "Bash"]) {
+      const ev = { tool: toolName, input: { command: "godot4 -s test.gd" } };
+      beforeHook(ev);
+      expect(ev.input.command).toBe("godot4 --headless -s test.gd");
+    }
   });
 
   test("verify-claims aborts idle on assistant error, respects OMNIROUTE_URL, and reviewer_eval never overwrites non-empty ranking with []", async () => {

@@ -80,10 +80,12 @@ export class Recall {
     this.version = v;
     this.cache.clear();
     const has = (t) => !!db.query("SELECT 1 FROM sqlite_master WHERE name = ?").get(t);
+    const hasValidUntil = db.query("PRAGMA table_info(facts)").all().some((c) => c?.name === "valid_until");
+    const activeFactsWhere = `f.superseded_by IS NULL AND f.deleted = 0${hasValidUntil ? " AND f.valid_until IS NULL" : ""}`;
     this.facts = db.query(
       `SELECT f.id, f.domain, f.title, f.content, f.access_count, f.origin, f.created_at${has("fact_vectors") ? ", v.vec" : ", NULL AS vec"}
        FROM facts f ${has("fact_vectors") ? "LEFT JOIN fact_vectors v ON v.fact_id = f.id AND v.model = $model" : ""}
-       WHERE f.superseded_by IS NULL AND f.deleted = 0`).all(has("fact_vectors") ? { $model: EMBED_MODEL } : {}).map((r) => ({ ...r, vec: fromBlob(r.vec) }));
+       WHERE ${activeFactsWhere}`).all(has("fact_vectors") ? { $model: EMBED_MODEL } : {}).map((r) => ({ ...r, vec: fromBlob(r.vec) }));
     // every episode is keyword-searchable; only ones embedded by the active model take part in cosine
     this.episodes = has("episodes")
       ? db.query("SELECT session_id, directory, title, time_updated, gist, CASE WHEN model = ? THEN vec END AS vec FROM episodes")
@@ -96,7 +98,7 @@ export class Recall {
     ]);
     this.core = has("l1_promotion_queue")
       ? db.query(`SELECT f.id, f.domain, f.title, f.content FROM l1_promotion_queue q JOIN facts f ON f.id = q.fact_id
-                  WHERE q.status = 'approved' AND f.superseded_by IS NULL AND f.deleted = 0`).all()
+                  WHERE q.status = 'approved' AND ${activeFactsWhere}`).all()
       : [];
     return true;
   }

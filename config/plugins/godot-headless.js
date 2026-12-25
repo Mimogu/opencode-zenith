@@ -28,7 +28,7 @@ export default {
   async setup(ctx) {
     if (process.env.OPENCODE_NO_GODOT_HEADLESS === "1") return;
     await ctx?.tool?.hook?.("execute.before", (event) => {
-      if (event?.tool !== "shell" || typeof event.input?.command !== "string") return;
+      if (!/^(shell|bash)$/i.test(String(event?.tool || "")) || typeof event.input?.command !== "string") return;
       const cmd = headless(event.input.command);
       if (cmd !== event.input.command) event.input = { ...event.input, command: cmd };
     });

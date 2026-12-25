@@ -26,6 +26,8 @@ const HIGH_AGENTS = new Set([
 
 const GATHER_TOOLS = new Set([
   "read",
+  "hashline_read",
+  "rlm_analyze",
   "grep",
   "glob",
   "list",
@@ -34,7 +36,7 @@ const GATHER_TOOLS = new Set([
   "codesearch",
 ]);
 
-const MECHANICAL_EDIT_TOOLS = new Set(["edit", "write"]);
+const MECHANICAL_EDIT_TOOLS = new Set(["edit", "write", "hashline_edit"]);
 const FORMAT_CMD_RE = /^\s*(?:npx\s+|bunx\s+)?(?:prettier|eslint\s+--fix|biome\s+(?:format|check\s+--write)|ruff\s+format|black|isort|gofmt|rustfmt|clang-format|shfmt)\b/i;
 const TEST_CMD_RE = /\b(?:bun\s+test|npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|pytest|vitest|jest|cargo\s+test|go\s+test|rspec|unittest|mocha|ava|tap)\b/i;
 
@@ -126,9 +128,15 @@ function analyzeTurnSignals(msgs, lastUserIdx) {
         const name = String(p.name || p.tool || "").toLowerCase();
         const inp = p.input || p.args || p.state?.input || {};
         if (p.id) callById.set(p.id, { name, input: inp });
-        if (name === "edit" || name === "write" || name === "patch" || name === "multiedit" || name === "apply_patch") {
+        if (name === "edit" || name === "write" || name === "patch" || name === "multiedit" || name === "apply_patch" || name === "hashline_edit") {
           const fp = inp.filePath || inp.path || inp.file_path || inp.target;
           if (fp) modifiedFiles.add(String(fp));
+          if (Array.isArray(inp.edits)) {
+            for (const ed of inp.edits) {
+              const efp = ed?.filePath || ed?.path || ed?.file_path;
+              if (efp) modifiedFiles.add(String(efp));
+            }
+          }
         }
       }
     } else if (m.role === "tool") {
