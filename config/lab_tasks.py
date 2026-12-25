@@ -123,10 +123,11 @@ def hidden_checks(workdir: str) -> dict:
     try:
         out = subprocess.run([sys.executable, "-I", "-c",
                               f"import sys; sys.path.insert(0, {workdir!r});" + INVENTORY_HIDDEN],
-                             cwd=workdir, capture_output=True, text=True, timeout=20,
+                             check=False, cwd=workdir, capture_output=True, text=True, timeout=20,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0)
-        return json.loads(out.stdout.strip().splitlines()[-1])
-    except Exception:
+        lines = out.stdout.strip().splitlines()
+        return json.loads(lines[-1]) if lines else {}
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
         return {}
 
 

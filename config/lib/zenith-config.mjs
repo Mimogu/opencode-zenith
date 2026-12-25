@@ -16,11 +16,52 @@ const profiles = {
   custom: ["subagent", "fallback"],
 };
 
-function listed(model, list) {
+export const DEFAULT_EXCLUDED_MODELS = [
+  "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+  "openrouter/nvidia/nemotron-3-ultra-550b-a55b",
+  "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+  "omniroute/nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+  "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b",
+  "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+  "ddgw/*",
+  "omniroute/ddgw/*",
+];
+
+export const KNOWN_PAID_PROVIDERS = new Set([
+  "google-ai-plan",
+  "anthropic",
+  "openai",
+  "google",
+  "opencode-go",
+  "claude-agent",
+  "github-copilot",
+  "vertex",
+  "google-vertex",
+  "bedrock",
+  "amazon-bedrock",
+  "azure",
+  "xai",
+]);
+
+export const PAID_PROVIDER_SUFFIX_RE = /-(?:plan|pro|sub|subscription|copilot|enterprise)$/i;
+export const RETIRED_PROVIDER_RE = /(?:^|\/)ddgw\//i;
+
+export function isModelListed(model, list) {
   if (!Array.isArray(list) || typeof model !== "string") return false;
-  const id = model.split("#")[0];
-  return list.includes(id) || list.includes(model);
+  const trimmed = model.trim();
+  const id = trimmed.split("#")[0];
+  for (const entry of list) {
+    if (typeof entry !== "string" || !entry) continue;
+    if (entry === id || entry === trimmed) return true;
+    if (entry.endsWith("/*")) {
+      const prefix = entry.slice(0, -1);
+      if (prefix.length > 1 && id.startsWith(prefix)) return true;
+    }
+  }
+  return false;
 }
+
+const listed = isModelListed;
 
 export function loadZenithConfig(filename = path.join(configDir(), "zenith-config.json")) {
   try {
@@ -35,9 +76,19 @@ export function loadZenithConfig(filename = path.join(configDir(), "zenith-confi
       optList("nonFreeModels") &&
       optList("strongModels") &&
       optList("weakModels") &&
-      optList("excludedModels")
+      optList("excludedModels") &&
+      optList("goModels") &&
+      optList("goEconomy")
     ) {
-      return { nonFreeModels: [], strongModels: [], weakModels: [], excludedModels: [], ...cfg };
+      return {
+        nonFreeModels: [],
+        strongModels: [],
+        weakModels: [],
+        excludedModels: [...DEFAULT_EXCLUDED_MODELS],
+        goModels: [],
+        goEconomy: [],
+        ...cfg,
+      };
     }
   } catch {}
   return {
@@ -49,7 +100,9 @@ export function loadZenithConfig(filename = path.join(configDir(), "zenith-confi
     nonFreeModels: [],
     strongModels: [],
     weakModels: [],
-    excludedModels: [],
+    excludedModels: [...DEFAULT_EXCLUDED_MODELS],
+    goModels: [],
+    goEconomy: [],
   };
 }
 
@@ -58,11 +111,12 @@ export function isFreeModel(model, cfg = loadZenithConfig()) {
   const id = model.split("#")[0];
   if (!id.includes("/")) return false;
   const provider = id.split("/")[0];
-  if (listed(model, cfg?.excludedModels)) return false;
+  if (RETIRED_PROVIDER_RE.test(id) || listed(model, cfg?.excludedModels)) return false;
   if (
     provider === "opencode-go" ||
     listed(model, cfg?.nonFreeModels) ||
-    listed(model, cfg?.paidModels)
+    listed(model, cfg?.paidModels) ||
+    listed(model, cfg?.goModels)
   ) {
     return false;
   }
@@ -80,14 +134,21 @@ export function isFreeModel(model, cfg = loadZenithConfig()) {
 export function isPaidModel(model, cfg = loadZenithConfig()) {
   if (typeof model !== "string") return false;
   const id = model.split("#")[0];
-  if (!id.includes("/")) return false;
-  if (listed(model, cfg?.excludedModels)) return false;
-  const provider = id.split("/")[0];
+  const slash = id.indexOf("/");
+  if (slash <= 0 || slash === id.length - 1) return false;
+  if (RETIRED_PROVIDER_RE.test(id) || listed(model, cfg?.excludedModels)) return false;
+  const provider = id.slice(0, slash);
   if (provider === "opencode-go") return true;
-  if (listed(model, cfg?.paidModels) || listed(model, cfg?.nonFreeModels)) return true;
+  if (
+    listed(model, cfg?.paidModels) ||
+    listed(model, cfg?.goModels) ||
+    listed(model, cfg?.nonFreeModels)
+  ) {
+    return true;
+  }
   if (listed(model, cfg?.localModels)) return false;
-  if (provider === "openai" || provider === "anthropic") return true;
-  if (provider === "openrouter" && !/:free$/.test(id)) return true;
+  if (KNOWN_PAID_PROVIDERS.has(provider) || PAID_PROVIDER_SUFFIX_RE.test(provider)) return true;
+  if (provider === "openrouter" && !/:free$/i.test(id)) return true;
   return false;
 }
 
@@ -97,7 +158,7 @@ export function allowed(model, action, cfg = loadZenithConfig()) {
   if (cfg?.version !== 1 || typeof model !== "string") return false;
   const id = model.split("#")[0];
   if (!id.includes("/")) return false;
-  if (listed(model, cfg.excludedModels)) return false;
+  if (RETIRED_PROVIDER_RE.test(id) || listed(model, cfg.excludedModels)) return false;
   if (["background", "default"].includes(action) && !isFreeModel(model, cfg)) return false;
   const provider = id.split("/")[0];
   const providers = Array.isArray(cfg.providers) ? cfg.providers : [];

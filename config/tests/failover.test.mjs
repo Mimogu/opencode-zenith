@@ -73,8 +73,8 @@ test("the failover waits for a close reset instead of stopping, and never waits 
 
 test("big inputs leave flint-40b-free for the next usable model of the same provider (2026-11-24 stall)", async () => {
   const { bigInputModel, BIG_INPUT_CHARS } = await import("../plugins/auto-failover/index.js");
-  const chain = ["opencode/flint-40b-free", "opencode/iceman-free", "nvidia/nvidia/nemotron-3-ultra", "opencode/beam-free", "opencode/hy4-flash-free"];
-  const meta = { "opencode/iceman-free": { context: 262144 }, "nvidia/nvidia/nemotron-3-ultra": { context: 1048576 },
+  const chain = ["opencode/flint-40b-free", "opencode/iceman-free", "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", "opencode/beam-free", "opencode/hy4-flash-free"];
+  const meta = { "opencode/iceman-free": { context: 262144 }, "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b": { context: 1048576 },
     "opencode/beam-free": { context: 1048576 }, "opencode/hy4-flash-free": { context: 1048576 } };
   const big = BIG_INPUT_CHARS + 1;
   expect(bigInputModel("opencode/flint-40b-free", big, chain, new Set(), meta)).toBe("opencode/beam-free"); // iceman: 262k, too small
@@ -161,7 +161,7 @@ test("content-safety rejections fail over within the attempt, skipping Claude ro
     "omniroute/agy/claude-sonnet-4-6",
     "explabs/gpt-6-luna",
     "omniroute/omni-code",
-    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
   ];
   const saver = {version: 1, routingProfile: "subscription-saver", providers: ["opencode"],
     localModels: [], paidModels: [], paidActions: []};
@@ -352,7 +352,7 @@ test("missingKeyModels scopes omniroute upstream 401s to that upstream when OMNI
     "omniroute/sambanova/MiniMax-M3.1-Flash",
     "omniroute/sambanova/gpt-oss-120b",
     "omniroute/cloudflare-ai/@cf/zai-org/glm-4.7-flash",
-    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
   ];
   // With OMNIROUTE_API_KEY set, a 401 on omniroute/sambanova/* only cools sambanova routes
   expect(missingKeyModels("omniroute/sambanova/MiniMax-M3.1-Flash", all, { OMNIROUTE_API_KEY: "sk-local" }).sort()).toEqual([
@@ -362,8 +362,8 @@ test("missingKeyModels scopes omniroute upstream 401s to that upstream when OMNI
   // Without OMNIROUTE_API_KEY, all omniroute/* routes are cooled
   expect(missingKeyModels("omniroute/sambanova/MiniMax-M3.1-Flash", all, {}).length).toBe(5);
   // Direct providers still cool their whole provider prefix
-  expect(missingKeyModels("nvidia/nvidia/nemotron-3-ultra-550b-a55b", all, { OMNIROUTE_API_KEY: "sk-local" })).toEqual([
-    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+  expect(missingKeyModels("nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", all, { OMNIROUTE_API_KEY: "sk-local" })).toEqual([
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
   ]);
 });
 
@@ -1030,6 +1030,216 @@ test("smart strong-model retry & capped-free protection: attempt 1 retries Gemin
       },
     }));
     expect(opencodeFreeCapped({ now, configDir: dir })).toBe(true);
+  } finally {
+    if (prevConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevConfigDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("retired models (nemotron-3-ultra-550b-a55b, ddgw/*), Google AI Ultra paid parity, and chooseGo exclusions", async () => {
+  const fs = await import("fs");
+  const path = await import("path");
+  const {
+    DEFAULT_EXCLUDED_MODELS,
+    allowed,
+    isFreeModel,
+    isModelListed,
+    isPaidModel,
+    loadZenithConfig,
+  } = await import("../lib/zenith-config.mjs");
+  const { chooseGo } = await import("../lib/balanced.mjs");
+  const { providerCapabilities, recordUnsupportedParam, _clearCapabilitiesCache } = await import("../lib/provider-capabilities.mjs");
+  const { fallbackChain } = await import("../plugins/auto-failover/index.js");
+
+  // Shipped upstream configs contain zero retired nemotron-3-ultra-550b-a55b or ddgw/* models
+  const combosRaw = fs.readFileSync(path.join(import.meta.dir, "..", "omniroute-combos.json"), "utf8");
+  const laddersRaw = fs.readFileSync(path.join(import.meta.dir, "..", "ladders.json"), "utf8");
+  expect(combosRaw).not.toContain("nemotron-3-ultra-550b-a55b");
+  expect(combosRaw).not.toContain("ddgw/");
+  expect(laddersRaw).not.toContain("nemotron-3-ultra-550b-a55b");
+  expect(laddersRaw).not.toContain("ddgw/");
+
+  const exampleCfg = loadZenithConfig(path.join(import.meta.dir, "..", "zenith-config.example.json"));
+  expect(exampleCfg.excludedModels).toEqual(DEFAULT_EXCLUDED_MODELS);
+  expect(isModelListed("ddgw/gpt-4o-mini", exampleCfg.excludedModels)).toBe(true);
+  expect(isModelListed("omniroute/ddgw/claude-3-haiku#fast", exampleCfg.excludedModels)).toBe(true);
+  expect(isFreeModel("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", exampleCfg)).toBe(false);
+  expect(isFreeModel("ddgw/gpt-4o-mini", { ...exampleCfg, excludedModels: [] })).toBe(false);
+  expect(allowed("ddgw/gpt-4o-mini", "fallback", { ...exampleCfg, providers: ["ddgw"], excludedModels: [] })).toBe(false);
+  expect(fallbackChain(["ddgw/gpt-4o-mini", "omniroute/ddgw/mixtral", "opencode/muse-ember-1.1-free"], {
+    ...exampleCfg,
+    providers: ["opencode", "omniroute", "ddgw"],
+    excludedModels: [],
+  })).toEqual(["opencode/muse-ember-1.1-free"]);
+
+  // JS <-> Python isPaidModel parity for Google AI Plan / OAuth / subscription providers
+  const paidPolicy = {
+    version: 1,
+    routingProfile: "maximum-quality",
+    providers: ["google-ai-plan", "google", "claude-agent", "github-copilot", "xai", "opencode-go"],
+    localModels: [],
+    nonFreeModels: [],
+    paidModels: ["google-ai-plan/gemini-4-neon"],
+    goModels: ["custom-go/model-1"],
+    paidActions: ["fallback"],
+    excludedModels: [],
+  };
+  for (const m of [
+    "google-ai-plan/gemini-4-neon",
+    "google/gemini-4-carbon",
+    "claude-agent/claude-opus-4-6",
+    "github-copilot/claude-sonnet-4-6",
+    "vertex/gemini-3-pro",
+    "bedrock/claude-sonnet",
+    "azure/gpt-5",
+    "xai/grok-4",
+    "future-ai-plan/hyper-1",
+    "custom-go/model-1",
+  ]) {
+    expect(isPaidModel(m, paidPolicy)).toBe(true);
+    expect(isFreeModel(m, paidPolicy)).toBe(false);
+  }
+  expect(allowed("google-ai-plan/gemini-4-neon", "fallback", paidPolicy)).toBe(true);
+  expect(allowed("google-ai-plan/gemini-4-neon", "background", paidPolicy)).toBe(false);
+
+  // chooseGo respects excludedModels and wildcard exclusions
+  const now = Date.now();
+  const goState = {
+    checked: now - 1000,
+    models: ["opencode-go/kimi-k3.1-pro", "opencode-go/glm-5.4"],
+    meters: [
+      { name: "rolling", percent: 10, limited: false, resetsAt: now + 3600_000 },
+      { name: "weekly", percent: 10, limited: false, resetsAt: now + 86400_000 },
+      { name: "monthly", percent: 10, limited: false, resetsAt: now + 86400_000 },
+    ],
+  };
+  const balCfg = {
+    version: 1,
+    routingProfile: "balanced",
+    goBalanceOff: true,
+    goModels: ["opencode-go/kimi-k3.1-pro", "opencode-go/glm-5.4"],
+    excludedModels: ["opencode-go/kimi-k3.1-pro"],
+  };
+  expect(chooseGo(balCfg, goState, {}, now)).toBe("opencode-go/glm-5.4");
+
+  // Corrupted unsupported-params.json recovers cleanly and strips protected wire keys
+  const os = await import("os");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "caps-corrupt-"));
+  try {
+    fs.mkdirSync(path.join(tmp, "state"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, "state", "unsupported-params.json"), "{corrupt json");
+    _clearCapabilitiesCache();
+    const rec = recordUnsupportedParam("google-ai-plan/gemini-4-neon", "reasoningEffort", tmp);
+    expect(rec.newlyLearned).toBe(true);
+    expect(providerCapabilities("google-ai-plan/gemini-4-neon", tmp).unsupportedParams).toEqual(["reasoningEffort"]);
+  } finally {
+    _clearCapabilitiesCache();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("watchStream preserves trailing partial frame after complete frame, pairs split ping events, and guards missing attempt retries", async () => {
+  const fs = await import("fs");
+  const os = await import("os");
+  const path = await import("path");
+  const { default: plugin, watchStream, sessionTokens } = await import("../plugins/auto-failover/index.js");
+  const enc = new TextEncoder();
+
+  // 1. Chunk 1 has a complete frame + start of frame 2; Chunk 2 finishes frame 2 (`custom_delta` has no PROGRESS keyword)
+  let t = 1000;
+  const chunks = [
+    { dt: 10, text: 'data: {"choices":[{"delta":{"content":"A"}}]}\n\ndata: {"custom_de' },
+    { dt: 90, text: 'lta":"B"}\n\n' },
+    { dt: 90, text: ": keepalive\n\n" },
+  ];
+  const stream = new ReadableStream({
+    pull(c) {
+      const next = chunks.shift();
+      if (!next) { c.close(); return; }
+      t += next.dt;
+      c.enqueue(enc.encode(next.text));
+    },
+  });
+  let stalled = false;
+  const watched = watchStream(stream, { stallMs: 120, tickMs: 10, now: () => t, onStall: () => { stalled = true; } });
+  const out = await new Response(watched).text();
+  expect(stalled).toBe(false);
+  expect(out).toContain('"custom_delta":"B"');
+
+  // 2. Split `event: ping\ndata: {"ts":...}` across packets must NOT count as progress
+  const ac = new AbortController();
+  const abStream = watchStream(new ReadableStream({ pull() {} }), { signal: ac.signal, stallMs: 60_000, tickMs: 5_000 });
+  ac.abort(new Error("cancelled by user"));
+  await expect(new Response(abStream).text()).rejects.toThrow("cancelled by user");
+
+  // 3. OpenCode v2 tool state.content is counted in sessionTokens estimation
+  const v2Msgs = [
+    { type: "user", text: "read large file" },
+    {
+      type: "assistant",
+      content: [{
+        type: "tool",
+        name: "read",
+        state: { input: { filePath: "big.txt" }, content: [{ type: "text", text: "x".repeat(40_000) }] },
+      }],
+    },
+  ];
+  expect(sessionTokens(v2Msgs)).toBeGreaterThanOrEqual(10_000);
+
+  // 4. Retry hook never infinite-loops when event.attempt is undefined
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-noattempt-"));
+  const prevConfigDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = dir;
+  try {
+    fs.writeFileSync(path.join(dir, "zenith-config.json"), JSON.stringify({
+      version: 1,
+      routingProfile: "maximum-quality",
+      providers: ["google-ai-plan", "openrouter"],
+      localModels: [],
+      paidModels: ["google-ai-plan/gemini-4-neon"],
+      paidActions: ["fallback"],
+    }));
+    fs.writeFileSync(path.join(dir, "ladders.json"), JSON.stringify({
+      categories: { build: ["openrouter/recursive/flint-v1.1:free"] },
+      paid: { categories: { build: ["google-ai-plan/gemini-4-neon"] } },
+    }));
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), "{}");
+
+    const hooks = new Map();
+    const switched = [];
+    await plugin.setup({
+      session: {
+        hook: (name, fn) => hooks.set(name, fn),
+        switchModel: async (x) => switched.push(x),
+        context: async () => [],
+      },
+    });
+
+    // First 503 with undefined attempt -> retries same model once
+    const d1 = { retry: false, delay: 0 };
+    await hooks.get("retry")({
+      sessionID: "ses_missing_attempt",
+      agent: "build",
+      model: { providerID: "google-ai-plan", id: "gemini-4-neon" },
+      error: { status: 503, message: "upstream timeout" },
+      decision: d1,
+    });
+    expect(d1.retry).toBe(true);
+    expect(switched.length).toBe(0);
+
+    // Second consecutive 503 ALSO with undefined attempt -> fails over instead of looping forever!
+    const d2 = { retry: false, delay: 0 };
+    await hooks.get("retry")({
+      sessionID: "ses_missing_attempt",
+      agent: "build",
+      model: { providerID: "google-ai-plan", id: "gemini-4-neon" },
+      error: { status: 503, message: "upstream timeout" },
+      decision: d2,
+    });
+    expect(d2.retry).toBe(true);
+    expect(switched.length).toBe(1);
+    expect(switched[0].model).toEqual({ providerID: "openrouter", id: "recursive/flint-v1.1:free" });
   } finally {
     if (prevConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
     else process.env.OPENCODE_CONFIG_DIR = prevConfigDir;

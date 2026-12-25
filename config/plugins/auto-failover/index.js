@@ -24,7 +24,9 @@ const _capsMod = _capsPath ? await import(pathToFileURL(_capsPath).href).catch((
 
 const PAID_OR_PLAN_PROVIDERS = _capsMod?.PAID_OR_PLAN_PROVIDERS || new Set([
   "google-ai-plan", "google", "anthropic", "claude-agent", "openai", "opencode-go",
+  "github-copilot", "vertex", "google-vertex", "bedrock", "amazon-bedrock", "azure", "xai",
 ]);
+const PAID_PROVIDER_SUFFIX_RE = _capsMod?.PAID_PROVIDER_SUFFIX_RE || /-(?:plan|pro|sub|subscription|copilot|enterprise)$/i;
 
 function resolveCapabilities(model, configDir = getDir()) {
   if (_capsMod?.providerCapabilities) return _capsMod.providerCapabilities(model, configDir);
@@ -37,7 +39,7 @@ function resolveCapabilities(model, configDir = getDir()) {
     caching: true,
     supportsReasoning: false,
     explicitlyNonReasoning: false,
-    isPaidOrPlan: Boolean(provider && PAID_OR_PLAN_PROVIDERS.has(provider)),
+    isPaidOrPlan: Boolean(provider && (PAID_OR_PLAN_PROVIDERS.has(provider) || PAID_PROVIDER_SUFFIX_RE.test(provider))),
     isFrontier: false,
     unsupportedParams: [],
   };
@@ -54,7 +56,8 @@ export function stallMsForModel(model, configDir = getDir()) {
 }
 
 const PROTECTED_WIRE_PARAMS = _capsMod?.PROTECTED_WIRE_PARAMS || new Set([
-  "model", "messages", "contents", "system", "instructions", "prompt", "input", "tools", "stream",
+  "model", "messages", "contents", "system", "systeminstruction", "system_instruction",
+  "instructions", "prompt", "input", "tools", "stream",
 ]);
 const isProtectedWireKey = (k) => typeof k === "string" && PROTECTED_WIRE_PARAMS.has(k.trim().toLowerCase());
 
@@ -84,8 +87,10 @@ function expandAliases(params) {
 function isPaidOrPlanModel(model, policy = loadZenithConfig()) {
   const str = parseModel(model);
   if (!str) return false;
-  const prov = str.split("/")[0];
-  return PAID_OR_PLAN_PROVIDERS.has(prov) || isPaidModel(str, policy);
+  if (isPaidModel(str, policy)) return true;
+  const prov = str.split("#")[0].split("/")[0];
+  return Boolean(prov && (PAID_OR_PLAN_PROVIDERS.has(prov) || PAID_PROVIDER_SUFFIX_RE.test(prov))) &&
+    !isFreeModel(str, policy);
 }
 const laddersFile = () => path.join(getDir(), "ladders.json");
 const cooldownFile = () => path.join(getDir(), ".cooldown_state.json");
@@ -141,6 +146,9 @@ const AGENT_CATEGORY = {
 };
 
 function log(msg) {
+  if (!process.env.OPENCODE_CONFIG_DIR && path.basename(SELF_DIR) === "config" && fs.existsSync(path.join(SELF_DIR, "..", ".git"))) {
+    return;
+  }
   const line = `[${new Date().toISOString()}] [Auto-Failover] ${msg}\n`;
   const file = logFile();
   try {
@@ -169,7 +177,7 @@ function ladders() {
   }
 }
 
-export const NON_CHAT_MODEL = /(?:^|\/)(?:omni-image|.*(?:image-gen|imagen|flux|veo|seedance|whisper|tts|embed|rerank|moderation|guard).*)$/i;
+export const NON_CHAT_MODEL = /(?:^|\/)(?:ddgw\/.*|omni-image|.*(?:image-gen|imagen|flux|veo|seedance|whisper|tts|embed|rerank|moderation|guard).*)$/i;
 
 export function fallbackChain(chain, cfg) {
   if (!Array.isArray(chain)) return [];
@@ -345,7 +353,7 @@ function nextModel(currentModel, agent, isFreeCap = false) {
   for (const candidate of candidates) {
     if (candidate === currentModel) continue;
     // When free-tier account quota is reached, skip all other opencode free-tier models
-    if (isFreeCap && candidate.startsWith("opencode/") && /-free$/.test(candidate)) continue;
+    if (isFreeCap && isOpencodeFreeModel(candidate)) continue;
     const info = state[candidate];
     if (!info || !info.cooldown_until || now >= info.cooldown_until) return candidate;
   }
@@ -353,7 +361,7 @@ function nextModel(currentModel, agent, isFreeCap = false) {
   // If under an account-wide free cap, jump to the first available non-free model in the chain
   if (isFreeCap) {
     for (const candidate of chain) {
-      if (candidate.startsWith("opencode/") && /-free$/.test(candidate)) continue;
+      if (isOpencodeFreeModel(candidate)) continue;
       const info = state[candidate];
       if (!info || !info.cooldown_until || now >= info.cooldown_until) return candidate;
     }
@@ -460,10 +468,17 @@ function writeCooldownFallback(models, why, seconds) {
       last_error: String(why || "Request failed").slice(0, 120),
     };
   }
+  let tmp = "";
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify(st, null, 2));
-  } catch {}
+    tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    fs.writeFileSync(tmp, JSON.stringify(st, null, 2) + "\n", "utf8");
+    fs.renameSync(tmp, file);
+  } catch {
+    if (tmp) {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    }
+  }
 }
 
 function recordFailure(model, err) {
@@ -499,8 +514,10 @@ function allKnownModels(extra = []) {
   let declared = [];
   try {
     const provs = JSON.parse(fs.readFileSync(path.join(getDir(), "opencode.json"), "utf-8")).providers || {};
-    for (const p of ["omniroute", "explabs", "openai", "opencode-go"]) {
-      declared.push(...Object.keys(provs[p]?.models || {}).map((m) => `${p}/${m}`));
+    for (const [p, pcfg] of Object.entries(provs)) {
+      if (p && pcfg && typeof pcfg === "object" && pcfg.models && typeof pcfg.models === "object") {
+        declared.push(...Object.keys(pcfg.models).map((m) => `${p}/${m}`));
+      }
     }
   } catch {}
   return [...new Set([
@@ -527,7 +544,7 @@ export function accountLimit(errMsg, models = allKnownModels(), now = new Date()
       ? Math.min(5400, Math.max(300, Math.ceil(retryAfterMs / 1000)))
       : 1800;
     return { what: "OpenCode free tier cap", seconds: secs,
-      models: models.filter((m) => /^opencode\/[^/]+-free$/.test(m)) };
+      models: models.filter((m) => isOpencodeFreeModel(m)) };
   }
   if (String(current).startsWith("openai/") && (errType === "provider.chatgpt-limit" || CHATGPT_LIMIT.test(msg))) {
     return { what: "ChatGPT subscription usage limit", seconds: 1800,
@@ -578,7 +595,7 @@ function coolAll(models, why, seconds) {
 }
 
 export function freeAccountCapped(model, type, message) {
-  return /^opencode\/[^/]+-free$/.test(model) &&
+  return isOpencodeFreeModel(model) &&
     (type === "provider.free-limit" || type === "provider.go-active" ||
       /free usage limit|FreeLimitGoActiveError|OpenCode Go is active|free (?:tier|messages?) (?:quota |limit )?(?:reached|exhausted|exceeded)/i.test(message));
 }
@@ -673,51 +690,109 @@ export function isStreamProgress(chunkText) {
   return false;
 }
 
-export function watchStream(body, { stallMs = STALL_MS, onStall = () => {}, isProgress = isStreamProgress, now = () => Date.now(), tickMs = 5000 } = {}) {
+export function watchStream(body, { stallMs = STALL_MS, onStall = () => {}, isProgress = isStreamProgress, now = () => Date.now(), tickMs = 5000, signal = null } = {}) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const useCarry = isProgress === isStreamProgress;
   let last = now(), timer = null, finished = false, carry = "";
+  let onAbort = null;
+  const cleanup = () => {
+    finished = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (signal && onAbort) {
+      signal.removeEventListener?.("abort", onAbort);
+      onAbort = null;
+    }
+  };
   return new ReadableStream({
     start(controller) {
+      if (signal) {
+        if (signal.aborted) {
+          cleanup();
+          reader.cancel(signal.reason).catch(() => {});
+          try { controller.error(signal.reason || new Error("stream aborted")); } catch {}
+          return;
+        }
+        onAbort = () => {
+          if (finished) return;
+          cleanup();
+          reader.cancel(signal.reason).catch(() => {});
+          try { controller.error(signal.reason || new Error("stream aborted")); } catch {}
+        };
+        signal.addEventListener?.("abort", onAbort, { once: true });
+      }
       const check = () => {
         if (finished) return;
-        if (now() - last >= stallMs) {
-          finished = true;
-          onStall(now() - last);
+        const elapsed = now() - last;
+        if (elapsed >= stallMs) {
+          cleanup();
+          onStall(elapsed);
           reader.cancel().catch(() => {});
-          controller.error(new Error(`stream idle timeout: no output for ${Math.round((now() - last) / 1000)} s`));
+          try {
+            controller.error(new Error(`stream idle timeout: no output for ${Math.round(elapsed / 1000)} s`));
+          } catch {}
           return;
         }
         timer = setTimeout(check, tickMs);
+        timer?.unref?.();
       };
       timer = setTimeout(check, tickMs);
+      timer?.unref?.();
     },
     async pull(controller) {
       try {
         const { done, value } = await reader.read();
         if (finished) return;
-        if (done) { finished = true; clearTimeout(timer); controller.close(); return; }
+        if (done) {
+          const tail = decoder.decode();
+          if (tail || carry) {
+            const finalChunk = useCarry ? carry + tail : tail;
+            if (finalChunk && isProgress(finalChunk)) last = now();
+            carry = "";
+          }
+          cleanup();
+          try { controller.close(); } catch {}
+          return;
+        }
         const decoded = decoder.decode(value, { stream: true });
-        if (isProgress(decoded)) {
-          last = now();
-          carry = "";
-        } else if (useCarry && decoded) {
+        if (!useCarry) {
+          if (isProgress(decoded)) last = now();
+        } else if (decoded) {
           const combined = carry + decoded;
-          const nl = combined.lastIndexOf("\n");
-          if (nl >= 0) {
-            if (isStreamProgress(combined.slice(0, nl + 1))) last = now();
-            carry = combined.slice(nl + 1).slice(-16384);
+          // Split at last blank-line SSE event boundary when `event:` headers are present,
+          // else at last newline so split `event: ping\ndata: ...` frames stay paired.
+          let cut = -1;
+          const crlfBlank = combined.lastIndexOf("\r\n\r\n");
+          const lfBlank = combined.lastIndexOf("\n\n");
+          if (crlfBlank >= 0 || lfBlank >= 0) {
+            cut = crlfBlank > lfBlank ? crlfBlank + 4 : lfBlank + 2;
           } else {
-            carry = combined.slice(-16384);
+            const nl = combined.lastIndexOf("\n");
+            if (nl >= 0 && !/(?:^|\n)\s*event\s*:[^\n]*$/i.test(combined.slice(0, nl))) {
+              cut = nl + 1;
+            }
+          }
+          if (cut > 0) {
+            if (isStreamProgress(combined.slice(0, cut))) last = now();
+            const rem = combined.slice(cut);
+            carry = rem.length <= 16384 ? rem : rem.slice(0, 256) + rem.slice(-16128);
+          } else {
+            if (isStreamProgress(combined)) last = now();
+            carry = combined.length <= 16384 ? combined : combined.slice(0, 256) + combined.slice(-16128);
           }
         }
         controller.enqueue(value);
       } catch (e) {
-        if (!finished) { finished = true; clearTimeout(timer); controller.error(e); }
+        if (!finished) {
+          cleanup();
+          try { controller.error(e); } catch {}
+        }
       }
     },
-    cancel(reason) { finished = true; clearTimeout(timer); return reader.cancel(reason); },
+    cancel(reason) { cleanup(); return reader.cancel(reason); },
   });
 }
 
@@ -734,21 +809,25 @@ async function getSessionInfo(api, sessionID) {
 
 function stepContextTokens(m) {
   if (!m || typeof m !== "object") return 0;
+  const pos = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
   const t = m.tokens || m.usage;
   if (t && typeof t === "object") {
-    const input = Number(t.input ?? t.prompt_tokens ?? t.input_tokens ?? 0) || 0;
-    const cacheRead = Number(t.cache?.read ?? t.cache_read ?? t.cacheRead ?? t.cache_read_input_tokens ?? 0) || 0;
-    const cacheWrite = Number(t.cache?.write ?? t.cache_write ?? t.cacheWrite ?? t.cache_creation_input_tokens ?? 0) || 0;
-    const output = Number(t.output ?? t.completion_tokens ?? t.output_tokens ?? 0) || 0;
+    const input = pos(t.input ?? t.prompt_tokens ?? t.input_tokens);
+    const cacheRead = pos(t.cache?.read ?? t.cache_read ?? t.cacheRead ?? t.cache_read_input_tokens);
+    const cacheWrite = pos(t.cache?.write ?? t.cache_write ?? t.cacheWrite ?? t.cache_creation_input_tokens);
+    const output = pos(t.output ?? t.completion_tokens ?? t.output_tokens);
     const total = input + cacheRead + cacheWrite + output;
     if (total > 0) return total;
-    const fallbackTotal = Number(t.total ?? t.total_tokens ?? 0) || 0;
+    const fallbackTotal = pos(t.total ?? t.total_tokens);
     if (fallbackTotal > 0) return fallbackTotal;
   }
-  const flatIn = Number(m.tokens_input ?? m.tokensInput ?? 0) || 0;
-  const flatCacheR = Number(m.tokens_cache_read ?? m.tokensCacheRead ?? 0) || 0;
-  const flatCacheW = Number(m.tokens_cache_write ?? m.tokensCacheWrite ?? 0) || 0;
-  const flatOut = Number(m.tokens_output ?? m.tokensOutput ?? 0) || 0;
+  const flatIn = pos(m.tokens_input ?? m.tokensInput);
+  const flatCacheR = pos(m.tokens_cache_read ?? m.tokensCacheRead);
+  const flatCacheW = pos(m.tokens_cache_write ?? m.tokensCacheWrite);
+  const flatOut = pos(m.tokens_output ?? m.tokensOutput);
   return flatIn + flatCacheR + flatCacheW + flatOut;
 }
 
@@ -773,6 +852,16 @@ function isCompactionBoundary(m) {
   return false;
 }
 
+function safeJsonLength(val) {
+  if (!val) return 0;
+  if (typeof val === "string") return val.length;
+  try {
+    return (JSON.stringify(val) || "").length;
+  } catch {
+    return 0;
+  }
+}
+
 function estimateMessageChars(m) {
   if (!m || typeof m !== "object") return 0;
   if (m.type === "idle" || m.type === "model-switched") return 0;
@@ -786,7 +875,16 @@ function estimateMessageChars(m) {
       if (typeof p.text === "string") chars += p.text.length;
       else if (typeof p.result?.value === "string") chars += p.result.value.length;
       else if (typeof p.result === "string") chars += p.result.length;
-      else if (p.input) chars += JSON.stringify(p.input).length;
+      if (p.input) chars += safeJsonLength(p.input);
+      if (p.state && typeof p.state === "object") {
+        if (p.state.input && !p.input) chars += safeJsonLength(p.state.input);
+        if (typeof p.state.output === "string") chars += p.state.output.length;
+        else if (Array.isArray(p.state.content)) {
+          for (const sp of p.state.content) {
+            if (typeof sp?.text === "string") chars += sp.text.length;
+          }
+        }
+      }
     }
   }
   return chars;
@@ -897,7 +995,8 @@ export default {
     const controller = new AbortController();
     let goPausedUntil = 0;
     const paidReturn = new Map(); // sessionID -> { preferred, at }
-    const recentSwitch = new Map(); // sessionID -> { from, to, at }
+    const recentSwitch = new Map(); // sessionID -> { from, to, at, stuckCount }
+    const sameModelRetries = new Map(); // `${sessionID}:${model}` -> { count, paramCount, at }
     const sessionModels = new Map(); // sessionID -> last resolved "provider/model"
     const freshStep = new Set(); // sessionID currently on first step of turn
     const seenSteps = new Set(); // sessionIDs that have observed experimental.step
@@ -1069,6 +1168,14 @@ export default {
               changed = true;
             }
           }
+          if (parsed.generationConfig && typeof parsed.generationConfig === "object" && !Array.isArray(parsed.generationConfig)) {
+            for (const k of Object.keys(parsed.generationConfig)) {
+              if (!isProtectedWireKey(k) && blocked.has(k)) {
+                delete parsed.generationConfig[k];
+                changed = true;
+              }
+            }
+          }
           if (changed) {
             const headers = new Headers(req.headers);
             headers.delete("content-length");
@@ -1091,6 +1198,7 @@ export default {
           const test = process.env.OPENCODE_STALL_TEST === "1" ? () => false : undefined;
           ev.response = new Response(watchStream(r.body, {
             stallMs,
+            signal: ev.request?.signal || null,
             ...(test ? { isProgress: test } : {}),
             onStall: (ms) => log(`${ev.sessionID || "?"} (${parseModel(activeModel) || "stream"}) stream idle ${Math.round(ms / 1000)} s with no output (budget ${Math.round(stallMs / 1000)} s): ending it so failover can act`),
           }), { status: r.status, statusText: r.statusText, headers: r.headers });
@@ -1099,6 +1207,9 @@ export default {
 
       api.session.hook("experimental.step", (ev) => {
         if (!ev?.sessionID) return;
+        for (const k of [...sameModelRetries.keys()]) {
+          if (k.startsWith(`${ev.sessionID}:`)) sameModelRetries.delete(k);
+        }
         capSet(seenSteps, ev.sessionID);
         if (ev.first) capSet(freshStep, ev.sessionID);
         else freshStep.delete(ev.sessionID);
@@ -1178,28 +1289,36 @@ export default {
         if (process.env.OPENCODE_NO_FAILOVER === "1") return;
         try {
           const currentModel = parseModel(event.model);
-          const attempt = event.attempt || 1;
+          const nowMs = Date.now();
+          const retryKey = `${event.sessionID || "?"}:${currentModel}`;
+          const prevSame = sameModelRetries.get(retryKey);
+          const consecutiveSame = prevSame && nowMs - prevSame.at < 60_000 ? prevSame.count : 0;
+          const prevParamRetries = prevSame && nowMs - prevSame.at < 60_000 ? prevSame.paramCount : 0;
+          const attempt = Math.max(Number(event.attempt) || 1, consecutiveSame + 1);
           const errType = event.error?.type || "";
           const status = event.error?.status || 0;
           const errMsg = event.error?.message || "";
           const errBody = typeof event.error?.response?.body === "string" ? event.error.response.body : "";
           const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
           if (currentModel.startsWith("opencode-go/") || event.agent === "balanced") {
-            goPausedUntil = Date.now() + 180000;
+            goPausedUntil = nowMs + 180000;
           }
 
           const prevSw = recentSwitch.get(event.sessionID);
-          if (prevSw && prevSw.from === currentModel && Date.now() - prevSw.at < 15_000 && attempt >= 3) {
-            log(`${event.sessionID} in-flight retry stuck on ${currentModel} after switch to ${prevSw.to} (attempt ${attempt}) — stopping retry loop`);
-            if (event.decision) event.decision.retry = false;
-            return;
+          if (prevSw && prevSw.from === currentModel && nowMs - prevSw.at < 15_000) {
+            prevSw.stuckCount = (prevSw.stuckCount || 0) + 1;
+            if (attempt >= 3 || prevSw.stuckCount >= 2) {
+              log(`${event.sessionID} in-flight retry stuck on ${currentModel} after switch to ${prevSw.to} (attempt ${attempt}) — stopping retry loop`);
+              if (event.decision) event.decision.retry = false;
+              return;
+            }
           }
 
           const isFreeCap = freeAccountCapped(currentModel, errType, errText);
           if (isFreeCap) {
             const category = categoryFor(event.agent, currentModel);
             const chain = chainFor(category).length ? chainFor(category) : chainFor("build");
-            const hasFallback = chain.some((m) => !m.startsWith("opencode/") || !/-free$/.test(m));
+            const hasFallback = chain.some((m) => !isOpencodeFreeModel(m));
             if (!hasFallback) {
               log(`free-tier cap reached; every model in ${category} is free and no gateway fallback — not retrying`);
               if (event.decision) event.decision.retry = false;
@@ -1237,7 +1356,8 @@ export default {
             for (const bp of badParams) {
               if (recordUnsupportedParam(currentModel, bp, getDir()).newlyLearned) anyNewlyLearned = true;
             }
-            if (anyNewlyLearned || attempt < 2) {
+            if ((anyNewlyLearned && prevParamRetries < 4) || (!anyNewlyLearned && attempt < 2 && prevParamRetries === 0)) {
+              capMap(sameModelRetries, retryKey, { count: consecutiveSame, paramCount: prevParamRetries + 1, at: nowMs });
               log(`${event.sessionID} learned unsupported parameter(s) '${badParams.join(", ")}' for ${currentModel}; retrying same model without cooldown`);
               if (event.decision) { event.decision.retry = true; event.decision.delay = 0; }
               return;
@@ -1253,6 +1373,7 @@ export default {
             (status === 200 && !isQuota && !isBlocked && !isFreeCap && !isMissingKey && !isModelUnavailable && !isContextOverflow && !isTooLargeForModel && !isContentRejected && !isMediaLimit && !isThoughtSignature);
 
           if (attempt < 2 && (isStall || ((onPaid || onStrong) && isTransientBlip && !isQuota && !isBlocked && !isFreeCap && !isMissingKey && !isModelUnavailable && !isLocalOmniRefused))) {
+            capMap(sameModelRetries, retryKey, { count: consecutiveSame + 1, paramCount: prevParamRetries, at: nowMs });
             log(`${event.sessionID} ${currentModel} transient ${isStall ? "stall" : "timeout/network blip"} (attempt ${attempt}): retrying the same model once`);
             if (event.decision) { event.decision.retry = true; event.decision.delay = 1000; }
             return;
@@ -1332,8 +1453,7 @@ export default {
           if (!next && onStrong && !isContentRejected) {
             const chain = chainFor(cat);
             next = chain.find((m) => m !== currentModel && !isStrong(m) && !isCooling(m)
-              && !(isFreeCap && m.startsWith("opencode/") && /-free$/.test(m))
-              && !(skipFreePool && isOpencodeFreeModel(m))) || null;
+              && !((isFreeCap || skipFreePool) && isOpencodeFreeModel(m))) || null;
             if (next) log(`no strong route left after ${currentModel}: ladder head ${next}`);
           }
           if (isContentRejected && !next) {
@@ -1380,7 +1500,8 @@ export default {
           } catch {}
 
           log(`failing over ${currentModel} -> ${next} (attempt ${attempt}, status ${status})`);
-          capMap(recentSwitch, event.sessionID, { from: currentModel, to: next, at: Date.now() });
+          sameModelRetries.delete(retryKey);
+          capMap(recentSwitch, event.sessionID, { from: currentModel, to: next, at: Date.now(), stuckCount: 0 });
           if (event.sessionID) capMap(sessionModels, event.sessionID, next);
           await api.session.switchModel({ sessionID: event.sessionID, model: toModelObj(next) });
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -10,15 +11,15 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oclib  # noqa: E402
+import oclib
 import subscription
 
 
 def sh(cmd: list[str]) -> str:
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=10, **oclib.NO_WINDOW)
+        r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=10, **oclib.NO_WINDOW)
         return r.stdout.strip()
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return ""
 
 
@@ -30,8 +31,15 @@ def main() -> int:
 
     print(f"opencode   {sh([*oclib.OPENCODE_CMD, '--version']) or '?'}")
     pkg = oclib.package_version_info()
-    up = f"update available {pkg['installed']} -> {pkg['available']}" if pkg.get("behind") \
-        else f"{pkg.get('installed') or '?'} (pacman, current)"
+    method = pkg.get("method") or "pacman"
+    pkg_label = pkg.get("package")
+    if pkg.get("behind"):
+        up = f"update available {pkg['installed']} -> {pkg['available']}" + (f" ({pkg_label})" if pkg_label else "")
+    elif method == "pacman":
+        detail = f"{pkg_label}, pacman, current" if pkg_label else "pacman, current"
+        up = f"{pkg.get('installed') or '?'} ({detail})"
+    else:
+        up = f"{pkg.get('installed') or '?'} ({method})"
     print(f"package    {up}")
 
     active = [name for name in ("opencode-sentinel", "camofox-browser", "omniroute")
@@ -47,15 +55,18 @@ def main() -> int:
 
     # Gateway & Provider checks
     omni_ok = False
-    try:
+    omni_v1 = oclib.omniroute_v1_url()
+    omni_display = omni_v1.replace("http://", "").replace("https://", "").removesuffix("/v1")
+    with contextlib.suppress(OSError, ValueError):
         import urllib.request
-        req = urllib.request.Request("http://127.0.0.1:20128/v1/models",
-                                     headers={"Authorization": "Bearer " + os.environ.get("OMNIROUTE_API_KEY", "")})
+        headers = {}
+        omni_key = oclib.env_secret("OMNIROUTE_API_KEY")
+        if omni_key:
+            headers["Authorization"] = f"Bearer {omni_key}"
+        req = urllib.request.Request(f"{omni_v1}/models", headers=headers)
         with urllib.request.urlopen(req, timeout=2) as resp:
             omni_ok = resp.status == 200
-    except Exception:
-        pass
-    print(f"gateway    OmniRoute: {'healthy (127.0.0.1:20128)' if omni_ok else 'UNREACHABLE'}")
+    print(f"gateway    OmniRoute: {f'healthy ({omni_display})' if omni_ok else 'UNREACHABLE'}")
 
     policy = oclib.routing_policy()
     print(f"\nrouting    {policy.get('routingProfile', 'invalid: blocked')}")
@@ -76,7 +87,7 @@ def main() -> int:
     print(f"small      {cfg.get('small_model')}")
 
     live = [(m, v) for m, v in ledger.items()
-            if float(v.get("cooldown_until", 0) or 0) > now]
+            if isinstance(v, dict) and float(v.get("cooldown_until", 0) or 0) > now]
     if live:
         print("\ncooldown")
         for m, v in sorted(live):
@@ -87,12 +98,16 @@ def main() -> int:
     results = oclib.load_json(oclib.LAB_RESULTS, {}) or {}
     if results:
         quota = "quota hit" if results.get("quota_hit") else "complete"
-        scored = results.get("scores") or {}
+        raw_scored = results.get("scores") or {}
+        scored = {
+            m: sc for m, sc in raw_scored.items()
+            if isinstance(sc, dict) and sc
+        } if isinstance(raw_scored, dict) else {}
         print(f"\nlast lab   {results.get('ts')}  spent={results.get('spent', '?')}  "
               f"{quota}  models={len(scored)}")
         best = sorted(scored.items(), key=lambda kv: -max(kv[1].values()))[:5]
         for model, sc in best:
-            top = max(sc, key=sc.get)
+            top = max(sc, key=lambda k: float(sc.get(k, 0.0)))
             print(f"  {model:<48} best={sc[top]:5.1f} ({top})")
     else:
         print("\nlast lab   never run — ./model_lab.py --smoke")
@@ -107,30 +122,37 @@ def memory_status() -> None:
     import sqlite3
     import statistics
     import urllib.request
-    db = os.path.expanduser("~/.local/share/opencode/upgraded_memory/l2_memory.db")
+    db = os.environ.get("OPENCODE_MEMORY_DB") or oclib.MEMORY_DB
     print("\nmemory")
     try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-        q = lambda sql: con.execute(sql).fetchone()[0]  # noqa: E731
-        active = "superseded_by IS NULL AND deleted = 0"
-        auto = q(f"SELECT count(*) FROM facts WHERE {active} AND origin = 'auto-extracted'")
-        print(f"  facts      {q(f'SELECT count(*) FROM facts WHERE {active}')} active ({auto} auto-extracted), "
-              f"{q(f'SELECT count(*) FROM facts f WHERE {active} AND NOT EXISTS (SELECT 1 FROM fact_vectors v WHERE v.fact_id = f.id)')} without vector")
-        print(f"  sessions   {q('SELECT count(*) FROM episodes')} indexed, "
-              f"{q('SELECT count(*) FROM episodes WHERE vec IS NULL')} waiting for an embedding")
-        try:
-            done = q("SELECT count(*) FROM extraction_log")
-            last = q("SELECT max(at) FROM extraction_log")
-            backlog = q("SELECT count(*) FROM episodes e WHERE NOT EXISTS (SELECT 1 FROM extraction_log x WHERE x.session_id = e.session_id)")
-            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "never"
-            print(f"  extraction {done} sessions processed, {backlog} in backlog, last {when}")
-        except sqlite3.OperationalError:
-            print("  extraction not started yet")
-        con.close()
-    except Exception as e:
+        with contextlib.closing(sqlite3.connect(oclib.ro_sqlite_uri(db), uri=True, timeout=2)) as con:
+            def q(sql: str) -> int:
+                row = con.execute(sql).fetchone()
+                return int(row[0] or 0) if row else 0
+
+            cols = {r[1] for r in con.execute("PRAGMA table_info(facts)").fetchall()}
+            active = "superseded_by IS NULL AND deleted = 0"
+            if "valid_until" in cols:
+                active += " AND valid_until IS NULL"
+            auto = q(f"SELECT count(*) FROM facts WHERE {active} AND origin = 'auto-extracted'")
+            print(f"  facts      {q(f'SELECT count(*) FROM facts WHERE {active}')} active ({auto} auto-extracted), "
+                  f"{q(f'SELECT count(*) FROM facts f WHERE {active} AND NOT EXISTS (SELECT 1 FROM fact_vectors v WHERE v.fact_id = f.id)')} without vector")
+            print(f"  sessions   {q('SELECT count(*) FROM episodes')} indexed, "
+                  f"{q('SELECT count(*) FROM episodes WHERE vec IS NULL')} waiting for an embedding")
+            try:
+                done = q("SELECT count(*) FROM extraction_log")
+                last = q("SELECT max(at) FROM extraction_log")
+                backlog = q("SELECT count(*) FROM episodes e WHERE NOT EXISTS (SELECT 1 FROM extraction_log x WHERE x.session_id = e.session_id)")
+                when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "never"
+                print(f"  extraction {done} sessions processed, {backlog} in backlog, last {when}")
+            except sqlite3.OperationalError:
+                print("  extraction not started yet")
+    except (OSError, sqlite3.Error, ValueError) as e:
         print(f"  store unreadable: {e}")
-    try:
-        sys.path.insert(0, os.path.join(oclib.CONFIG_DIR, "lib"))
+    with contextlib.suppress(ImportError, OSError, ValueError, TypeError, KeyError):
+        lib_dir = os.path.join(oclib.CONFIG_DIR, "lib")
+        if lib_dir not in sys.path:
+            sys.path.insert(0, lib_dir)
         import agy_recall as R
         if not R.extraction_allowed():
             print("  policy     gateway fact extraction blocked; local recall/indexing unaffected")
@@ -138,17 +160,16 @@ def memory_status() -> None:
         m = cal.get("measured", {})
         print(f"  model      {R.EMBED_MODEL}  thresholds fact/session {cal['fact_min']}/{cal['episode_min']}"
               + (f"  (eval: hit@1 {m['hit1']:.2f}, P {m['precision']:.2f}, R {m['recall']:.2f})" if m else "  (uncalibrated defaults)"))
-    except Exception:
-        pass
     try:
         with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=2) as r:
             loaded = [x["name"] for x in json.load(r).get("models", [])]
         print(f"  ollama     up, loaded: {', '.join(loaded) or 'none (starts/loads on first OpenCode message)'}")
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError):
         print("  ollama     stopped (OpenCode starts it on demand)")
     log = os.path.join(oclib.CONFIG_DIR, "context-engine.log")
     try:
-        lines = open(log, encoding="utf-8", errors="replace").read().splitlines()[-400:]
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()[-400:]
         ms = [int(x) for x in re.findall(r" (\d+)ms ", "\n".join(lines))]
         if ms:
             ms.sort()

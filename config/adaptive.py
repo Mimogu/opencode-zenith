@@ -42,19 +42,19 @@ def _fetch_html(url: str, timeout: int = 12) -> str:
         request = urllib.request.Request(url, headers={"User-Agent": ua})
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.read(5_000_000).decode("utf-8", "replace")
-    except OSError as exc:
+    except OSError:
         try:
             out = subprocess.run(
                 ["curl", "-fsSL", "-m", str(timeout), "-A",
                  "Mozilla/5.0 (X11; Linux x86_64) OpenCode-Zenith/1.0", url],
-                capture_output=True, text=True, timeout=timeout + 5,
+                check=False, capture_output=True, text=True, timeout=timeout + 5,
                 stdin=subprocess.DEVNULL, **oclib.NO_WINDOW,
             )
             if out.returncode == 0 and out.stdout:
                 return out.stdout[:5_000_000]
         except (OSError, subprocess.SubprocessError):
             pass
-        raise exc
+        raise
 
 
 def public_scores(old, now):
@@ -67,7 +67,7 @@ def public_scores(old, now):
             scores = parse(source, _fetch_html(url, timeout=12))
             if len(scores) < 5:
                 raise ValueError("incomplete leaderboard")
-            result[source] = dict(at=now, scores=scores)
+            result[source] = {"at": now, "scores": scores}
         except (OSError, ValueError) as exc:
             oclib.log("adaptive", f"{source} unavailable: {type(exc).__name__} {getattr(exc, 'code', '')}")
             if source in old and now - old[source]["at"] < 14 * 86400:
@@ -82,17 +82,17 @@ def classify(model, meta=None, local_models=(), non_free_models=None, excluded_m
     """One automatic free/paid decision per catalog model.
 
     Free means positive evidence only: an operator local model, an
-    omniroute/* route (the trusted default) or a *-free/:free suffix, or
-    models.dev pricing both inputs at an explicit zero. Declared or budgeted
-    providers are not evidence of free, and a missing or one-sided price is
-    unknown, not zero — both are paid. An exact nonFreeModels entry wins
-    over every other evidence, variants included; excludedModels are skipped
-    outright so they never enter free or paid lists.
+    omniroute/*, nvidia/*, explabs/*, opencode/big-pickle, or *-free/:free
+    route, or models.dev pricing both inputs at an explicit zero. Unknown
+    providers without a zero-cost meta entry are classified paid. An exact
+    nonFreeModels entry wins over every other evidence, variants included;
+    excludedModels and retired models are skipped outright so they never
+    enter free or paid lists.
     """
     if not isinstance(model, str):
         return "skip"
     base = model.partition("#")[0]
-    if "/" not in base or NON_CHAT_RE.search(model):
+    if "/" not in base or NON_CHAT_RE.search(model) or oclib.RETIRED_MODEL_RE.search(base):
         return "skip"
     pol = None
     if excluded_models is None:
@@ -137,7 +137,7 @@ def rank_catalog(catalog, sources, policy, meta=None):
         if not scores:
             unknown.append(model)
             continue
-        ranked.append(dict(model=model, scores=scores))
+        ranked.append({"model": model, "scores": scores})
     # Keep separate benchmark scales: prefer terminal results, SWE as tie-break or secondary pool.
     ranked.sort(key=lambda r: (-r["scores"].get("terminal", -1), -r["scores"].get("swe", -1)))
     return ranked, unknown, free
@@ -162,7 +162,7 @@ def observations(db, now, free):
         FROM session_message WHERE type='assistant' AND time_created>=?
         ORDER BY time_created DESC LIMIT 6000""", (int((now - 7 * 86400) * 1000),))
     for mid, model, finish, ms in rows:
-        if model not in free or finish not in ("stop", "tool-calls", "error") or ms is None:
+        if model not in free or finish not in ("stop", "tool-calls", "error") or not isinstance(ms, (int, float)) or ms < 0:
             continue
         row = stats[model]
         row["times"].append(ms / 1000)
@@ -192,7 +192,7 @@ def refresh():
     sources = public_scores(old.get("sources", {}), now)
     try:
         meta = oclib.fetch_model_meta() or {}
-    except Exception as exc:
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as exc:
         oclib.log("adaptive", f"model metadata unavailable: {exc!r}")
         meta = {}
     ranked, unknown, detected_free = rank_catalog(catalog, sources, policy, meta)
@@ -201,16 +201,23 @@ def refresh():
     excluded = policy.get("excludedModels", [])
     monitored = free | {m for m in policy.get("goModels", []) if m in catalog and not oclib._listed(m, excluded)}
     try:
-        db = sqlite3.connect(f"file:{oclib.OPENCODE_DB}?mode=ro", uri=True, timeout=2)
+        db = sqlite3.connect(oclib.ro_sqlite_uri(oclib.OPENCODE_DB), uri=True, timeout=2)
         try:
             observed = observations(db, now, monitored)
         finally:
             db.close()
-    except sqlite3.Error as exc:
+    except (OSError, sqlite3.Error) as exc:
         oclib.log("adaptive", f"history unavailable: {exc}")
         observed = {}
-    oclib.atomic_write_json(FILE, dict(at=now, sources=sources, ranked=ranked, unknown=unknown,
-                                       free=detected_free, observed=observed))
+    with oclib._locked(FILE):
+        oclib.atomic_write_json(FILE, {
+            "at": now,
+            "sources": sources,
+            "ranked": ranked,
+            "unknown": unknown,
+            "free": detected_free,
+            "observed": observed,
+        })
     print(f"catalog {len(catalog)}, free {len(detected_free)}, ranked {len(ranked)}, "
           f"unranked {len(unknown)}, observed {len(observed)}")
 

@@ -1,10 +1,10 @@
-#!/usr/bin/env python3
 """Offline tests for adaptive.py. No network and no model calls."""
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 CFG = Path(__file__).resolve().parents[1]
@@ -37,7 +37,7 @@ class AdaptiveTest(unittest.TestCase):
 
 class ClassifyTest(unittest.TestCase):
     # canonical signature: classify(model, meta, local_models, non_free_models)
-    KW = dict(local_models=set(), non_free_models=[])
+    KW: ClassVar[dict] = {"local_models": set(), "non_free_models": []}
 
     def test_meta_zero_cost_is_free_without_suffix(self):
         meta = {"groq/x": {"cost_input": 0, "cost_output": 0}}
@@ -56,12 +56,19 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(adaptive.classify("groq/x", {"groq/x": {}}, **self.KW), "paid")
 
     def test_declared_or_budgeted_route_alone_is_not_free(self):
-        # being declared in opencode.json / belonging to a budgeted provider
+        # being declared in opencode.json / belonging to an unknown provider
         # is not evidence of free; pick the model up as a localModels entry
-        # (or have an explicit zero-cost meta entry) to classify it free
-        self.assertEqual(adaptive.classify("explabs/gpt-6-luna", {}, **self.KW), "paid")
-        kw = dict(local_models={"explabs/gpt-6-luna"}, non_free_models=[])
-        self.assertEqual(adaptive.classify("explabs/gpt-6-luna", {}, **kw), "free")
+        # (or have an explicit zero-cost meta entry) to classify it free,
+        # while free-tier direct providers (nvidia/*, explabs/*, opencode/big-pickle) match JS isFreeModel
+        self.assertEqual(adaptive.classify("customprov/model-x", {}, **self.KW), "paid")
+        kw = {"local_models": {"customprov/model-x"}, "non_free_models": []}
+        self.assertEqual(adaptive.classify("customprov/model-x", {}, **kw), "free")
+        self.assertEqual(adaptive.classify("explabs/gpt-6-luna", {}, **self.KW), "free")
+        self.assertEqual(adaptive.classify("nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", {}, **self.KW), "free")
+        self.assertEqual(adaptive.classify("opencode/big-pickle", {}, **self.KW), "free")
+        # Retired models and dead ddgw/* routes are always skipped
+        self.assertEqual(adaptive.classify("nvidia/nvidia/nemotron-3-ultra-550b-a55b", {}, **self.KW), "skip")
+        self.assertEqual(adaptive.classify("ddgw/gpt-4o-mini", {}, **self.KW), "skip")
 
     def test_non_chat_skipped_and_suffix_free(self):
         self.assertEqual(adaptive.classify("openai/text-embedding-3-small", {}, **self.KW), "skip")
@@ -70,19 +77,19 @@ class ClassifyTest(unittest.TestCase):
 
     def test_omniroute_default_free_but_nonfree_exception_wins(self):
         self.assertEqual(adaptive.classify("omniroute/omni-code", {}, **self.KW), "free")
-        kw = dict(self.KW, non_free_models=["omniroute/omni-code"])
+        kw = {**self.KW, "non_free_models": ["omniroute/omni-code"]}
         self.assertEqual(adaptive.classify("omniroute/omni-code", {}, **kw), "paid")
         # a base-id exception covers every #variant of that route
         self.assertEqual(adaptive.classify("omniroute/omni-code#high", {}, **kw), "paid")
 
     def test_nonfree_exact_variant_blocks_only_that_variant(self):
-        kw = dict(self.KW, non_free_models=["omniroute/omni-code#high"])
+        kw = {**self.KW, "non_free_models": ["omniroute/omni-code#high"]}
         self.assertEqual(adaptive.classify("omniroute/omni-code#high", {}, **kw), "paid")
         self.assertEqual(adaptive.classify("omniroute/omni-code", {}, **kw), "free")
         self.assertEqual(adaptive.classify("omniroute/omni-code#low", {}, **kw), "free")
 
     def test_nonfree_wins_over_local_and_zero_cost(self):
-        kw = dict(local_models={"omniroute/x"}, non_free_models=["omniroute/x"])
+        kw = {"local_models": {"omniroute/x"}, "non_free_models": ["omniroute/x"]}
         meta = {"omniroute/x": {"cost_input": 0, "cost_output": 0}}
         self.assertEqual(adaptive.classify("omniroute/x", meta, **kw), "paid")
 

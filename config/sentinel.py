@@ -72,7 +72,8 @@ WEAK_TIER_NAME = re.compile(
     r"(?:(?:-|:)free$|\b(?:free|flash|lite|mini|nano|haiku|small|tiny|micro|quick|explore)\b)",
     re.IGNORECASE,
 )
-GATEWAY = "http://127.0.0.1:20128/v1/chat/completions"
+_DEFAULT_GATEWAY_CHAT = "http://127.0.0.1:20128/v1/chat/completions"
+GATEWAY = _DEFAULT_GATEWAY_CHAT
 # never let a probe write into the config dir
 _PROBE_SUBDIR = f"opencode-{os.getuid()}" if hasattr(os, "getuid") else "opencode"
 PROBE_DIR = (f"/var/tmp/pip-scratch/{_PROBE_SUBDIR}" if os.path.isdir("/var/tmp/pip-scratch")
@@ -293,10 +294,11 @@ _ORIG_STRONG_ROUTES = strong_routes
 def gateway_says(model: str) -> str:
     """What the gateway answers right now (status + first words): the ledger's error is often a
     generic stream error that hides the provider's real message."""
-    key = os.environ.get("OMNIROUTE_API_KEY", "")
+    key = oclib.env_secret("OMNIROUTE_API_KEY")
+    endpoint = GATEWAY if GATEWAY != _DEFAULT_GATEWAY_CHAT else f"{oclib.omniroute_v1_url()}/chat/completions"
     body = json.dumps({"model": model.split("/", 1)[1], "max_tokens": 20,
                        "messages": [{"role": "user", "content": "Reply with just: OK"}]}).encode()
-    req = urllib.request.Request(GATEWAY, body, {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    req = urllib.request.Request(endpoint, body, {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             d = json.load(r)

@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 CFG_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CFG_DIR))
-import oclib  # noqa: E402
-import subscription  # noqa: E402
+import oclib
+import subscription
 
 
 class MeterTest(unittest.TestCase):
@@ -45,7 +45,7 @@ class MeterTest(unittest.TestCase):
         self.assertIsNone(subscription.refresh({"routingProfile": "free-only"}, self.fail))
 
     def test_maximum_quality_with_go_paid_models_refreshes(self):
-        import tempfile, time
+        import time
         orig = subscription.STATE
         future = int(time.time() * 1000) + 3600_000
         fresh_data = {
@@ -120,6 +120,44 @@ class MeterTest(unittest.TestCase):
                 rc = oc_status.main()
         self.assertEqual(rc, 0)
         self.assertIn("go ", buf.getvalue())
+
+    def test_describe_excludes_excluded_models_and_oc_status_cli_method(self):
+        spec = importlib.util.spec_from_file_location("oc_status_mod2", str(CFG_DIR / "oc-status.py"))
+        assert spec and spec.loader
+        oc_status = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(oc_status)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            trust_file = str(Path(tmp) / "go-workspace.sha256")
+            Path(trust_file).write_text("ws123\n", encoding="ascii")
+            sub_data = {
+                "checked": 100,
+                "workspace": "ws123",
+                "models": ["opencode-go/kimi-k3.1-pro", "opencode-go/glm-5.4"],
+                "meters": [{"name": "rolling", "percent": 10, "resetsAt": 999999, "limited": False}],
+            }
+            policy = {
+                "routingProfile": "balanced",
+                "goBalanceOff": True,
+                "goModels": ["opencode-go/kimi-k3.1-pro", "opencode-go/glm-5.4"],
+                "excludedModels": ["opencode-go/kimi-k3.1-pro"],
+            }
+            with patch.object(subscription, "TRUST", trust_file):
+                desc = subscription.describe(policy, sub_data)
+            self.assertNotIn("kimi-k3.1-pro", desc)
+            self.assertIn("opencode-go/glm-5.4", desc)
+
+            sub_state = str(Path(tmp) / "subscription.json")
+            oclib.atomic_write_json(sub_state, {"checked": 100, "models": [], "meters": []})
+            buf = io.StringIO()
+            with patch.object(subscription, "STATE", sub_state), \
+                    patch.object(oc_status, "sh", return_value=""), \
+                    patch.object(oc_status, "memory_status", return_value=None), \
+                    patch.object(oclib, "package_version_info", return_value={"installed": "2.6.7", "behind": False, "method": "cli", "package": None}), \
+                    patch("urllib.request.urlopen", side_effect=OSError("offline")), \
+                    patch("sys.stdout", buf):
+                oc_status.main()
+            self.assertIn("2.6.7 (cli)", buf.getvalue())
 
 
 if __name__ == "__main__":

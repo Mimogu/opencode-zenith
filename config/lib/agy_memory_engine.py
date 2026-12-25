@@ -13,6 +13,7 @@ import math
 import os
 import re
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 # Strict write-time secret scanning patterns
@@ -74,10 +75,30 @@ def is_secret(text: str) -> bool:
             return True
     return False
 
+def _ro_sqlite_uri(path: str) -> str:
+    return f"{Path(os.path.abspath(path)).as_uri()}?mode=ro"
+
+
+def _clean_utf8(text: str) -> str:
+    return str(text or "").encode("utf-8", "replace").decode("utf-8")
+
+
+def sanitize_fts5_query(query: str, operator: str = "AND") -> str:
+    """Escape arbitrary natural-language queries into a safe FTS5 MATCH expression.
+    Quotes every word token so FTS5 operators (`AND`, `OR`, `NOT`, `NEAR`) and punctuation
+    (`"`, `*`, `-`, `:`, `(`, `)`, `^`, `+`, `/`) never trigger `fts5: syntax error`."""
+    tokens = [tok.replace('"', '""') for tok in re.findall(r"\w+", str(query or ""), flags=re.UNICODE) if len(tok) >= 2]
+    if not tokens:
+        return ""
+    joiner = " OR " if operator.upper() == "OR" else " "
+    return joiner.join(f'"{tok}"' for tok in dict.fromkeys(tokens))
+
+
 @contextlib.contextmanager
 def connection_scope(db_path: str):
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(db_path, timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 10000;")
     conn.execute("PRAGMA journal_mode = WAL;")
     conn.execute("PRAGMA synchronous = NORMAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -106,7 +127,7 @@ def ensure_bitemporal_schema(conn: sqlite3.Connection) -> None:
             ("valid_from", "TEXT"),
             ("valid_until", "TEXT"),
             ("ingested_at", "TEXT"),
-            ("superseded_by", "TEXT"),
+            ("superseded_by", "INTEGER DEFAULT NULL"),
             ("memory_kind", "TEXT DEFAULT 'episodic'"),
         ]
         for col_name, col_def in migrations:
@@ -295,10 +316,13 @@ class AGYMemoryEngine:
             raise ValueError(f"Origin '{origin}' rejected. Only user statements or verified facts may enter memory.")
         if memory_kind not in VALID_MEMORY_KINDS:
             raise ValueError(f"Invalid memory_kind '{memory_kind}'. Allowed: {VALID_MEMORY_KINDS}")
+        title = _clean_utf8(title)
+        content = _clean_utf8(content)
+        evidence = _clean_utf8(evidence)
         if is_secret(content) or is_secret(title):
             raise ValueError("Secret or API credential detected! Refusing write to prevent permanent memory leak.")
 
-        content_hash = hashlib.sha256((title.strip() + "\n" + content.strip()).encode('utf-8')).hexdigest()
+        content_hash = hashlib.sha256((title.strip() + "\n" + content.strip()).encode("utf-8", "replace")).hexdigest()
         now_iso = utc_now_iso()
         vf = valid_from or now_iso
 
@@ -331,26 +355,34 @@ class AGYMemoryEngine:
     def invalidate_memory(self, old_id: int, superseded_by: int | str | None = None,
                           reason: str = "superseded", valid_until: str | None = None) -> bool:
         """Non-destructively invalidate a memory by setting valid_until (and optional superseded_by)."""
+        if superseded_by is not None and str(superseded_by) == str(old_id):
+            raise ValueError(f"Fact {old_id} cannot supersede itself.")
         vu = valid_until or utc_now_iso()
         with self._get_connection() as conn:
             c = conn.cursor()
             row = c.execute(
-                "SELECT id, valid_until FROM facts WHERE id = ? AND deleted = 0",
+                "SELECT id, valid_until, superseded_by FROM facts WHERE id = ? AND deleted = 0",
                 (old_id,),
             ).fetchone()
-            if not row or row["valid_until"] is not None:
+            if not row or row["valid_until"] is not None or row["superseded_by"] is not None:
                 return False
             if superseded_by is not None:
                 c.execute(
                     "UPDATE facts SET valid_until = ?, superseded_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                     (vu, superseded_by, old_id),
                 )
-                c.execute(
-                    """INSERT OR IGNORE INTO l1_promotion_queue (fact_id, access_count, status, reviewed_at)
-                       SELECT ?, access_count, 'approved', CURRENT_TIMESTAMP FROM l1_promotion_queue
-                       WHERE fact_id = ? AND status = 'approved'""",
-                    (superseded_by, old_id),
-                )
+                target_fid: int | None = None
+                if isinstance(superseded_by, int) and not isinstance(superseded_by, bool):
+                    target_fid = superseded_by
+                elif isinstance(superseded_by, str) and superseded_by.isdigit():
+                    target_fid = int(superseded_by)
+                if target_fid is not None and c.execute("SELECT 1 FROM facts WHERE id = ?", (target_fid,)).fetchone():
+                    c.execute(
+                        """INSERT OR IGNORE INTO l1_promotion_queue (fact_id, access_count, status, reviewed_at)
+                           SELECT ?, access_count, 'approved', CURRENT_TIMESTAMP FROM l1_promotion_queue
+                           WHERE fact_id = ? AND status = 'approved'""",
+                        (target_fid, old_id),
+                    )
                 c.execute(
                     "INSERT OR IGNORE INTO memory_edges (src_id, dst_id, rel_type, weight, valid_from) "
                     "VALUES (?, ?, 'supersedes', 1.0, ?)",
@@ -440,9 +472,12 @@ class AGYMemoryEngine:
             raise ValueError(f"Origin '{origin}' rejected. Allowed origins: {VALID_ORIGINS}")
         if memory_kind is not None and memory_kind not in VALID_MEMORY_KINDS:
             raise ValueError(f"Invalid memory_kind '{memory_kind}'. Allowed: {VALID_MEMORY_KINDS}")
+        new_title = _clean_utf8(new_title)
+        new_content = _clean_utf8(new_content)
+        evidence = _clean_utf8(evidence)
         if is_secret(new_content) or is_secret(new_title):
             raise ValueError("Secret detected in new fact content!")
-        content_hash = hashlib.sha256((new_title.strip() + "\n" + new_content.strip()).encode('utf-8')).hexdigest()
+        content_hash = hashlib.sha256((new_title.strip() + "\n" + new_content.strip()).encode("utf-8", "replace")).hexdigest()
         now_iso = utc_now_iso()
         with self._get_connection() as conn:
             c = conn.cursor()
@@ -485,9 +520,14 @@ class AGYMemoryEngine:
         return new_id
 
     def soft_delete_fact(self, fact_id: int, reason: str = "user-request") -> bool:
+        now_iso = utc_now_iso()
         with self._get_connection() as conn:
             c = conn.cursor()
-            c.execute("UPDATE facts SET deleted = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (fact_id,))
+            c.execute(
+                "UPDATE facts SET deleted = 1, valid_until = COALESCE(valid_until, ?), updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = ? AND deleted = 0",
+                (now_iso, fact_id),
+            )
             if c.rowcount > 0:
                 c.execute("INSERT INTO audit_log (fact_id, action, details) VALUES (?, 'soft_delete', ?)",
                           (fact_id, f"Reason: {reason}"))
@@ -530,12 +570,23 @@ class AGYMemoryEngine:
         """Queries old basic-memory or agent-memory database as read-only fallback, filtering secrets."""
         if not self.fallback_db_path or not os.path.exists(self.fallback_db_path):
             return []
+        fts_and = sanitize_fts5_query(query, operator="AND")
+        if not fts_and:
+            return []
         try:
-            conn = sqlite3.connect(f"file:{self.fallback_db_path}?mode=ro&immutable=1", uri=True)
-            c = conn.cursor()
-            c.execute("SELECT id, title, content_snippet as content FROM search_index WHERE search_index MATCH ? LIMIT ?", (query, limit))
-            raw_rows = c.fetchall()
-            conn.close()
+            with contextlib.closing(sqlite3.connect(_ro_sqlite_uri(self.fallback_db_path), uri=True, timeout=5)) as conn:
+                c = conn.cursor()
+                raw_rows = c.execute(
+                    "SELECT id, title, content_snippet as content FROM search_index WHERE search_index MATCH ? LIMIT ?",
+                    (fts_and, limit),
+                ).fetchall()
+                if not raw_rows:
+                    fts_or = sanitize_fts5_query(query, operator="OR")
+                    if fts_or and fts_or != fts_and:
+                        raw_rows = c.execute(
+                            "SELECT id, title, content_snippet as content FROM search_index WHERE search_index MATCH ? LIMIT ?",
+                            (fts_or, limit),
+                        ).fetchall()
             # Enforce secret filtering on legacy fallback results to prevent credential leakage
             filtered = []
             for r in raw_rows:
@@ -547,7 +598,7 @@ class AGYMemoryEngine:
                         "title": title,
                         "content": content,
                         "origin": "old-memory-fallback",
-                        "verified": 0
+                        "verified": 0,
                     })
             return filtered
         except (OSError, sqlite3.Error):
@@ -609,148 +660,155 @@ class AGYMemoryEngine:
             c = conn.cursor()
 
             # 1. Import from basic-memory
+            now_iso = utc_now_iso()
             if os.path.exists(basic_memory_db):
                 try:
-                    src_conn = sqlite3.connect(f"file:{basic_memory_db}?mode=ro", uri=True)
-                    src_cursor = src_conn.cursor()
-                    src_cursor.execute("SELECT id, title, content_snippet, file_path FROM search_index")
-                    for row in src_cursor.fetchall():
-                        old_id, title, content, file_path = str(row[0]), (row[1] or "").strip(), (row[2] or "").strip(), row[3] or ""
-                        stats["sources"]["basic-memory"]["scanned"] += 1
-                        stats["total_scanned"] += 1
+                    with contextlib.closing(sqlite3.connect(_ro_sqlite_uri(basic_memory_db), uri=True, timeout=5)) as src_conn:
+                        src_cursor = src_conn.cursor()
+                        src_cursor.execute("SELECT id, title, content_snippet, file_path FROM search_index")
+                        for row in src_cursor.fetchall():
+                            old_id, title, content, file_path = str(row[0]), (row[1] or "").strip(), (row[2] or "").strip(), row[3] or ""
+                            stats["sources"]["basic-memory"]["scanned"] += 1
+                            stats["total_scanned"] += 1
 
-                        # Strict Allowlist Check: only import allowlisted titles
-                        if allowlist_titles is not None and title not in allowlist_titles:
-                            stats["sources"]["basic-memory"]["skipped_not_allowlisted"] += 1
-                            stats["total_skipped_not_allowlisted"] += 1
-                            continue
+                            # Strict Allowlist Check: only import allowlisted titles
+                            if allowlist_titles is not None and title not in allowlist_titles:
+                                stats["sources"]["basic-memory"]["skipped_not_allowlisted"] += 1
+                                stats["total_skipped_not_allowlisted"] += 1
+                                continue
 
-                        # Skip meaningless repetitive synthetic benchmark stubs
-                        if filter_repetitive_stubs and re.match(r'^Server Node \d+$', title):
-                            stats["sources"]["basic-memory"]["stubs"] += 1
-                            stats["total_stubs_skipped"] += 1
-                            continue
+                            # Skip meaningless repetitive synthetic benchmark stubs
+                            if filter_repetitive_stubs and re.match(r"^Server Node \d+$", title):
+                                stats["sources"]["basic-memory"]["stubs"] += 1
+                                stats["total_stubs_skipped"] += 1
+                                continue
 
-                        # Idempotency Check 1: Already mapped by source ID
-                        c.execute("SELECT new_fact_id FROM archive_mapping WHERE old_source = 'basic-memory' AND old_id = ?", (old_id,))
-                        if c.fetchone():
-                            stats["sources"]["basic-memory"]["duplicates"] += 1
-                            stats["total_duplicates_skipped"] += 1
-                            continue
+                            # Idempotency Check 1: Already mapped by source ID
+                            c.execute("SELECT new_fact_id FROM archive_mapping WHERE old_source = 'basic-memory' AND old_id = ?", (old_id,))
+                            if c.fetchone():
+                                stats["sources"]["basic-memory"]["duplicates"] += 1
+                                stats["total_duplicates_skipped"] += 1
+                                continue
 
-                        # Idempotency Check 2: Content hash duplicate check
-                        content_hash = hashlib.sha256((title + "\n" + content).encode('utf-8')).hexdigest()
-                        c.execute("SELECT id FROM facts WHERE content_hash = ? AND deleted = 0 AND superseded_by IS NULL LIMIT 1", (content_hash,))
-                        existing_fact = c.fetchone()
-                        if existing_fact:
-                            # Map duplicate source ID to existing fact so future runs know it's mapped
-                            with contextlib.suppress(sqlite3.Error):
-                                c.execute("""
-                                    INSERT INTO archive_mapping (old_source, old_id, new_fact_id, domain)
-                                    VALUES ('basic-memory', ?, ?, 'coding')
-                                """, (old_id, existing_fact[0]))
-                            stats["sources"]["basic-memory"]["duplicates"] += 1
-                            stats["total_duplicates_skipped"] += 1
-                            continue
+                            # Idempotency Check 2: Content hash duplicate check
+                            content_hash = hashlib.sha256((title + "\n" + content).encode("utf-8", "replace")).hexdigest()
+                            c.execute(
+                                "SELECT id FROM facts WHERE content_hash = ? AND deleted = 0 "
+                                "AND superseded_by IS NULL AND valid_until IS NULL LIMIT 1",
+                                (content_hash,),
+                            )
+                            existing_fact = c.fetchone()
+                            if existing_fact:
+                                # Map duplicate source ID to existing fact so future runs know it's mapped
+                                with contextlib.suppress(sqlite3.Error):
+                                    c.execute("""
+                                        INSERT INTO archive_mapping (old_source, old_id, new_fact_id, domain)
+                                        VALUES ('basic-memory', ?, ?, 'coding')
+                                    """, (old_id, existing_fact[0]))
+                                stats["sources"]["basic-memory"]["duplicates"] += 1
+                                stats["total_duplicates_skipped"] += 1
+                                continue
 
-                        # Security Check: Reject secrets
-                        if is_secret(title) or is_secret(content):
-                            stats["sources"]["basic-memory"]["secrets"] += 1
-                            stats["total_secrets_blocked"] += 1
-                            continue
+                            # Security Check: Reject secrets
+                            if is_secret(title) or is_secret(content):
+                                stats["sources"]["basic-memory"]["secrets"] += 1
+                                stats["total_secrets_blocked"] += 1
+                                continue
 
-                        # Domain inference
-                        domain = "general"
-                        if "gamedev" in file_path.lower() or "godot" in content.lower():
-                            domain = "gamedev"
-                        elif "code" in file_path.lower() or "setup" in file_path.lower() or "test" in file_path.lower():
-                            domain = "coding"
-                        elif "doc" in file_path.lower():
-                            domain = "documents"
+                            # Domain inference
+                            domain = "general"
+                            if "gamedev" in file_path.lower() or "godot" in content.lower():
+                                domain = "gamedev"
+                            elif "code" in file_path.lower() or "setup" in file_path.lower() or "test" in file_path.lower():
+                                domain = "coding"
+                            elif "doc" in file_path.lower():
+                                domain = "documents"
 
-                        # Insert into facts (verified=0 as per instructions)
-                        c.execute("""
-                            INSERT INTO facts (domain, title, content, content_hash, origin, verified)
-                            VALUES (?, ?, ?, ?, 'old-memory-import', 0)
-                        """, (domain, title or "Imported Note", content or title, content_hash))
-                        new_id = c.lastrowid
+                            # Insert into facts (verified=0 as per instructions)
+                            c.execute("""
+                                INSERT INTO facts (domain, title, content, content_hash, origin, verified, valid_from, ingested_at, memory_kind)
+                                VALUES (?, ?, ?, ?, 'old-memory-import', 0, ?, ?, 'semantic')
+                            """, (domain, title or "Imported Note", content or title, content_hash, now_iso, now_iso))
+                            new_id = c.lastrowid
 
-                        c.execute("""
-                            INSERT OR IGNORE INTO archive_mapping (old_source, old_id, new_fact_id, domain)
-                            VALUES ('basic-memory', ?, ?, ?)
-                        """, (old_id, new_id, domain))
-                        c.execute("INSERT INTO audit_log (fact_id, action, details) VALUES (?, 'import', 'Imported from basic-memory')", (new_id,))
+                            c.execute("""
+                                INSERT OR IGNORE INTO archive_mapping (old_source, old_id, new_fact_id, domain)
+                                VALUES ('basic-memory', ?, ?, ?)
+                            """, (old_id, new_id, domain))
+                            c.execute("INSERT INTO audit_log (fact_id, action, details) VALUES (?, 'import', 'Imported from basic-memory')", (new_id,))
 
-                        stats["sources"]["basic-memory"]["imported"] += 1
-                        stats["total_imported"] += 1
-                    src_conn.close()
-                except Exception as e:
+                            stats["sources"]["basic-memory"]["imported"] += 1
+                            stats["total_imported"] += 1
+                except (OSError, sqlite3.Error, ValueError) as e:
                     conn.rollback()
                     raise RuntimeError(f"basic-memory import error: {e}") from e
 
             # 2. Import from agent-memory if exists
             if agent_memory_db and os.path.exists(agent_memory_db):
                 try:
-                    src_conn = sqlite3.connect(f"file:{agent_memory_db}?mode=ro", uri=True)
-                    src_cursor = src_conn.cursor()
-                    src_cursor.execute("SELECT id, key, content, project FROM memories")
-                    for row in src_cursor.fetchall():
-                        old_id, key, content, proj = str(row[0]), (row[1] or "").strip(), (row[2] or "").strip(), row[3]
-                        stats["sources"]["agent-memory"]["scanned"] += 1
-                        stats["total_scanned"] += 1
+                    with contextlib.closing(sqlite3.connect(_ro_sqlite_uri(agent_memory_db), uri=True, timeout=5)) as src_conn:
+                        src_cursor = src_conn.cursor()
+                        src_cursor.execute("SELECT id, key, content, project FROM memories")
+                        for row in src_cursor.fetchall():
+                            old_id, key, content, proj = str(row[0]), (row[1] or "").strip(), (row[2] or "").strip(), row[3]
+                            stats["sources"]["agent-memory"]["scanned"] += 1
+                            stats["total_scanned"] += 1
 
-                        # Strict Allowlist Check: only import allowlisted titles
-                        if allowlist_titles is not None and key not in allowlist_titles:
-                            stats["sources"]["agent-memory"]["skipped_not_allowlisted"] += 1
-                            stats["total_skipped_not_allowlisted"] += 1
-                            continue
+                            # Strict Allowlist Check: only import allowlisted titles
+                            if allowlist_titles is not None and key not in allowlist_titles:
+                                stats["sources"]["agent-memory"]["skipped_not_allowlisted"] += 1
+                                stats["total_skipped_not_allowlisted"] += 1
+                                continue
 
-                        # Idempotency Check 1: Already mapped by source ID
-                        c.execute("SELECT new_fact_id FROM archive_mapping WHERE old_source = 'agent-memory' AND old_id = ?", (old_id,))
-                        if c.fetchone():
-                            stats["sources"]["agent-memory"]["duplicates"] += 1
-                            stats["total_duplicates_skipped"] += 1
-                            continue
+                            # Idempotency Check 1: Already mapped by source ID
+                            c.execute("SELECT new_fact_id FROM archive_mapping WHERE old_source = 'agent-memory' AND old_id = ?", (old_id,))
+                            if c.fetchone():
+                                stats["sources"]["agent-memory"]["duplicates"] += 1
+                                stats["total_duplicates_skipped"] += 1
+                                continue
 
-                        # Idempotency Check 2: Content hash duplicate check
-                        content_hash = hashlib.sha256((key + "\n" + content).encode('utf-8')).hexdigest()
-                        c.execute("SELECT id FROM facts WHERE content_hash = ? AND deleted = 0 AND superseded_by IS NULL LIMIT 1", (content_hash,))
-                        existing_fact = c.fetchone()
-                        if existing_fact:
-                            with contextlib.suppress(sqlite3.Error):
-                                c.execute("""
-                                    INSERT INTO archive_mapping (old_source, old_id, new_fact_id, domain)
-                                    VALUES ('agent-memory', ?, ?, 'coding')
-                                """, (old_id, existing_fact[0]))
-                            stats["sources"]["agent-memory"]["duplicates"] += 1
-                            stats["total_duplicates_skipped"] += 1
-                            continue
+                            # Idempotency Check 2: Content hash duplicate check
+                            content_hash = hashlib.sha256((key + "\n" + content).encode("utf-8", "replace")).hexdigest()
+                            c.execute(
+                                "SELECT id FROM facts WHERE content_hash = ? AND deleted = 0 "
+                                "AND superseded_by IS NULL AND valid_until IS NULL LIMIT 1",
+                                (content_hash,),
+                            )
+                            existing_fact = c.fetchone()
+                            if existing_fact:
+                                with contextlib.suppress(sqlite3.Error):
+                                    c.execute("""
+                                        INSERT INTO archive_mapping (old_source, old_id, new_fact_id, domain)
+                                        VALUES ('agent-memory', ?, ?, 'coding')
+                                    """, (old_id, existing_fact[0]))
+                                stats["sources"]["agent-memory"]["duplicates"] += 1
+                                stats["total_duplicates_skipped"] += 1
+                                continue
 
-                        # Security Check: Reject secrets
-                        if is_secret(key) or is_secret(content):
-                            stats["sources"]["agent-memory"]["secrets"] += 1
-                            stats["total_secrets_blocked"] += 1
-                            continue
+                            # Security Check: Reject secrets
+                            if is_secret(key) or is_secret(content):
+                                stats["sources"]["agent-memory"]["secrets"] += 1
+                                stats["total_secrets_blocked"] += 1
+                                continue
 
-                        domain = "coding" if proj != "global" else "general"
+                            domain = "coding" if proj != "global" else "general"
 
-                        # Insert into facts (verified=0)
-                        c.execute("""
-                            INSERT INTO facts (domain, title, content, content_hash, origin, verified)
-                            VALUES (?, ?, ?, ?, 'old-memory-import', 0)
-                        """, (domain, key, content, content_hash))
-                        new_id = c.lastrowid
+                            # Insert into facts (verified=0)
+                            c.execute("""
+                                INSERT INTO facts (domain, title, content, content_hash, origin, verified, valid_from, ingested_at, memory_kind)
+                                VALUES (?, ?, ?, ?, 'old-memory-import', 0, ?, ?, 'semantic')
+                            """, (domain, key, content, content_hash, now_iso, now_iso))
+                            new_id = c.lastrowid
 
-                        c.execute("""
-                            INSERT OR IGNORE INTO archive_mapping (old_source, old_id, new_fact_id, domain)
-                            VALUES ('agent-memory', ?, ?, ?)
-                        """, (old_id, new_id, domain))
-                        c.execute("INSERT INTO audit_log (fact_id, action, details) VALUES (?, 'import', 'Imported from agent-memory')", (new_id,))
+                            c.execute("""
+                                INSERT OR IGNORE INTO archive_mapping (old_source, old_id, new_fact_id, domain)
+                                VALUES ('agent-memory', ?, ?, ?)
+                            """, (old_id, new_id, domain))
+                            c.execute("INSERT INTO audit_log (fact_id, action, details) VALUES (?, 'import', 'Imported from agent-memory')", (new_id,))
 
-                        stats["sources"]["agent-memory"]["imported"] += 1
-                        stats["total_imported"] += 1
-                    src_conn.close()
-                except Exception as e:
+                            stats["sources"]["agent-memory"]["imported"] += 1
+                            stats["total_imported"] += 1
+                except (OSError, sqlite3.Error, ValueError) as e:
                     conn.rollback()
                     raise RuntimeError(f"agent-memory import error: {e}") from e
 

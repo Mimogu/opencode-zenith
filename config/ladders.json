@@ -27,7 +27,6 @@
       "omniroute/omni-quick",
       "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
       "omniroute/omni-review",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "omniroute/omni-code",
       "explabs/deepseek-v4.1-flash"
     ],
@@ -48,7 +47,6 @@
       "opencode/mimo-v2.6-flash-free",
       "nvidia/poolside/laguna-xs-2.1",
       "omniroute/omni-review",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "opencode/iceman-free",
       "openrouter/nvidia/nemotron-3.5-lightning:free",
       "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
@@ -80,7 +78,6 @@
       "nvidia/stepfun-ai/step-5-preview",
       "omniroute/omni-review",
       "openrouter/recursive/flint-v1.1:free",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "omniroute/omni-explore",
       "opencode/iceman-free",
       "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
@@ -115,7 +112,6 @@
       "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
       "omniroute/omni-quick",
       "omniroute/omni-review",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "omniroute/omni-code"
     ],
     "quick": [
@@ -139,7 +135,6 @@
       "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
       "explabs/deepseek-v4.1-flash",
       "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
       "openrouter/recursive/flint-v1.1:free",
       "omniroute/omni-review",
@@ -278,19 +273,6 @@
         "review": 62.3,
         "quick": 57.8
       }
-    },
-    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": {
-      "per_category": {
-        "build": 56.4,
-        "plan": 67.8,
-        "explore": 69.6,
-        "review": 54.2,
-        "quick": 66.4
-      },
-      "latency": 31.8,
-      "tokens": 18017,
-      "cost": 0.0,
-      "runs": 2
     },
     "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
       "per_category": {
@@ -976,15 +958,6 @@
       "reasoning": true,
       "tool_call": true,
       "attachment": true
-    },
-    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": {
-      "context": 1000000,
-      "output": 65536,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
     },
     "openrouter/recursive/flint-v1.0:free": {
       "context": 262144,

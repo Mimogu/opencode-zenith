@@ -34,6 +34,8 @@ def print_status() -> None:
         print("-" * 75)
         return
     for model, info in sorted(state.items()):
+        if not isinstance(info, dict):
+            continue
         rem = max(0, int(float(info.get("cooldown_until", 0) or 0) - now))
         status = "COOLING DOWN" if rem > 0 else "READY (PROBE)"
         print(f"{model:<40} {status:<15} {f'{rem}s':<12} {info.get('failures', 0)}")
@@ -70,7 +72,8 @@ def main() -> int:
     model = sys.argv[2]
 
     if cmd == "check":
-        info = oclib.load_ledger().get(model) or {}
+        raw = oclib.load_ledger().get(model)
+        info = raw if isinstance(raw, dict) else {}
         remaining = int(float(info.get("cooldown_until", 0) or 0) - time.time())
         if remaining > 0:
             print(f"cooldown:{remaining}", file=sys.stderr)
@@ -81,7 +84,8 @@ def main() -> int:
         err = sys.argv[3] if len(sys.argv) > 3 else "Rate limit exceeded"
         retry = int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4].isdigit() else None
         oclib.ledger_record(model, False, err, retry)
-        info = oclib.load_ledger().get(model) or {}
+        raw = oclib.load_ledger().get(model)
+        info = raw if isinstance(raw, dict) else {}
         print(f"cooling_down:{int(info.get('backoff', 60))}s", file=sys.stderr)
         return 0
 

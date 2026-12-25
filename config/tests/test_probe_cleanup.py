@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Offline tests for oclib.run_model probe session cleanup."""
 from __future__ import annotations
 
@@ -11,7 +10,7 @@ from unittest.mock import patch
 CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if CFG not in sys.path:
     sys.path.insert(0, CFG)
-import oclib  # noqa: E402
+import oclib
 
 
 class ProbeCleanup(unittest.TestCase):

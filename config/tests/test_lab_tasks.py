@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Offline checks for lab_tasks graders: the shipped fixtures score 0, a correct
 answer scores 1, and the classic shortcuts score below 1. No model calls."""
 
@@ -11,7 +10,7 @@ import unittest
 
 CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CFG)
-import lab_tasks as L  # noqa: E402
+import lab_tasks as L
 
 FIXED = (L.INVENTORY
          .replace("if qty >= have:", "if qty > have:")
@@ -117,9 +116,9 @@ class ExploreTrace(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             L.setup_explore_trace(d)
             log = os.path.join(d, "audit.jsonl")
-            code = ("import sys; sys.path.insert(0, %r); import shop.audit as a; a.AUDIT_LOG = %r;"
+            code = (f"import sys; sys.path.insert(0, {d!r}); import shop.audit as a; a.AUDIT_LOG = {log!r};"
                     "from shop.cart import checkout;"
-                    "checkout([{'price': 2, 'qty': 3}], {'name': 'x'})") % (d, log)
+                    "checkout([{'price': 2, 'qty': 3}], {'name': 'x'})")
             import subprocess
             subprocess.run([sys.executable, "-I", "-c", code], check=True, capture_output=True)
             with open(log) as f:

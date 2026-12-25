@@ -13,7 +13,7 @@ _LEX_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file
 try:
     with open(_LEX_FILE, encoding="utf-8") as _f:
         _LEX = json.load(_f)
-except Exception:
+except (OSError, ValueError, TypeError):
     _LEX = {}
 STOP = set(_LEX.get("stop", []))
 KEEP_SHORT = set(_LEX.get("keep_short", []))

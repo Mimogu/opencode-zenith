@@ -15,6 +15,7 @@ search when Ollama is unavailable; nothing here may raise into a caller.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -25,12 +26,35 @@ import struct
 import sys
 import time
 import urllib.request
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 from collections.abc import Iterable
 from typing import Any
 
 from agy_keywords import KeywordIndex, tokenize
+
+
+def _ro_sqlite_uri(path: str) -> str:
+    return f"{Path(os.path.abspath(path)).as_uri()}?mode=ro"
+
+
+def _loads_dict(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, (str, bytes, bytearray)):
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+def _safe_date_ymd(ms: Any) -> str:
+    try:
+        ts = max(0.0, float(ms or 0) / 1000.0)
+        return time.strftime("%Y-%m-%d", time.localtime(ts))
+    except (OSError, OverflowError, TypeError, ValueError):
+        return "1970-01-01"
 
 
 # realpath: mem, memory_mcp and the sentinel import this file through the ~/.local/lib symlink,
@@ -110,7 +134,7 @@ def pack(vec: list[float]) -> bytes:
 
 
 def unpack(blob: bytes | None) -> list[float] | None:
-    if not blob:
+    if not blob or len(blob) % 4 != 0:
         return None
     return list(struct.unpack(f"<{len(blob) // 4}f", blob))
 
@@ -215,7 +239,7 @@ def embed(texts: list[str], kind: str = "doc", timeout: float = 60.0) -> list[li
     pq, pd = PREFIXES.get(EMBED_MODEL, ("", ""))
     prefix = pq if kind == "query" else pd
     body = json.dumps({"model": EMBED_MODEL, "input": [prefix + t[:6000] for t in texts],
-                       "keep_alive": "20m", "truncate": True}).encode()
+                       "keep_alive": "20m", "truncate": True}).encode("utf-8", "replace")
     req = urllib.request.Request(f"{ollama_url}/api/embed", body, {"content-type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -231,11 +255,13 @@ def embed(texts: list[str], kind: str = "doc", timeout: float = 60.0) -> list[li
 
 
 def dot(a: list[float], b: list[float]) -> float:
+    if not a or not b or len(a) != len(b):
+        return 0.0
     return sum(x * y for x, y in zip(a, b, strict=False))
 
 
 def fact_hash(title: str, content: str) -> str:
-    return hashlib.sha256(f"{EMBED_MODEL}\n{title}\n{content}".encode()).hexdigest()[:24]
+    return hashlib.sha256(f"{EMBED_MODEL}\n{title}\n{content}".encode("utf-8", "replace")).hexdigest()[:24]
 
 
 def _facts_columns(con: sqlite3.Connection) -> set[str]:
@@ -322,6 +348,7 @@ def _looks_random(t: str) -> bool:
 
 def redact(text: str) -> str:
     """Replace credentials with [REDACTED] before anything reaches the index."""
+    text = str(text or "").encode("utf-8", "replace").decode("utf-8")
     for rx in _SECRET_RES:
         text = rx.sub("[REDACTED]", text)
     text = _SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", text)
@@ -337,17 +364,19 @@ def build_gist(src: sqlite3.Connection, session_id: str, title: str) -> str | No
     """Title + newest compaction summary, else first request + last answer."""
     if not (title or "").strip():
         return None  # interactive sessions always get a title; untitled ones are bench/probe runs
-    summary = src.execute(
+    summary_row = src.execute(
         "SELECT data FROM session_message WHERE session_id=? AND type='compaction' "
         "ORDER BY seq DESC LIMIT 1", (session_id,)).fetchone()
-    if summary and not (json.loads(summary[0]).get("summary") or "").strip():
-        summary = None
-    first = src.execute(
+    summary_data = _loads_dict(summary_row[0]) if summary_row else {}
+    if not str(summary_data.get("summary") or "").strip():
+        summary_data = {}
+    first_row = src.execute(
         "SELECT data FROM session_message WHERE session_id=? AND type='user' ORDER BY seq LIMIT 1",
         (session_id,)).fetchone()
-    if not first and not summary:
+    first_data = _loads_dict(first_row[0]) if first_row else {}
+    if not first_row and not summary_data:
         return None
-    if not summary:
+    if not summary_data:
         # one-shot probes ("add2 function for a+b": 1-2 replies) are recall noise;
         # a real task, even from a single request, takes several assistant steps
         steps = src.execute("SELECT count(*) FROM session_message WHERE session_id=? AND type='assistant'",
@@ -355,18 +384,19 @@ def build_gist(src: sqlite3.Connection, session_id: str, title: str) -> str | No
         if steps < 4:
             return None
     parts = [title or ""]
-    if first:
-        parts.append("Request: " + _clip(_text_parts(json.loads(first[0])), 500))
-    if summary:
-        parts.append("Summary: " + _clip(json.loads(summary[0]).get("summary", ""), 1400))
+    first_text = _text_parts(first_data) if first_row else ""
+    if first_row:
+        parts.append("Request: " + _clip(first_text, 500))
+    if summary_data:
+        parts.append("Summary: " + _clip(str(summary_data.get("summary") or ""), 1400))
     else:
         last = src.execute(
             "SELECT data FROM session_message WHERE session_id=? AND type='assistant' "
             "ORDER BY seq DESC LIMIT 3", (session_id,)).fetchall()
-        answer = next((t for t in (_text_parts(json.loads(r[0])) for r in last) if t.strip()), "")
+        answer = next((t for t in (_text_parts(_loads_dict(r[0])) for r in last) if t.strip()), "")
         if answer:
             parts.append("Outcome: " + _clip(answer, 700))
-    if not summary and first and len(_text_parts(json.loads(first[0])).strip()) < 40:
+    if not summary_data and first_row and len(first_text.strip()) < 40:
         return None  # "say OK in 1 word" probes
     gist = redact("\n".join(p for p in parts if p))
     return gist if len(gist) > 40 else None
@@ -382,9 +412,12 @@ def index_episodes(con: sqlite3.Connection, src_path: str = OPENCODE_DB,
     con.execute("UPDATE episodes SET vec = NULL, model = NULL WHERE vec IS NOT NULL AND model IS NOT ?", (EMBED_MODEL,))
     if not os.path.exists(src_path):
         return stats
-    mark = int((con.execute("SELECT value FROM kv WHERE key='episodes_watermark'").fetchone() or ["0"])[0])
+    try:
+        mark = int((con.execute("SELECT value FROM kv WHERE key='episodes_watermark'").fetchone() or ["0"])[0])
+    except (TypeError, ValueError):
+        mark = 0
     cutoff = int(time.time() * 1000) - settle_ms
-    src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=10)
+    src = sqlite3.connect(_ro_sqlite_uri(src_path), uri=True, timeout=10)
     try:
         rows = src.execute("""
             SELECT id, directory, title, time_updated FROM session_v2
@@ -398,7 +431,7 @@ def index_episodes(con: sqlite3.Connection, src_path: str = OPENCODE_DB,
             gist = build_gist(src, sid, title or "")
             if not gist:
                 continue
-            h = hashlib.sha256(f"{EMBED_MODEL}\n{gist}".encode()).hexdigest()[:24]
+            h = hashlib.sha256(f"{EMBED_MODEL}\n{gist}".encode("utf-8", "replace")).hexdigest()[:24]
             con.execute("""
                 INSERT INTO episodes(session_id, directory, title, time_updated, gist, hash)
                 VALUES (?,?,?,?,?,?)
@@ -428,9 +461,77 @@ def index_episodes(con: sqlite3.Connection, src_path: str = OPENCODE_DB,
 
 # ------------------------------------------------------------- extraction
 
-GATEWAY = os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128/v1")
+_DEFAULT_GATEWAY = "http://127.0.0.1:20128/v1"
+
+
+def _normalize_gateway_v1(raw: str) -> str:
+    base = (raw or "").strip().rstrip("/") or _DEFAULT_GATEWAY
+    return base if base.endswith("/v1") else f"{base}/v1"
+
+
+GATEWAY = _normalize_gateway_v1(os.environ.get("OMNIROUTE_URL", _DEFAULT_GATEWAY))
 EXTRACT_MODEL = os.environ.get("MEMORY_EXTRACT_MODEL", "omni-quick")
 EXTRACT_PER_PASS = 5
+
+
+def _resolve_config_dir() -> str:
+    env_dir = (os.environ.get("OPENCODE_CONFIG_DIR") or "").strip()
+    if env_dir:
+        return os.path.abspath(env_dir)
+    repo_cfg = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if os.path.isfile(os.path.join(repo_cfg, "oclib.py")):
+        return repo_cfg
+    return os.path.expanduser("~/.config/opencode")
+
+
+def _load_oclib() -> Any | None:
+    try:
+        import oclib
+        return oclib
+    except ImportError:
+        for cand in (
+            _resolve_config_dir(),
+            os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+            os.path.expanduser("~/.config/opencode"),
+        ):
+            if cand and os.path.isfile(os.path.join(cand, "oclib.py")):
+                if cand not in sys.path:
+                    sys.path.insert(0, cand)
+                try:
+                    import oclib
+                    return oclib
+                except ImportError:
+                    continue
+    return None
+
+
+def _extract_wire_model() -> str:
+    raw = (os.environ.get("MEMORY_EXTRACT_MODEL") or EXTRACT_MODEL or "omni-quick").strip()
+    return raw.removeprefix("omniroute/")
+
+
+def _gateway_v1_url() -> str:
+    env_url = (os.environ.get("OMNIROUTE_URL") or "").strip()
+    if env_url:
+        return _normalize_gateway_v1(env_url)
+    if GATEWAY and GATEWAY != _DEFAULT_GATEWAY:
+        return _normalize_gateway_v1(GATEWAY)
+    oclib = _load_oclib()
+    if oclib is not None and hasattr(oclib, "omniroute_v1_url"):
+        cfg_dir = os.environ.get("OPENCODE_CONFIG_DIR") or oclib.CONFIG_DIR
+        return oclib.omniroute_v1_url(config_dir=cfg_dir)
+    return _DEFAULT_GATEWAY
+
+
+def _omniroute_api_key() -> str:
+    env_key = (os.environ.get("OMNIROUTE_API_KEY") or "").strip()
+    if env_key and not env_key.startswith(("sk-your-", "nvapi-your-", "omni-your-", "your-")):
+        return env_key
+    oclib = _load_oclib()
+    if oclib is not None and hasattr(oclib, "env_secret"):
+        cfg_dir = os.environ.get("OPENCODE_CONFIG_DIR") or oclib.CONFIG_DIR
+        return oclib.env_secret("OMNIROUTE_API_KEY", config_dir=cfg_dir)
+    return ""
 JUDGE_PROMPT = """Two memory entries about the same user. OLD was stored earlier; NEW comes from a later conversation.
 OLD: {old}
 NEW: {new}
@@ -460,34 +561,48 @@ If nothing qualifies, return an empty list. Answer with JSON only:
 
 
 def _session_excerpt(src: sqlite3.Connection, session_id: str, limit: int = 6000) -> str:
-    users = [_text_parts(json.loads(d)) for (d,) in src.execute(
+    users = [_text_parts(_loads_dict(d)) for (d,) in src.execute(
         "SELECT data FROM session_message WHERE session_id=? AND type='user' ORDER BY seq", (session_id,))]
-    summary = src.execute("SELECT data FROM session_message WHERE session_id=? AND type='compaction' "
-                          "ORDER BY seq DESC LIMIT 1", (session_id,)).fetchone()
+    summary_row = src.execute("SELECT data FROM session_message WHERE session_id=? AND type='compaction' "
+                              "ORDER BY seq DESC LIMIT 1", (session_id,)).fetchone()
     parts = ["User: " + _clip(u, 700) for u in users if u.strip()]
     text = "\n".join(parts)[: limit - 1500]
-    if summary:
-        text += "\n\nSummary: " + _clip(json.loads(summary[0]).get("summary", ""), 1500)
+    if summary_row:
+        sum_text = str(_loads_dict(summary_row[0]).get("summary") or "")
+        if sum_text.strip():
+            text += "\n\nSummary: " + _clip(sum_text, 1500)
     return redact(text)
 
 
 def extraction_allowed() -> bool:
-    try:
-        import oclib
-    except ImportError:
+    oclib = _load_oclib()
+    if oclib is None:
         return False
-    return oclib.route_allowed(f"omniroute/{EXTRACT_MODEL}", "background", oclib.routing_policy())
+    env_dir = (os.environ.get("OPENCODE_CONFIG_DIR") or "").strip()
+    wire_model = _extract_wire_model()
+    if env_dir and os.path.abspath(env_dir) != os.path.abspath(oclib.CONFIG_DIR):
+        orig_dir = oclib.CONFIG_DIR
+        try:
+            oclib.CONFIG_DIR = os.path.abspath(env_dir)
+            policy = oclib.routing_policy()
+        finally:
+            oclib.CONFIG_DIR = orig_dir
+    else:
+        policy = oclib.routing_policy()
+    return bool(oclib.route_allowed(f"omniroute/{wire_model}", "background", policy))
 
 
 def _chat(prompt: str, timeout: float = 180, max_tokens: int = 8192) -> str | None:
     # omni-quick may route to a thinking model that spends thousands of tokens
     # reasoning before emitting content; a 700-token cap returned no answer at all.
-    key = os.environ.get("OMNIROUTE_API_KEY")
+    key = _omniroute_api_key()
     if not key or not extraction_allowed():
         return None
-    body = json.dumps({"model": EXTRACT_MODEL, "temperature": 0, "max_tokens": max_tokens,
-                       "messages": [{"role": "user", "content": prompt}]}).encode()
-    req = urllib.request.Request(f"{GATEWAY}/chat/completions", body,
+    wire_model = _extract_wire_model()
+    gateway_url = _gateway_v1_url()
+    body = json.dumps({"model": wire_model, "temperature": 0, "max_tokens": max_tokens,
+                       "messages": [{"role": "user", "content": prompt}]}).encode("utf-8", "replace")
+    req = urllib.request.Request(f"{gateway_url}/chat/completions", body,
                                  {"content-type": "application/json", "authorization": f"Bearer {key}"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -517,12 +632,12 @@ def _parse_facts(text: str) -> list[dict]:
 
 def _set_source(db_path: str, fact_id: int, session_id: str) -> None:
     """Record which session an auto fact came from, so it can be checked against what the user said."""
-    con = sqlite3.connect(db_path, timeout=10)
-    if "source_session" not in {r[1] for r in con.execute("PRAGMA table_info(facts)")}:
-        con.execute("ALTER TABLE facts ADD COLUMN source_session TEXT")
-    con.execute("UPDATE facts SET source_session = ? WHERE id = ?", (session_id, fact_id))
-    con.commit()
-    con.close()
+    with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as con:
+        con.execute("PRAGMA busy_timeout = 10000")
+        if "source_session" not in {r[1] for r in con.execute("PRAGMA table_info(facts)")}:
+            con.execute("ALTER TABLE facts ADD COLUMN source_session TEXT")
+        con.execute("UPDATE facts SET source_session = ? WHERE id = ?", (session_id, fact_id))
+        con.commit()
 
 
 def extract_facts(db_path: str, src_path: str = OPENCODE_DB, per_pass: int = EXTRACT_PER_PASS) -> dict:
@@ -530,63 +645,62 @@ def extract_facts(db_path: str, src_path: str = OPENCODE_DB, per_pass: int = EXT
     Each session is processed once; duplicates of existing facts are skipped."""
     calibration()
     stats = {"sessions": 0, "added": 0, "duplicates": 0, "rejected": 0}
-    if not extraction_allowed() or not os.environ.get("OMNIROUTE_API_KEY") or not os.path.exists(src_path):
+    if not extraction_allowed() or not _omniroute_api_key() or not os.path.exists(src_path):
         return stats
-    con = sqlite3.connect(db_path, timeout=10)
-    con.execute("CREATE TABLE IF NOT EXISTS extraction_log (session_id TEXT PRIMARY KEY, at INTEGER, added INTEGER, status TEXT)")
-    # oldest first, so a later session's fact supersedes an earlier one
-    todo = con.execute("""SELECT e.session_id, e.time_updated FROM episodes e LEFT JOIN extraction_log x ON x.session_id = e.session_id
-                          WHERE x.session_id IS NULL ORDER BY e.time_updated ASC LIMIT ?""", (per_pass,)).fetchall()
-    con.close()
+    with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as con:
+        con.execute("PRAGMA busy_timeout = 10000")
+        con.execute("CREATE TABLE IF NOT EXISTS extraction_log (session_id TEXT PRIMARY KEY, at INTEGER, added INTEGER, status TEXT)")
+        # oldest first, so a later session's fact supersedes an earlier one
+        todo = con.execute("""SELECT e.session_id, e.time_updated FROM episodes e LEFT JOIN extraction_log x ON x.session_id = e.session_id
+                              WHERE x.session_id IS NULL ORDER BY e.time_updated ASC LIMIT ?""", (per_pass,)).fetchall()
     if not todo:
         return stats
     import agy_memory_engine as E
     eng = E.AGYMemoryEngine(os.path.dirname(db_path))
-    src = sqlite3.connect(f"file:{src_path}?mode=ro", uri=True, timeout=10)
-    for sid, updated in todo:
-        date = time.strftime("%Y-%m-%d", time.localtime((updated or 0) / 1000))
-        reply = _chat(EXTRACT_PROMPT.format(date=date, excerpt=_session_excerpt(src, sid)))
-        if reply is None:
-            break  # gateway down or rate-limited: retry this session next pass
-        stats["sessions"] += 1
-        added = 0
-        for f in _parse_facts(reply):
-            if E.VOLATILE_RE.search(f"{f['title']} {f['content']}"):
-                stats["rejected"] += 1  # prices/stock/recommendations are not durable facts
-                continue
-            con = sqlite3.connect(db_path, timeout=10)
-            near = hybrid_facts(con, f"{f['title']}\n{f['content']}", limit=1)
-            con.close()
-            cos = near[0].get("cos", 0) if near else 0
-            if cos >= DUPLICATE_COS:
-                stats["duplicates"] += 1
-                continue
-            verdict = "DIFFERENT"
-            if cos >= RELATED_COS:
-                old = near[0]
-                verdict = (_chat(JUDGE_PROMPT.format(old=f"{old['title']}: {old['content']}",
-                                                     new=f"{f['title']}: {f['content']}"), timeout=45) or "").strip().upper()
-                verdict = next((v for v in ("UPDATE", "DUPLICATE", "DIFFERENT") if v in verdict[:20]), "DIFFERENT")
-            try:
-                if verdict == "DUPLICATE":
+    with contextlib.closing(sqlite3.connect(_ro_sqlite_uri(src_path), uri=True, timeout=10)) as src:
+        for sid, updated in todo:
+            date = _safe_date_ymd(updated)
+            reply = _chat(EXTRACT_PROMPT.format(date=date, excerpt=_session_excerpt(src, sid)))
+            if reply is None:
+                break  # gateway down or rate-limited: retry this session next pass
+            stats["sessions"] += 1
+            added = 0
+            for f in _parse_facts(reply):
+                if E.VOLATILE_RE.search(f"{f['title']} {f['content']}"):
+                    stats["rejected"] += 1  # prices/stock/recommendations are not durable facts
+                    continue
+                with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as con:
+                    con.execute("PRAGMA busy_timeout = 10000")
+                    near = hybrid_facts(con, f"{f['title']}\n{f['content']}", limit=1)
+                cos = near[0].get("cos", 0) if near else 0
+                if cos >= DUPLICATE_COS:
                     stats["duplicates"] += 1
                     continue
-                # user-stated and checked facts are never overwritten automatically
-                if verdict == "UPDATE" and near[0].get("origin") not in ("user-statement", "verified-fact"):
-                    fid = eng.supersede_fact(near[0]["id"], f["domain"], f["title"], f["content"], origin="auto-extracted", verified=0)
-                    stats["superseded"] = stats.get("superseded", 0) + 1
-                else:
-                    fid = eng.add_fact(f["domain"], f["title"], f["content"], origin="auto-extracted", verified=0)
-                _set_source(db_path, fid, sid)
-                added += 1
-            except ValueError:
-                stats["rejected"] += 1  # secret scanner or validation refused it
-        stats["added"] += added
-        con = sqlite3.connect(db_path, timeout=10)
-        con.execute("INSERT OR REPLACE INTO extraction_log VALUES (?,?,?,?)", (sid, int(time.time()), added, "ok"))
-        con.commit()
-        con.close()
-    src.close()
+                verdict = "DIFFERENT"
+                if cos >= RELATED_COS:
+                    old = near[0]
+                    verdict = (_chat(JUDGE_PROMPT.format(old=f"{old['title']}: {old['content']}",
+                                                         new=f"{f['title']}: {f['content']}"), timeout=45) or "").strip().upper()
+                    verdict = next((v for v in ("UPDATE", "DUPLICATE", "DIFFERENT") if v in verdict[:20]), "DIFFERENT")
+                try:
+                    if verdict == "DUPLICATE":
+                        stats["duplicates"] += 1
+                        continue
+                    # user-stated and checked facts are never overwritten automatically
+                    if verdict == "UPDATE" and near[0].get("origin") not in ("user-statement", "verified-fact"):
+                        fid = eng.supersede_fact(near[0]["id"], f["domain"], f["title"], f["content"], origin="auto-extracted", verified=0)
+                        stats["superseded"] = stats.get("superseded", 0) + 1
+                    else:
+                        fid = eng.add_fact(f["domain"], f["title"], f["content"], origin="auto-extracted", verified=0)
+                    _set_source(db_path, fid, sid)
+                    added += 1
+                except ValueError:
+                    stats["rejected"] += 1  # secret scanner or validation refused it
+            stats["added"] += added
+            with contextlib.closing(sqlite3.connect(db_path, timeout=10)) as con:
+                con.execute("PRAGMA busy_timeout = 10000")
+                con.execute("INSERT OR REPLACE INTO extraction_log VALUES (?,?,?,?)", (sid, int(time.time()), added, "ok"))
+                con.commit()
     return stats
 
 
@@ -594,6 +708,7 @@ def refresh(db_path: str, extract: bool = True) -> dict:
     """One indexing pass: facts, episodes, then fact extraction. Safe to call from a loop."""
     con = sqlite3.connect(db_path, timeout=10)
     try:
+        con.execute("PRAGMA busy_timeout = 10000")
         con.execute("PRAGMA journal_mode=WAL")
         out: dict = {"facts": index_facts(con)}
         out.update(index_episodes(con))
@@ -613,13 +728,18 @@ _KW_CACHE: dict[str, tuple[tuple, tuple[KeywordIndex, dict]]] = {}
 
 def _kw_index(con: sqlite3.Connection, kind: str, sql: str, params: tuple, stamp_sql: str) -> tuple[KeywordIndex, dict]:
     """Keyword index over facts or episodes, rebuilt only when the rows change (long-lived MCP/sentinel)."""
-    stamp = (tuple(con.execute("PRAGMA database_list")), sql, params, tuple(con.execute(stamp_sql).fetchone()))
+    db_list = tuple(con.execute("PRAGMA database_list"))
+    is_in_memory = any(not row[2] for row in db_list)
+    db_ident = (db_list, id(con)) if is_in_memory else db_list
+    stamp = (db_ident, sql, params, tuple(con.execute(stamp_sql).fetchone() or ()))
     hit = _KW_CACHE.get(kind)
     if hit and hit[0] == stamp:
         return hit[1]
     rows = {r[0]: dict(r) for r in con.execute(sql, params)}  # first column is the key (id / session_id)
     field = "content" if kind.startswith("facts") else "gist"
     built = (KeywordIndex([(k, f"{r['title']}\n{r['title']}\n{r[field]}\n{r.get('domain') or ''}") for k, r in rows.items()]), rows)
+    if len(_KW_CACHE) > 32:
+        _KW_CACHE.pop(next(iter(_KW_CACHE)))
     _KW_CACHE[kind] = (stamp, built)
     return built
 
@@ -656,33 +776,57 @@ def ppr_expand(
     max_nodes: int = 2000,
 ) -> dict[str, float]:
     """Pure-Python Personalized PageRank over memory_edges (HippoRAG 2 associative recall)."""
-    seeds = {str(k): float(v) for k, v in seed_weights.items() if float(v) > 0.0}
-    if not seeds:
+    seeds: dict[str, float] = {}
+    for k, v in (seed_weights or {}).items():
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(fv) and fv > 0.0:
+            seeds[str(k)] = fv
+    if not seeds or max_nodes <= 0:
         return {}
+    total_seed = sum(seeds.values())
+    if not math.isfinite(total_seed) or total_seed <= 0.0:
+        return {}
+    try:
+        df = float(damping)
+    except (TypeError, ValueError):
+        df = 0.85
+    damping = min(1.0, max(0.0, df if math.isfinite(df) else 0.85))
+
     try:
         has_edges = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_edges'"
         ).fetchone()
+        if not has_edges:
+            return {}
+        edge_cols = {r[1] for r in con.execute("PRAGMA table_info(memory_edges)").fetchall()}
+        sql = "SELECT src_id, dst_id, weight FROM memory_edges"
+        if not include_historical and "valid_until" in edge_cols:
+            sql += " WHERE valid_until IS NULL"
+        edge_rows = con.execute(sql).fetchall()
     except sqlite3.Error:
         return {}
-    if not has_edges:
-        return {}
-
-    sql = "SELECT src_id, dst_id, weight FROM memory_edges"
-    if not include_historical:
-        sql += " WHERE valid_until IS NULL"
-    edge_rows = con.execute(sql).fetchall()
     if not edge_rows:
         return {}
 
     adj: dict[str, list[tuple[str, float]]] = {}
     out_sum: dict[str, float] = {}
     for src, dst, raw_w in edge_rows:
-        s, d = str(src), str(dst)
-        w = max(float(raw_w if raw_w is not None else 1.0), 0.0)
-        if w <= 0.0 or s == d:
+        if src is None or dst is None or raw_w is None:
             continue
-        if len(adj) >= max_nodes and s not in adj and d not in adj:
+        s, d = str(src), str(dst)
+        if not s or not d or s == d:
+            continue
+        try:
+            w = float(raw_w)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(w) or w <= 0.0:
+            continue
+        new_nodes = (0 if s in adj else 1) + (0 if d in adj else 1)
+        if len(adj) + new_nodes > max_nodes:
             continue
         adj.setdefault(s, []).append((d, w))
         out_sum[s] = out_sum.get(s, 0.0) + w
@@ -691,16 +835,18 @@ def ppr_expand(
         adj.setdefault(d, []).append((s, rev_w))
         out_sum[d] = out_sum.get(d, 0.0) + rev_w
 
-    total_seed = sum(seeds.values())
+    if not adj:
+        return {}
+
     personalization = {k: v / total_seed for k, v in seeds.items()}
     rank: dict[str, float] = dict(personalization)
 
-    for _ in range(max(1, iterations)):
+    for _ in range(max(1, int(iterations or 1))):
         next_rank: dict[str, float] = {k: (1.0 - damping) * w for k, w in personalization.items()}
         dangling = 0.0
         for u, r_u in rank.items():
             total_w = out_sum.get(u, 0.0)
-            if total_w <= 0.0:
+            if total_w <= 0.0 or not math.isfinite(total_w):
                 dangling += r_u
                 continue
             share = damping * r_u / total_w
@@ -733,7 +879,9 @@ def hybrid_facts(con: sqlite3.Connection, query: str, domain: str | None = None,
         qvec = got[0] if got else None
 
     fused: dict[int, float] = {}
-    stamp_cols = "count(*), max(id), total(superseded_by), total(deleted), total(length(content))"
+    stamp_cols = "count(*), max(id), total(superseded_by), total(deleted), total(length(title)), total(length(content))"
+    if "updated_at" in cols:
+        stamp_cols += ", max(updated_at)"
     if "valid_until" in cols:
         stamp_cols += ", count(valid_until)"
     if "memory_kind" in cols:
@@ -844,27 +992,27 @@ def embed_fact_now(db_path: str, fact_ids: Iterable[int]) -> None:
         return
     try:
         calibration()
-        con = sqlite3.connect(db_path, timeout=5)
-        ensure_schema(con)
-        placeholders = ",".join("?" * len(ids))
-        active_where = _active_fact_where(con, include_historical=False, alias="")
-        rows = con.execute(
-            f"SELECT id, title, content FROM facts WHERE id IN ({placeholders}) AND {active_where}",
-            ids,
-        ).fetchall()
-        if rows:
-            vecs = embed([f"{t}\n{c}" for _, t, c in rows], timeout=15)
-            if vecs:
-                con.executemany(
-                    "INSERT INTO fact_vectors(fact_id, model, hash, vec) VALUES (?,?,?,?) "
-                    "ON CONFLICT(fact_id) DO UPDATE SET model=excluded.model, hash=excluded.hash, vec=excluded.vec",
-                    [(fid, EMBED_MODEL, fact_hash(t, c), pack(v)) for (fid, t, c), v in zip(rows, vecs, strict=False)],
-                )
-        inactive_clause = "superseded_by IS NOT NULL OR deleted = 1"
-        if "valid_until" in _facts_columns(con):
-            inactive_clause += " OR valid_until IS NOT NULL"
-        con.execute(f"DELETE FROM fact_vectors WHERE fact_id IN (SELECT id FROM facts WHERE {inactive_clause})")
-        con.commit()
-        con.close()
+        with contextlib.closing(sqlite3.connect(db_path, timeout=5)) as con:
+            con.execute("PRAGMA busy_timeout = 5000")
+            ensure_schema(con)
+            placeholders = ",".join("?" * len(ids))
+            active_where = _active_fact_where(con, include_historical=False, alias="")
+            rows = con.execute(
+                f"SELECT id, title, content FROM facts WHERE id IN ({placeholders}) AND {active_where}",
+                ids,
+            ).fetchall()
+            if rows:
+                vecs = embed([f"{t}\n{c}" for _, t, c in rows], timeout=15)
+                if vecs:
+                    con.executemany(
+                        "INSERT INTO fact_vectors(fact_id, model, hash, vec) VALUES (?,?,?,?) "
+                        "ON CONFLICT(fact_id) DO UPDATE SET model=excluded.model, hash=excluded.hash, vec=excluded.vec",
+                        [(fid, EMBED_MODEL, fact_hash(t, c), pack(v)) for (fid, t, c), v in zip(rows, vecs, strict=False)],
+                    )
+            inactive_clause = "superseded_by IS NOT NULL OR deleted = 1"
+            if "valid_until" in _facts_columns(con):
+                inactive_clause += " OR valid_until IS NOT NULL"
+            con.execute(f"DELETE FROM fact_vectors WHERE fact_id IN (SELECT id FROM facts WHERE {inactive_clause})")
+            con.commit()
     except (OSError, sqlite3.Error, ValueError, TypeError):
         return

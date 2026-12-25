@@ -8,7 +8,16 @@
   "paidActions": [],
   "strongModels": [],
   "weakModels": [],
-  "excludedModels": [],
+  "excludedModels": [
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b",
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "omniroute/nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b",
+    "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "ddgw/*",
+    "omniroute/ddgw/*"
+  ],
   "cacheAwarePruning": true,
   "toolOutputCompression": true
 }

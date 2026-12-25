@@ -1,10 +1,15 @@
-#!/usr/bin/env python3
 """python3 tests/test_doc_audit.py: bin/doc-audit traces a document's figures to the data.
 
 Cases come from the 2026-11-10 report: invented figures ("129.9%", cost/ton "1.0525"), figures
 that trace only through a scale or a ratio, a report that "traced" to its own generator script,
 and invented document metadata."""
-import json, os, subprocess, sys, tempfile, unittest, zipfile
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
 
 TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin", "doc-audit")
 
@@ -13,7 +18,7 @@ def audit(doc, sources, extra=()):
     cmd = [sys.executable, TOOL, doc, "--sources", *sources, "--json", "--max", "50"]
     if extra:
         cmd += ["--extra", *extra]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=60)
     return json.loads(r.stdout)
 
 

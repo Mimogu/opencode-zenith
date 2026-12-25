@@ -235,4 +235,6 @@ def sync_vault(config_dir: str, bundled_dir: str, vault_dir: str) -> None:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 4:
+        sys.exit("Usage: vault_sync.py <config_dir> <bundled_skills_dir> <vault_dir>")
     sync_vault(sys.argv[1], sys.argv[2], sys.argv[3])

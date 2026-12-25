@@ -32,6 +32,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 if sys.platform == "win32":
@@ -121,10 +122,52 @@ AGENT_ROLES = {
 _LOCK_STATE = threading.local()
 
 
+def ro_sqlite_uri(path: str) -> str:
+    return f"{Path(os.path.abspath(path)).as_uri()}?mode=ro"
+
+
+_ENV_PLACEHOLDER_PREFIXES = ("sk-your-", "nvapi-your-", "omni-your-", "your-")
+
+
+def env_secret(key: str, config_dir: str | None = None) -> str:
+    val = (os.environ.get(key) or "").strip()
+    if val and not val.startswith(_ENV_PLACEHOLDER_PREFIXES):
+        return val
+    cfg_dir = config_dir or CONFIG_DIR
+    env_file = os.path.join(cfg_dir, "free-models.env")
+    try:
+        with open(env_file, encoding="utf-8") as fh:
+            for raw_line in fh:
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                if not line.startswith(f"{key}="):
+                    continue
+                rhs = line.split("=", 1)[1].strip()
+                if len(rhs) >= 2 and rhs[0] in ("'", '"') and rhs[-1] == rhs[0]:
+                    rhs = rhs[1:-1].strip()
+                elif "#" in rhs:
+                    rhs = re.sub(r"\s+#.*$", "", rhs).strip()
+                if rhs and not rhs.startswith(_ENV_PLACEHOLDER_PREFIXES):
+                    return rhs
+    except OSError:
+        pass
+    return ""
+
+
+def omniroute_v1_url(config_dir: str | None = None) -> str:
+    raw = env_secret("OMNIROUTE_URL", config_dir=config_dir) or "http://127.0.0.1:20128"
+    base = raw.rstrip("/")
+    return base if base.endswith("/v1") else f"{base}/v1"
+
+
 @contextlib.contextmanager
 def _locked(path: str):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    lock_path = os.path.abspath(path + ".lock")
+    abs_target = os.path.abspath(path)
+    os.makedirs(os.path.dirname(abs_target), exist_ok=True)
+    lock_path = abs_target + ".lock"
     held: dict[str, int] = getattr(_LOCK_STATE, "held", None) or {}
     _LOCK_STATE.held = held
     if held.get(lock_path, 0) > 0:
@@ -170,14 +213,21 @@ def load_json(path: str, default: Any = None) -> Any:
 
 
 def atomic_write_json(path: str, data: Any) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    abs_target = os.path.abspath(path)
+    os.makedirs(os.path.dirname(abs_target), exist_ok=True)
+    tmp = f"{abs_target}.tmp.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, abs_target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        raise
 
 
 def update_config(mutator: Callable[[dict], None]) -> dict:
@@ -316,12 +366,26 @@ def list_models() -> list[str]:
     return []
 
 
+DEFAULT_EXCLUDED_MODELS = (
+    "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b",
+    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "omniroute/nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+    "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b",
+    "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "ddgw/*",
+    "omniroute/ddgw/*",
+)
+RETIRED_PROVIDER_RE = re.compile(r"(?i)(?:^|/)ddgw/")
+RETIRED_MODEL_RE = re.compile(r"(?i)(?:^|/)(?:ddgw/|.*nemotron-3-ultra-550b-a55b)")
+
+
 def routing_policy() -> dict:
     try:
         with open(os.path.join(CONFIG_DIR, "zenith-config.json"), encoding="utf-8-sig") as f:
             cfg = json.load(f)
         fields = ("providers", "localModels", "paidModels", "paidActions")
-        opt_fields = ("nonFreeModels", "strongModels", "weakModels", "excludedModels")
+        opt_fields = ("nonFreeModels", "strongModels", "weakModels", "excludedModels", "goModels", "goEconomy")
         opt_ok = all(
             cfg.get(k) is None or (isinstance(cfg.get(k), list) and all(isinstance(v, str) for v in cfg[k]))
             for k in opt_fields
@@ -329,8 +393,11 @@ def routing_policy() -> dict:
         if isinstance(cfg, dict) and type(cfg.get("version")) is int and cfg["version"] == 1 and all(
             isinstance(cfg.get(k), list) and all(isinstance(v, str) for v in cfg[k]) for k in fields
         ) and opt_ok and cfg.get("routingProfile") in ("free-only", "subscription-saver", "balanced", "maximum-quality", "custom"):
+            if cfg.get("excludedModels") is None:
+                cfg["excludedModels"] = list(DEFAULT_EXCLUDED_MODELS)
             for k in opt_fields:
-                cfg.setdefault(k, [])
+                if cfg.get(k) is None:
+                    cfg[k] = []
             return cfg
     except (OSError, ValueError):
         pass
@@ -338,10 +405,23 @@ def routing_policy() -> dict:
 
 
 def _listed(model: str, entries) -> bool:
-    """Exact-id listing, honouring #variants: an entry naming the base id
-    covers every variant, an entry naming one variant covers only that one."""
+    """Exact-id or trailing `/*` prefix listing, honouring #variants: an entry naming
+    the base id covers every variant, an entry naming one variant covers only that one."""
+    if not isinstance(model, str):
+        return False
     entries = entries or []
-    return model in entries or model.partition("#")[0] in entries
+    trimmed = model.strip()
+    base = trimmed.partition("#")[0]
+    for entry in entries:
+        if not isinstance(entry, str) or not entry:
+            continue
+        if entry in (trimmed, base):
+            return True
+        if entry.endswith("/*"):
+            prefix = entry[:-1]
+            if len(prefix) > 1 and base.startswith(prefix):
+                return True
+    return False
 
 
 def explicit_nonfree(model: str, policy: dict | None = None) -> bool:
@@ -355,7 +435,7 @@ def route_allowed(model: str, action: str, policy: dict) -> bool:
     base = model.partition("#")[0]
     if type(policy.get("version")) is not int or policy["version"] != 1 or "/" not in base:
         return False
-    if _listed(model, policy.get("excludedModels", [])):
+    if RETIRED_PROVIDER_RE.search(base) or _listed(model, policy.get("excludedModels", [])):
         return False
     provider = base.partition("/")[0]
     if is_free(model, policy):
@@ -383,11 +463,17 @@ def is_free(model: str, policy: dict | None = None) -> bool:
     pol = policy if policy is not None else routing_policy()
     base = model.partition("#")[0]
     if ("/" not in base or base.startswith("opencode-go/")
+            or RETIRED_PROVIDER_RE.search(base)
             or _listed(model, pol.get("excludedModels", []))
             or _listed(model, pol.get("nonFreeModels", []))
-            or _listed(model, pol.get("paidModels", []))):
+            or _listed(model, pol.get("paidModels", []))
+            or _listed(model, pol.get("goModels", []))):
         return False
-    return (_listed(model, pol.get("localModels", [])) or base.startswith("omniroute/")
+    if _listed(model, pol.get("localModels", [])):
+        return True
+    provider = base.partition("/")[0]
+    return (provider in ("omniroute", "nvidia", "explabs")
+            or base == "opencode/big-pickle"
             or bool(re.fullmatch(r"opencode/[^/]+-free|openrouter/.+:free", base)))
 
 
@@ -478,13 +564,13 @@ def connected_providers(cfg: dict | None = None) -> dict[str, dict[str, str]]:
             db_provs = cached["data"]
         else:
             db_provs = {}
-            with contextlib.suppress(sqlite3.Error, OSError):
-                con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
+            with contextlib.suppress(sqlite3.Error, OSError), contextlib.closing(
+                sqlite3.connect(ro_sqlite_uri(OPENCODE_DB), uri=True, timeout=2)
+            ) as con:
                 rows = con.execute(
                     "select integration_id, coalesce(json_extract(value, '$.type'), method_id, 'oauth')"
                     " from credential where active = 1 and integration_id is not null"
                 ).fetchall()
-                con.close()
                 for prov, atype in rows:
                     if isinstance(prov, str) and prov:
                         db_provs[prov] = {"auth": str(atype or "oauth"), "source": "opencode.db"}
@@ -512,6 +598,8 @@ def is_paid_model(
         return False
 
     pol = policy if policy is not None else routing_policy()
+    if RETIRED_PROVIDER_RE.search(base) or _listed(model, pol.get("excludedModels", [])):
+        return False
     if (_listed(model, pol.get("paidModels", []))
             or _listed(model, pol.get("goModels", []))
             or explicit_nonfree(model, pol)):
@@ -523,10 +611,6 @@ def is_paid_model(
         return True
     if provider == "openrouter":
         return not base.endswith(":free")
-    if base == "opencode/big-pickle" or is_free(model, pol):
-        return False
-    if provider == "opencode":
-        return True
 
     cfg_d = cfg if isinstance(cfg, dict) else None
     if cfg_d is not None:
@@ -564,6 +648,11 @@ def is_paid_model(
             for chain in cats.values():
                 if isinstance(chain, list) and (model in chain or base in chain):
                     return False
+
+    if base == "opencode/big-pickle" or is_free(model, pol):
+        return False
+    if provider == "opencode":
+        return True
 
     if provider in ("nvidia", "explabs"):
         return False
@@ -701,11 +790,17 @@ def sync_agents(ladders: dict | None = None) -> int:
             content = f.read()
         new = FRONTMATTER_MODEL_RE.sub(f"model: {lead}", content, count=1)
         if new != content:
-            tmp = path + f".tmp.{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(new)
-            os.replace(tmp, path)
-            changed += 1
+            tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(new)
+                os.replace(tmp, path)
+                changed += 1
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+                raise
     return changed
 
 
@@ -835,11 +930,19 @@ def log(name: str, msg: str, max_bytes: int = 2 * 1024 * 1024, keep_lines: int =
     line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [{name}] {msg}\n"
     print(line, end="", flush=True)
     with contextlib.suppress(OSError):
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         if os.path.exists(path) and os.path.getsize(path) > max_bytes:
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 tail = f.readlines()[-keep_lines:]
-            with open(path, "w", encoding="utf-8") as f:
-                f.writelines(tail)
+            tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}.{secrets.token_hex(4)}"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.writelines(tail)
+                os.replace(tmp, path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
         with open(path, "a", encoding="utf-8") as f:
             f.write(line)
 
@@ -850,8 +953,9 @@ def session_usage(session_id: str) -> dict:
     """Read token/cost accounting for a finished session."""
     if not session_id or not os.path.exists(OPENCODE_DB):
         return {"input": 0, "output": 0, "reasoning": 0, "cost": 0.0, "messages": 0}
-    with contextlib.suppress(sqlite3.Error, OSError, TypeError, ValueError):
-        con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
+    with contextlib.suppress(sqlite3.Error, OSError, TypeError, ValueError), contextlib.closing(
+        sqlite3.connect(ro_sqlite_uri(OPENCODE_DB), uri=True, timeout=2)
+    ) as con:
         row = con.execute(
             "select coalesce(tokens_input,0), coalesce(tokens_output,0),"
             " coalesce(tokens_reasoning,0), coalesce(cost,0)"
@@ -862,7 +966,6 @@ def session_usage(session_id: str) -> dict:
             "select count(*) from session_message where session_id = ? and type = 'assistant'",
             (session_id,),
         ).fetchone()
-        con.close()
         if row:
             return {"input": row[0], "output": row[1], "reasoning": row[2],
                     "cost": row[3], "messages": int(msgs[0]) if msgs else 0}
@@ -879,15 +982,14 @@ def step_latency(since_s: float, min_steps: int = 6, until_s: float | None = Non
     if not os.path.exists(OPENCODE_DB):
         return out
     try:
-        con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
-        rows = con.execute(
-            "select json_extract(data,'$.model.providerID')||'/'||json_extract(data,'$.model.id'),"
-            " json_extract(data,'$.time.completed') - json_extract(data,'$.time.created')"
-            " from session_message where type = 'assistant' and time_created >= ? and time_created < ?"
-            " and json_extract(data,'$.time.completed') is not null",
-            (int(since_s * 1000), int((until_s or time.time() + 60) * 1000)),
-        ).fetchall()
-        con.close()
+        with contextlib.closing(sqlite3.connect(ro_sqlite_uri(OPENCODE_DB), uri=True, timeout=2)) as con:
+            rows = con.execute(
+                "select json_extract(data,'$.model.providerID')||'/'||json_extract(data,'$.model.id'),"
+                " json_extract(data,'$.time.completed') - json_extract(data,'$.time.created')"
+                " from session_message where type = 'assistant' and time_created >= ? and time_created < ?"
+                " and json_extract(data,'$.time.completed') is not null",
+                (int(since_s * 1000), int((until_s or time.time() + 60) * 1000)),
+            ).fetchall()
     except (sqlite3.Error, OSError):
         return out
     per: dict[str, list[float]] = {}
@@ -924,17 +1026,16 @@ def recent_model_completions(since_s: float) -> dict[str, float]:
     if not _host_db_usable() or step_latency is not _ORIG_STEP_LATENCY or not os.path.exists(OPENCODE_DB):
         return out
     try:
-        con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
-        rows = con.execute(
-            "select json_extract(data,'$.model.providerID')||'/'||json_extract(data,'$.model.id'),"
-            " max(json_extract(data,'$.time.completed'))"
-            " from session_message where type = 'assistant' and time_created >= ?"
-            " and json_extract(data,'$.time.completed') is not null"
-            " and coalesce(json_extract(data,'$.finish'), '') != 'error'"
-            " group by 1",
-            (int(since_s * 1000),),
-        ).fetchall()
-        con.close()
+        with contextlib.closing(sqlite3.connect(ro_sqlite_uri(OPENCODE_DB), uri=True, timeout=2)) as con:
+            rows = con.execute(
+                "select json_extract(data,'$.model.providerID')||'/'||json_extract(data,'$.model.id'),"
+                " max(json_extract(data,'$.time.completed'))"
+                " from session_message where type = 'assistant' and time_created >= ?"
+                " and json_extract(data,'$.time.completed') is not null"
+                " and coalesce(json_extract(data,'$.finish'), '') != 'error'"
+                " group by 1",
+                (int(since_s * 1000),),
+            ).fetchall()
         for model, completed_ms in rows:
             if isinstance(model, str) and "/" in model and isinstance(completed_ms, (int, float)) and completed_ms > 0:
                 out[model] = float(completed_ms) / 1000.0
@@ -1033,28 +1134,34 @@ def evict_idle_locations(idle_s: float = 1800) -> list[str]:
     locs = locs.get("data", locs) if isinstance(locs, dict) else locs
     active_ids = set((active.get("data", active) or {}).keys()) if isinstance(active, dict) else set()
     evicted: list[str] = []
+    if not os.path.exists(OPENCODE_DB):
+        return []
     try:
-        con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
+        con = sqlite3.connect(ro_sqlite_uri(OPENCODE_DB), uri=True, timeout=2)
     except (sqlite3.Error, OSError):
         return []
-    now_ms = time.time() * 1000
-    for loc in locs or []:
-        d = (loc or {}).get("directory")
-        if not d:
-            continue
-        rows = con.execute("select id, max(time_updated, coalesce(time_idle, 0)) from session_v2 where directory = ?",
-                           (d,)).fetchall()
-        if any(r[0] in active_ids for r in rows):
-            continue
-        # a folder with no session yet (opened, first request still being typed): idle counts from when the
-        # sentinel first saw it, not from 0 (2026-11-18 review: such folders were closed at once)
-        last = max([r[1] or 0 for r in rows] or [0]) or _LOC_FIRST_SEEN.setdefault(d, now_ms)
-        if now_ms - last < idle_s * 1000:
-            continue
-        api("DELETE", "/api/debug/location?location%5Bdirectory%5D=" + urllib.parse.quote(d, safe=""))
-        evicted.append(d)
-        _LOC_FIRST_SEEN.pop(d, None)
-    con.close()
+    try:
+        now_ms = time.time() * 1000
+        for loc in locs or []:
+            d = (loc or {}).get("directory")
+            if not d:
+                continue
+            rows = con.execute("select id, max(time_updated, coalesce(time_idle, 0)) from session_v2 where directory = ?",
+                               (d,)).fetchall()
+            if any(r[0] in active_ids for r in rows):
+                continue
+            # a folder with no session yet (opened, first request still being typed): idle counts from when the
+            # sentinel first saw it, not from 0 (2026-11-18 review: such folders were closed at once)
+            last = max([r[1] or 0 for r in rows] or [0]) or _LOC_FIRST_SEEN.setdefault(d, now_ms)
+            if now_ms - last < idle_s * 1000:
+                continue
+            api("DELETE", "/api/debug/location?location%5Bdirectory%5D=" + urllib.parse.quote(d, safe=""))
+            evicted.append(d)
+            _LOC_FIRST_SEEN.pop(d, None)
+    except sqlite3.Error:
+        return evicted
+    finally:
+        con.close()
     return evicted
 
 
@@ -1317,7 +1424,8 @@ def refresh_memory_index() -> dict:
             with contextlib.suppress(OSError, subprocess.SubprocessError):  # mirror Claude Code's memory files first
                 subprocess.run([_sys.executable, bridge_script],
                                capture_output=True, timeout=120, check=False)
-        return agy_recall.refresh(MEMORY_DB) if os.path.exists(MEMORY_DB) else {}
+        mem_db = os.environ.get("OPENCODE_MEMORY_DB") or MEMORY_DB
+        return agy_recall.refresh(mem_db) if os.path.exists(mem_db) else {}
     except Exception as exc:  # noqa: BLE001
         return {"error": repr(exc)}
 
@@ -1366,35 +1474,97 @@ def autocommit_models(reason: str = "routing") -> list[str]:
 
 # --------------------------------------------------------------- pkg upgrade
 
-def package_version_info() -> dict:
-    """pacman-aware update check. This machine installs opencode via chaotic-aur."""
-    out = {"installed": None, "available": None, "behind": False, "method": "pacman"}
-    with contextlib.suppress(OSError, subprocess.SubprocessError):
-        res = subprocess.run(["pacman", "-Q", "opencode-desktop-bin"],
-                             capture_output=True, text=True, timeout=10, check=False)
-        if res.returncode == 0 and res.stdout.strip():
-            out["installed"] = res.stdout.split()[-1]
-    # repo packages: checkupdates is read-only and needs no root
-    if shutil.which("checkupdates"):
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            res = subprocess.run(["checkupdates"], capture_output=True, text=True, timeout=120, check=False)
-            for line in res.stdout.splitlines():
-                parts = line.split()
-                if len(parts) >= 4 and parts[0] == "opencode-desktop-bin":
-                    out["available"] = parts[3]
-                    out["behind"] = True
-                    return out
+PACMAN_OPENCODE_PACKAGES = ("opencode", "opencode-bin", "opencode-desktop-bin")
+_SEMVER_RE = re.compile(r"(?:^|(?<=\s)|v)(\d+\.\d+(?:\.\d+)?(?:[-+][\w.]+)?)\b", re.IGNORECASE)
 
-    # AUR fallback
-    for helper in ("yay", "paru"):
-        if not shutil.which(helper):
+
+def _cli_opencode_version() -> str | None:
+    cmds: list[list[str]] = [list(OPENCODE_CMD)]
+    which_oc = shutil.which("opencode")
+    if which_oc and [which_oc] not in cmds:
+        cmds.append([which_oc])
+    for cmd_prefix in cmds:
+        if not cmd_prefix or not cmd_prefix[0]:
             continue
         with contextlib.suppress(OSError, subprocess.SubprocessError):
-            res = subprocess.run([helper, "-Qu", "opencode-desktop-bin"],
-                                 capture_output=True, text=True, timeout=120, check=False)
-            line = res.stdout.strip()
-            if line:
-                out["available"] = line.split()[-1]
-                out["behind"] = True
-            break
-    return out
+            res = subprocess.run(
+                [*cmd_prefix, "--version"],
+                capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                timeout=10, check=False, **NO_WINDOW,
+            )
+            if res.returncode == 0 and (res.stdout or "").strip():
+                first = res.stdout.strip().splitlines()[0].strip()
+                m = _SEMVER_RE.search(first)
+                return m.group(1) if m else first
+    return None
+
+
+def package_version_info() -> dict:
+    """Detect installed OpenCode package version across pacman (`opencode`, `opencode-bin`,
+    `opencode-desktop-bin`) + `checkupdates` / `yay` / `paru`, falling back cleanly to
+    `opencode --version` (`method: "cli"`) on non-pacman systems or standalone CLI installs."""
+    has_pacman = bool(shutil.which("pacman"))
+    if has_pacman:
+        pkg_name: str | None = None
+        installed_ver: str | None = None
+        for candidate in PACMAN_OPENCODE_PACKAGES:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                res = subprocess.run(
+                    ["pacman", "-Q", candidate],
+                    capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                    timeout=10, check=False, **NO_WINDOW,
+                )
+                if res.returncode == 0 and (res.stdout or "").strip():
+                    parts = res.stdout.split()
+                    pkg_name = parts[0] if len(parts) >= 2 else candidate
+                    installed_ver = parts[-1]
+                    break
+
+        if pkg_name and installed_ver:
+            out: dict[str, Any] = {
+                "installed": installed_ver,
+                "available": None,
+                "behind": False,
+                "method": "pacman",
+                "package": pkg_name,
+            }
+            if shutil.which("checkupdates"):
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    res = subprocess.run(
+                        ["checkupdates"],
+                        capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                        timeout=120, check=False, **NO_WINDOW,
+                    )
+                    for line in (res.stdout or "").splitlines():
+                        parts = line.split()
+                        if len(parts) >= 4 and parts[0] == pkg_name:
+                            out["available"] = parts[3]
+                            out["behind"] = True
+                            return out
+
+            for helper in ("yay", "paru"):
+                if not shutil.which(helper):
+                    continue
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    res = subprocess.run(
+                        [helper, "-Qu", pkg_name],
+                        capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                        timeout=120, check=False, **NO_WINDOW,
+                    )
+                    for line in (res.stdout or "").splitlines():
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[0] == pkg_name:
+                            out["available"] = parts[-1]
+                            out["behind"] = True
+                            return out
+                break
+            return out
+
+    cli_ver = _cli_opencode_version()
+    return {
+        "installed": cli_ver,
+        "available": None,
+        "behind": False,
+        "method": "cli" if (cli_ver or not has_pacman) else "pacman",
+        "package": None,
+    }

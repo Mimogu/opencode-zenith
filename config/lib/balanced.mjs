@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { allowed, configDir } from "./zenith-config.mjs";
+import { allowed, configDir, isModelListed } from "./zenith-config.mjs";
 
 const windows = { rolling: 5 / 24, weekly: 7, monthly: 31 };
 
@@ -41,7 +41,8 @@ export function chooseGo(cfg, state, cooldown, now = Date.now()) {
       typeof id === "string" &&
       /^opencode-go\/[\w.-]+$/.test(id) &&
       state.models.includes(id) &&
-      !cfg.nonFreeModels?.includes(id) &&
+      !isModelListed(id, cfg.nonFreeModels) &&
+      !isModelListed(id, cfg.excludedModels) &&
       !(cooldown[id]?.cooldown_until > now / 1000)
   );
   if (conserve) return Array.isArray(cfg.goEconomy) ? cfg.goEconomy.find((m) => usable.includes(m)) ?? null : null;

@@ -6,7 +6,6 @@
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
       "gemini/gemini-3-flash-preview",
       "gemini/gemini-2.5-flash",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "openrouter/recursive/flint-v1.1:free",
       "xkiro/qwen/qwen3-coder-plus:free"
     ]
@@ -19,7 +18,6 @@
       "gemini/gemini-2.5-flash",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
       "openrouter/recursive/flint-v1.1:free",
-      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
       "xkiro/qwen/qwen3.8-max:free"
     ]
   },

@@ -773,5 +773,106 @@ class DynamicCapabilityAndThresholdTest(unittest.TestCase):
             self.assertEqual(updated["cooldown_until"], 10_060.0)
 
 
+class PackageVersionAndParityTest(unittest.TestCase):
+    def test_package_version_info_supports_all_pacman_variants_and_cli_fallback(self):
+        import subprocess
+
+        # 1. Official Arch/CachyOS `opencode` package + `checkupdates`
+        def run_arch_official(cmd, **kw):
+            if cmd == ["pacman", "-Q", "opencode"]:
+                return subprocess.CompletedProcess(cmd, 0, "opencode 2.6.6-1\n", "")
+            if cmd == ["checkupdates"]:
+                return subprocess.CompletedProcess(cmd, 0, "linux 6.14.1-1 -> 6.14.2-1\nopencode 2.6.6-1 -> 2.6.7-1\n", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with patch.object(oclib.shutil, "which", side_effect=lambda b: f"/usr/bin/{b}" if b in ("pacman", "checkupdates") else None), \
+                patch.object(oclib.subprocess, "run", side_effect=run_arch_official):
+            info = oclib.package_version_info()
+        self.assertEqual(info, {
+            "installed": "2.6.6-1",
+            "available": "2.6.7-1",
+            "behind": True,
+            "method": "pacman",
+            "package": "opencode",
+        })
+
+        # 2. AUR `opencode-bin` package + `paru` fallback when `opencode` is absent
+        def run_aur_bin(cmd, **kw):
+            if cmd == ["pacman", "-Q", "opencode"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "error: package 'opencode' was not found\n")
+            if cmd == ["pacman", "-Q", "opencode-bin"]:
+                return subprocess.CompletedProcess(cmd, 0, "opencode-bin 2.6.5-1\n", "")
+            if cmd == ["paru", "-Qu", "opencode-bin"]:
+                return subprocess.CompletedProcess(cmd, 0, "opencode-bin 2.6.5-1 -> 2.6.7-1\n", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with patch.object(oclib.shutil, "which", side_effect=lambda b: f"/usr/bin/{b}" if b in ("pacman", "paru") else None), \
+                patch.object(oclib.subprocess, "run", side_effect=run_aur_bin):
+            info_bin = oclib.package_version_info()
+        self.assertEqual(info_bin["package"], "opencode-bin")
+        self.assertEqual(info_bin["installed"], "2.6.5-1")
+        self.assertEqual(info_bin["available"], "2.6.7-1")
+        self.assertTrue(info_bin["behind"])
+
+        # 3. Non-pacman distro (Ubuntu/Fedora/Windows/npm) falls back to `opencode --version` (`method: "cli"`)
+        def run_cli_only(cmd, **kw):
+            if "--version" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "opencode v2.6.7\n", "")
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with patch.object(oclib.shutil, "which", side_effect=lambda b: "/usr/local/bin/opencode" if b == "opencode" else None), \
+                patch.object(oclib.subprocess, "run", side_effect=run_cli_only):
+            info_cli = oclib.package_version_info()
+        self.assertEqual(info_cli, {
+            "installed": "2.6.7",
+            "available": None,
+            "behind": False,
+            "method": "cli",
+            "package": None,
+        })
+
+    def test_python_js_free_paid_wildcard_and_env_secret_parity(self):
+        policy = {
+            "version": 1,
+            "routingProfile": "subscription-saver",
+            "providers": ["opencode", "nvidia", "explabs"],
+            "localModels": [],
+            "nonFreeModels": [],
+            "paidModels": [],
+            "paidActions": [],
+            "excludedModels": list(oclib.DEFAULT_EXCLUDED_MODELS) + ["openai/excluded-paid"],
+        }
+        # Direct free tiers enabled in zenith-config.example.json are free & allowed in Python too
+        for m in ("nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", "explabs/gpt-6-luna", "opencode/big-pickle"):
+            self.assertTrue(oclib.is_free(m, policy), m)
+            self.assertTrue(oclib.route_allowed(m, "fallback", policy), m)
+            self.assertTrue(oclib.route_allowed(m, "background", policy), m)
+        # Retired 404 & dead ddgw/* models are blocked even with wildcard entries
+        for retired in (
+            "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+            "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+            "ddgw/gpt-4o-mini",
+            "omniroute/ddgw/claude-3-haiku",
+        ):
+            self.assertFalse(oclib.is_free(retired, policy), retired)
+            self.assertFalse(oclib.is_paid_model(retired, policy=policy, cfg={}), retired)
+            self.assertFalse(oclib.route_allowed(retired, "fallback", policy), retired)
+        self.assertFalse(oclib.is_paid_model("openai/excluded-paid", policy=policy, cfg={}))
+
+        # env_secret reads free-models.env, strips comments/quotes, ignores placeholders, and normalizes /v1
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = os.path.join(tmp, "free-models.env")
+            with open(env_path, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "export OMNIROUTE_API_KEY='sk-real-local-key'\n"
+                    "NVIDIA_API_KEY=nvapi-your-placeholder\n"
+                    "OMNIROUTE_URL=http://127.0.0.1:29999 # custom port\n"
+                )
+            with patch.dict(os.environ, {"OMNIROUTE_API_KEY": "", "NVIDIA_API_KEY": "", "OMNIROUTE_URL": ""}, clear=False):
+                self.assertEqual(oclib.env_secret("OMNIROUTE_API_KEY", config_dir=tmp), "sk-real-local-key")
+                self.assertEqual(oclib.env_secret("NVIDIA_API_KEY", config_dir=tmp), "")
+                self.assertEqual(oclib.omniroute_v1_url(config_dir=tmp), "http://127.0.0.1:29999/v1")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 Offline tests for model_lab.py and the quota helpers. No model calls, so these
 never spend the shared free-tier allowance.
@@ -21,8 +20,8 @@ from unittest.mock import patch
 
 CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CFG)
-import oclib  # noqa: E402
-import model_lab  # noqa: E402
+import model_lab
+import oclib
 
 _REAL_TIME = model_lab.time
 
@@ -318,43 +317,64 @@ class TierTest(unittest.TestCase):
         self.assertCountEqual(pool, ["opencode/glm-5.3-flash-free", "opencode/beam-free",
                                      "omniroute/omni-code", "openrouter/nvidia/nemotron-3.5-super-vl:free"])
 
-    def test_nvidia_declared_alone_does_not_bench(self):
+    def test_nvidia_declared_requires_provider_consent_and_skips_retired(self):
         # OpenCode lists every NIM model for the key and only declared ones
-        # are proposed, but declaration alone is not free evidence: with no
-        # free route (localModels / zero-cost meta) the background gate
-        # keeps every nvidia/* model out of the automatic pool
-        fake = ["opencode/beam-free", "nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/meta/llama-guard-4-12b"]
+        # are proposed; without nvidia in zenith-config providers (or for
+        # retired 404 models), nothing benches; with nvidia enabled, only
+        # live declared non-guard/non-retired models bench.
+        live_nim = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+        retired_nim = "nvidia/nvidia/nemotron-3-ultra-550b-a55b"
+        fake = ["opencode/beam-free", live_nim, retired_nim, "nvidia/meta/llama-guard-4-12b"]
         lad = oclib.load_ladders()
         lad["settings"]["providers"] = ["opencode", "nvidia"]
         oclib.save_ladders(lad)
         original, original_decl = oclib.list_models, model_lab.declared
         oclib.list_models = lambda: fake
-        model_lab.declared = lambda prov: {"nvidia": ["nvidia/nvidia/nemotron-3-ultra-550b-a55b", "nvidia/gone/model"]}.get(prov, [])
+        model_lab.declared = lambda prov: {"nvidia": [live_nim, retired_nim, "nvidia/gone/model"]}.get(prov, [])
         try:
             args = argparse.Namespace(model=None, enable_paid=False, enable_omniroute=False,
                                       include_omniroute=False, all_free=False, include_paid=False)
-            pool = model_lab.candidates(args)
+            with patch.object(oclib, "routing_policy", return_value={
+                "version": 1, "routingProfile": "subscription-saver",
+                "providers": ["opencode"], "localModels": [], "paidModels": [], "paidActions": [],
+            }):
+                pool = model_lab.candidates(args)
+            self.assertEqual([m for m in pool if m.startswith("nvidia/")], [])
+
+            with patch.object(oclib, "routing_policy", return_value={
+                "version": 1, "routingProfile": "subscription-saver",
+                "providers": ["opencode", "nvidia"], "localModels": [], "paidModels": [], "paidActions": [],
+            }):
+                pool_enabled = model_lab.candidates(args)
+            self.assertEqual([m for m in pool_enabled if m.startswith("nvidia/")], [live_nim])
         finally:
             oclib.list_models, model_lab.declared = original, original_decl
-        self.assertEqual([m for m in pool if m.startswith("nvidia/")], [])
 
     def test_any_declared_provider_alone_does_not_bench(self):
-        # explabs (and any later direct API) proposing declared models is not
-        # enough: without free evidence the background gate rejects them
-        fake = ["opencode/beam-free", "explabs/gpt-6-luna", "explabs/some-paid-model"]
+        # An arbitrary non-free provider proposing declared models is not
+        # enough: without free evidence (or provider consent) the background gate rejects them
+        fake = ["opencode/beam-free", "explabs/gpt-6-luna", "customprov/some-model"]
         lad = oclib.load_ladders()
-        lad["settings"]["providers"] = ["opencode", "explabs"]
+        lad["settings"]["providers"] = ["opencode", "explabs", "customprov"]
         oclib.save_ladders(lad)
         original, original_decl = oclib.list_models, model_lab.declared
         oclib.list_models = lambda: fake
-        model_lab.declared = lambda prov: {"explabs": ["explabs/gpt-6-luna"]}.get(prov, [])
+        model_lab.declared = lambda prov: {
+            "explabs": ["explabs/gpt-6-luna"],
+            "customprov": ["customprov/some-model"],
+        }.get(prov, [])
         try:
             args = argparse.Namespace(model=None, enable_paid=False, enable_omniroute=False,
                                       include_omniroute=False, all_free=False, include_paid=False)
-            pool = model_lab.candidates(args)
+            with patch.object(oclib, "routing_policy", return_value={
+                "version": 1, "routingProfile": "subscription-saver",
+                "providers": ["opencode", "customprov"], "localModels": [], "paidModels": [], "paidActions": [],
+            }):
+                pool = model_lab.candidates(args)
         finally:
             oclib.list_models, model_lab.declared = original, original_decl
         self.assertEqual([m for m in pool if m.startswith("explabs/")], [])
+        self.assertEqual([m for m in pool if m.startswith("customprov/")], [])
 
     def test_candidates_respect_provider_setting(self):
         self.assertCountEqual(self._pool(["opencode"]),
@@ -362,7 +382,7 @@ class TierTest(unittest.TestCase):
 
     def test_explicit_candidates_return_named_except_nonfree(self):
         original = oclib.list_models
-        oclib.list_models = lambda: []
+        oclib.list_models = list
         policy = {"version": 1, "routingProfile": "custom",
                   "providers": ["opencode", "omniroute"], "localModels": [],
                   "nonFreeModels": ["omniroute/blocked"],

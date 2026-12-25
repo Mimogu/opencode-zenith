@@ -24,13 +24,22 @@ export const PAID_OR_PLAN_PROVIDERS = new Set([
   "claude-agent",
   "openai",
   "opencode-go",
+  "github-copilot",
+  "vertex",
+  "google-vertex",
+  "bedrock",
+  "amazon-bedrock",
+  "azure",
+  "xai",
 ]);
+
+export const PAID_PROVIDER_SUFFIX_RE = /-(?:plan|pro|sub|subscription|copilot|enterprise)$/i;
 
 const KNOWN_1M_ID = /(?:^|\/)(?:omni-(?!image\b)[\w.-]+|gemini-[\w.-]+|nemotron-3\.5-[\w.-]+)/i;
 
 const KNOWN_NON_REASONING_ID = /(?:^|\/)(?:omni-image|gpt-4o(?:-mini)?|gpt-4-turbo|gpt-3\.5|llama-3(?:\.\d+)?-\d+b-instruct|qwen2\.5-coder|lfm-\d)/i;
 const KNOWN_REASONING_ID = /(?:^|\/)(?:claude-(?:opus|sonnet|fable|haiku-[4-9][\w.-]*)|.*thinking.*|gpt-[5-9][\w.-]*|o[134](?:-[\w.-]+)?|gemini-(?:2\.5|[3-9])[\w.-]*|deepseek-(?:r\d|v[3-9])[\w.-]*|nemotron-3[\w.-]*|kimi-k\d[\w.-]*|qwen[3-9][\w.-]*|glm-(?:4\.7|[5-9])[\w.-]*|grok-[3-9][\w.-]*|minimax-m[3-9][\w.-]*|subq-savant[\w.-]*|mimo-v2[\w.-]*|muse-ember[\w.-]*|flint[\w.-]*|step-5[\w.-]*|omni-(?:code|review|explore|quick)|auto\/best-(?:reasoning|coding))/i;
-const FRONTIER_REASONING_ID = /(?:^|\/)(?:claude-(?:opus|sonnet|fable)|gpt-[5-9](?:\.\d+)?(?:-(?:astra|sol|terra|codex|pro|luna))?|o[134](?:-pro)?$|gemini-[3-9](?:\.\d+)?-(?:pro|carbon|neon|helium|argon|ultra)|omni-(?:code|review)|antigravity\/claude-|agy\/claude-)/i;
+const FRONTIER_REASONING_ID = /(?:^|\/)(?:claude-(?:opus|sonnet|fable)|gpt-[5-9](?:\.\d+)?(?:-(?:astra|sol|terra|codex|pro|luna))?|o[134](?:-pro)?$|gemini-[3-9](?:\.\d+)?-(?:pro|carbon|neon|helium|hydrogen|argon|ultra)|omni-(?:code|review)|antigravity\/claude-|agy\/claude-)/i;
 const FREE_SUFFIX_ID = /(?:-free|:free)$/i;
 
 export const PROTECTED_WIRE_PARAMS = new Set([
@@ -38,6 +47,8 @@ export const PROTECTED_WIRE_PARAMS = new Set([
   "messages",
   "contents",
   "system",
+  "systeminstruction",
+  "system_instruction",
   "instructions",
   "prompt",
   "input",
@@ -94,15 +105,32 @@ export function parseModelRef(model) {
 
 const validLimit = (n) => Number.isSafeInteger(n) && n > 0 ? n : null;
 
-function isListedPaid(fullKey, dir, ladders) {
+function matchesEntry(fullKey, rawRef, list) {
+  if (!Array.isArray(list)) return false;
+  for (const item of list) {
+    if (typeof item !== "string" || !item) continue;
+    if (item === fullKey || (rawRef && item === rawRef)) return true;
+    if (item.endsWith("/*")) {
+      const prefix = item.slice(0, -1);
+      if (prefix.length > 1 && fullKey.startsWith(prefix)) return true;
+    }
+  }
+  return false;
+}
+
+function isListedPaid(fullKey, rawRef, dir, ladders) {
   if (!fullKey) return false;
   const zcfg = readJsonCached(path.join(dir, "zenith-config.json"));
-  if (Array.isArray(zcfg?.paidModels) && zcfg.paidModels.includes(fullKey)) return true;
-  if (Array.isArray(zcfg?.nonFreeModels) && zcfg.nonFreeModels.includes(fullKey)) return true;
+  if (matchesEntry(fullKey, rawRef, zcfg?.excludedModels)) return false;
+  if (matchesEntry(fullKey, rawRef, zcfg?.paidModels)) return true;
+  if (matchesEntry(fullKey, rawRef, zcfg?.goModels)) return true;
+  if (matchesEntry(fullKey, rawRef, zcfg?.nonFreeModels)) return true;
   const paidCats = ladders?.paid?.categories;
   if (paidCats && typeof paidCats === "object") {
     for (const arr of Object.values(paidCats)) {
-      if (Array.isArray(arr) && arr.includes(fullKey)) return true;
+      if (Array.isArray(arr) && arr.some((item) => typeof item === "string" && item.split("#")[0] === fullKey)) {
+        return true;
+      }
     }
   }
   return false;
@@ -111,6 +139,7 @@ function isListedPaid(fullKey, dir, ladders) {
 export function providerCapabilities(model, configDir) {
   const dir = configDir || process.env.OPENCODE_CONFIG_DIR || DEFAULT_CONFIG_DIR;
   const { provider, id, obj } = parseModelRef(model);
+  const rawRef = typeof model === "string" ? model.trim() : null;
 
   const opencodeCfg = id ? readOpencodeConfig(dir) : null;
   const declaredModel = provider && id ? opencodeCfg?.providers?.[provider]?.models?.[id] : null;
@@ -171,9 +200,9 @@ export function providerCapabilities(model, configDir) {
   addList(obj?.unsupportedParams);
 
   const isPaidOrPlan = Boolean(
-    (provider && PAID_OR_PLAN_PROVIDERS.has(provider)) ||
+    (provider && (PAID_OR_PLAN_PROVIDERS.has(provider) || PAID_PROVIDER_SUFFIX_RE.test(provider))) ||
     (provider === "openrouter" && fullKey && !FREE_SUFFIX_ID.test(fullKey)) ||
-    isListedPaid(fullKey, dir, ladders)
+    isListedPaid(fullKey, rawRef, dir, ladders)
   );
   const isFrontier = Boolean(
     fullKey && !FREE_SUFFIX_ID.test(fullKey) && FRONTIER_REASONING_ID.test(fullKey)
@@ -284,7 +313,21 @@ export function recordUnsupportedParam(model, param, configDir) {
   try {
     if (fs.existsSync(statePath)) {
       const parsed = JSON.parse(fs.readFileSync(statePath, "utf8").replace(/^\uFEFF/, ""));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, arr] of Object.entries(parsed)) {
+          if (!Array.isArray(arr)) continue;
+          const cleaned = [];
+          for (const item of arr) {
+            if (typeof item === "string") {
+              const t = item.trim();
+              if (t && /^[A-Za-z_][\w.-]{0,63}$/.test(t) && !isProtectedWireParam(t) && !cleaned.includes(t)) {
+                cleaned.push(t);
+              }
+            }
+          }
+          data[k] = cleaned;
+        }
+      }
     }
   } catch {
     data = {};
@@ -306,16 +349,20 @@ export function recordUnsupportedParam(model, param, configDir) {
   }
 
   if (changed) {
-    fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    const tmpPath = `${statePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const serialized = JSON.stringify(data, null, 2) + "\n";
-    fs.writeFileSync(tmpPath, serialized, "utf8");
-    fs.renameSync(tmpPath, statePath);
+    let tmpPath = "";
     try {
+      fs.mkdirSync(path.dirname(statePath), { recursive: true });
+      tmpPath = `${statePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const serialized = JSON.stringify(data, null, 2) + "\n";
+      fs.writeFileSync(tmpPath, serialized, "utf8");
+      fs.renameSync(tmpPath, statePath);
       const stat = fs.statSync(statePath);
       fileCache.set(statePath, { mtimeMs: stat.mtimeMs, size: stat.size, data });
     } catch {
-      fileCache.delete(statePath);
+      if (tmpPath) {
+        try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+      }
+      fileCache.set(statePath, { mtimeMs: -1, size: -1, data });
     }
   } else {
     fileCache.delete(statePath);

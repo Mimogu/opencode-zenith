@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Keyword engine: behaviour, and parity between keywords.mjs and lib/agy_keywords.py.
     python3 tests/test_keywords.py"""
 import json
@@ -9,7 +8,7 @@ import unittest
 
 CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(CFG, "lib"))
-import agy_keywords as K  # noqa: E402
+import agy_keywords as K
 
 SAMPLES = [
     "running debugging databases caches cache images studies study fixed configured configure",
@@ -23,7 +22,10 @@ SAMPLES = [
 def js_tokenize(texts):
     code = ("import {tokenize} from './plugins/context-engine/keywords.mjs';"
             "const t = JSON.parse(await Bun.stdin.text()); console.log(JSON.stringify(t.map(tokenize)));")
-    out = subprocess.run(["bun", "-e", code], cwd=CFG, input=json.dumps(texts), capture_output=True, text=True, timeout=30)
+    out = subprocess.run(
+        ["bun", "-e", code],
+        check=False, cwd=CFG, input=json.dumps(texts), capture_output=True, text=True, timeout=30,
+    )
     return json.loads(out.stdout)
 
 

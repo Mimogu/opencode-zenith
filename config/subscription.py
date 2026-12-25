@@ -32,7 +32,7 @@ def snapshot(read, now):
         info = read("/api/experimental/usage/limits")
         workspace = hashlib.sha256(info["workspace"]["id"].encode()).hexdigest()
         if "go" not in info:
-            return dict(empty, workspace=workspace)
+            return {**empty, "workspace": workspace}
         go = info["go"]
         meters = []
         for name in NAMES:
@@ -41,10 +41,15 @@ def snapshot(read, now):
             if (type(used) not in (int, float) or not 0 <= used <= 100 or
                     type(end) is not int or end <= now or type(limited) is not bool):
                 return empty
-            meters.append(dict(name=name, percent=used, resetsAt=end, limited=limited))
-        models = sorted({"opencode-go/" + m["id"] for m in read("/api/model")
-                         if m.get("providerID") == "opencode-go" and m.get("enabled") is True
-                         and m.get("type") == "chat" and m.get("status") not in ("deprecated", "retired")})
+            meters.append({"name": name, "percent": used, "resetsAt": end, "limited": limited})
+        models = sorted({
+            "opencode-go/" + m["id"] for m in read("/api/model")
+            if m.get("providerID") == "opencode-go"
+            and m.get("enabled") is True
+            and m.get("type") == "chat"
+            and m.get("status") not in ("deprecated", "retired")
+            and not oclib.RETIRED_MODEL_RE.search("opencode-go/" + str(m.get("id") or ""))
+        })
         return {"checked": now, "models": models, "meters": meters, "workspace": workspace}
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
         return empty
@@ -58,7 +63,8 @@ def refresh(policy, read=service):
     if profile == "free-only" or not has_go:
         return None
     data = snapshot(read, int(time.time() * 1000))
-    oclib.atomic_write_json(STATE, data)
+    with oclib._locked(STATE):
+        oclib.atomic_write_json(STATE, data)
     return data
 
 
@@ -78,8 +84,12 @@ def describe(policy, data):
         return "balance setting not confirmed; using free routes"
     if not data["meters"] or not data["models"]:
         return "Go meters or models unavailable; using free routes"
-    available = [m for m in policy.get("goModels", []) if m in data["models"] and
-                 m not in policy.get("nonFreeModels", [])]
+    available = [
+        m for m in policy.get("goModels", [])
+        if m in data["models"]
+        and not oclib._listed(m, policy.get("nonFreeModels", []))
+        and not oclib._listed(m, policy.get("excludedModels", []))
+    ]
     summary = " | ".join(f"{m['name']} {m['percent']}% used" for m in data["meters"])
     return f"{summary}; approved and online: {', '.join(available) or 'none'}"
 

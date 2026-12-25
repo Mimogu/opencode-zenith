@@ -58,8 +58,8 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oclib  # noqa: E402
-import lab_tasks  # noqa: E402
+import lab_tasks
+import oclib
 
 # --------------------------------------------------------------------- suite
 
@@ -176,9 +176,9 @@ def run_task(model: str, task: str, workdir: str) -> dict:
             try:
                 out = subprocess.run(
                     [sys.executable, "-c", "import calc; print(calc.average([2,4,6]))"],
-                    cwd=workdir, capture_output=True, text=True, timeout=20, **oclib.NO_WINDOW)
+                    check=False, cwd=workdir, capture_output=True, text=True, timeout=20, **oclib.NO_WINDOW)
                 passed = out.stdout.strip().startswith("4.0") and "4" in r["text"]
-            except Exception:
+            except (OSError, subprocess.SubprocessError):
                 passed = False
         return {"passed": passed, "detail": r["text"][:200], "latency": r["latency"],
                 "usage": r["usage"], "error": r["error"], "error_kind": r["error_kind"]}
@@ -237,7 +237,7 @@ def run_task(model: str, task: str, workdir: str) -> dict:
         passed = False
         try:
             passed = json.loads(raw) == {"model": "ok", "n": 7}
-        except Exception:
+        except (ValueError, TypeError):
             passed = False
         return {"passed": passed, "detail": raw[:100], "latency": r["latency"],
                 "usage": r["usage"], "error": r["error"], "error_kind": r["error_kind"]}
@@ -383,7 +383,7 @@ def _snap_free() -> list[str]:
     try:
         snap = oclib.load_json(os.path.join(oclib.STATE_DIR, "adaptive.json"), {}) or {}
         return list(snap.get("free", []) or [])
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError):
         return []
 
 
@@ -394,6 +394,8 @@ def _auto_benchable(model: str, policy: dict) -> bool:
     included. Declared/budgeted providers and snapshot lists are proposals
     for candidates(), never evidence of free on their own."""
     if not isinstance(model, str) or "/" not in model:
+        return False
+    if oclib.RETIRED_MODEL_RE.search(model.partition("#")[0]):
         return False
     if oclib.explicit_nonfree(model, policy) or _listed(model, policy.get("paidModels", [])):
         return False
@@ -458,7 +460,8 @@ def candidates(args) -> list[str]:
     live = set(all_models)
     return dedupe([m for m in pool
                    if provider(m) in providers and m in live and m not in NON_CHAT
-                   and not NON_CHAT_RE.search(m) and m.partition("#")[0] not in paid_ranked
+                   and not NON_CHAT_RE.search(m) and not oclib.RETIRED_MODEL_RE.search(m.partition("#")[0])
+                   and m.partition("#")[0] not in paid_ranked
                    and _auto_benchable(m, policy)])
 
 
@@ -626,9 +629,9 @@ def notify(title: str, body: str) -> None:
         return
     try:
         subprocess.run(["notify-send", "-a", "opencode", "-i", "utilities-terminal",
-                        title, body], timeout=5, capture_output=True)
-    except Exception:
-        pass
+                        title, body], check=False, timeout=5, capture_output=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        oclib.log("model_lab", f"notify failed: {exc!r}")
 
 
 # -------------------------------------------------------------------- apply
@@ -641,9 +644,13 @@ SPEED_WEIGHT = {"build": 0.3, "plan": 0.3, "explore": 0.3, "review": 0.3, "quick
 def paid_section(ranked, unknown, at, policy: dict | None = None):
     excluded = (policy or {}).get("excludedModels", [])
     order = [r["model"] for r in (ranked or [])
-             if not NON_CHAT_RE.search(r["model"]) and not oclib._listed(r["model"], excluded)]
+             if not NON_CHAT_RE.search(r["model"])
+             and not oclib.RETIRED_MODEL_RE.search(r["model"].partition("#")[0])
+             and not oclib._listed(r["model"], excluded)]
     seen = set(order)
-    kept_unknown = [m for m in (unknown or []) if not oclib._listed(m, excluded)]
+    kept_unknown = [m for m in (unknown or [])
+                    if not oclib._listed(m, excluded)
+                    and not oclib.RETIRED_MODEL_RE.search(m.partition("#")[0])]
     order += [m for m in kept_unknown if m not in seen and not NON_CHAT_RE.search(m)]
     return {"categories": {cat: list(order) for cat in oclib.CATEGORIES},
             "unknown": kept_unknown, "at": at if order else None}
@@ -679,7 +686,11 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
                       [r["model"] for r in (paid_ranked or [])] + list(unknown or [])}
 
         def blocked_for_ladder(model: str) -> bool:
-            return oclib._listed(model, excluded) or oclib._listed(model, weak)
+            return (
+                bool(oclib.RETIRED_MODEL_RE.search(model.partition("#")[0]))
+                or oclib._listed(model, excluded)
+                or oclib._listed(model, weak)
+            )
 
         def known_paid(model: str) -> bool:
             """Known-paid evidence only: an exact nonFreeModels entry, a paidModels
@@ -895,12 +906,13 @@ def main() -> int:
     alive = {m for m, tasks in matrix.items() if any(task_value(v) > 0 for v in tasks.values())}
 
     if not args.rerank:  # a re-rank measured nothing: keep the last round's record
-        oclib.atomic_write_json(
-            oclib.LAB_RESULTS,
-            {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-             "quota_hit": quota_any, "spent": total_spent, "plans": all_plans,
-             "scores": scores, "facts": facts},
-        )
+        with oclib._locked(oclib.LAB_RESULTS):
+            oclib.atomic_write_json(
+                oclib.LAB_RESULTS,
+                {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                 "quota_hit": quota_any, "spent": total_spent, "plans": all_plans,
+                 "scores": scores, "facts": facts},
+            )
 
     # Paid ranking refresh (public scores only, no model calls). Runs with the
     # free round and must never block it: any failure keeps the old snapshot.
@@ -912,7 +924,7 @@ def main() -> int:
             snapshot = oclib.load_json(adaptive.FILE, {}) or {}
             oclib.log("model_lab", f"paid ranking: {len(snapshot.get('ranked', []))} scored, "
                                    f"{len(snapshot.get('unknown', []))} unscored")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             oclib.log("model_lab", f"paid ranking refresh skipped: {exc!r}")
             snapshot = oclib.load_json(os.path.join(oclib.STATE_DIR, "adaptive.json"), {}) or {}
 
@@ -951,9 +963,12 @@ def main() -> int:
 
     pkg = oclib.package_version_info()
     if pkg.get("behind"):
-        oclib.log("model_lab", f"opencode-desktop-bin {pkg['installed']} -> {pkg['available']} available (pacman)")
+        pkg_name = pkg.get("package") or "opencode"
+        method = pkg.get("method") or "pacman"
+        oclib.log("model_lab", f"{pkg_name} {pkg['installed']} -> {pkg['available']} available ({method})")
+        upgrade_cmd = f"sudo pacman -Syu {pkg_name}" if pkg_name == "opencode" else f"yay -Syu {pkg_name}"
         notify("OpenCode update available",
-               f"{pkg['installed']} -> {pkg['available']}\nyay -Syu opencode-desktop-bin")
+               f"{pkg['installed']} -> {pkg['available']}\n{upgrade_cmd}")
 
     if quota_any:
         notify("OpenCode lab: a provider hit its quota",
