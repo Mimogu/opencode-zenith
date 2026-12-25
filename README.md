@@ -352,7 +352,7 @@ zenith-cache --days 7           # Prompt-cache hit rates by model
 zenith-usage --days 7           # Rolling token & step totals
 ```
 
-**Repository Test Suite (Python + Bun + Node)** — current results: Bun **337 tests in 24 files**, Node **23**, Python **194**, `audit.py` **0 errors** (290 skills, 33 commands, 23 agents, 12 plugins):
+**Repository Test Suite (Python + Bun + Node)** — current results: Bun **337 tests in 24 files**, Node **23**, Python **195**, `audit.py` **0 errors** (290 skills, 33 commands, 23 agents, 12 plugins):
 ```bash
 python3 scripts/audit.py --installed
 pyright
