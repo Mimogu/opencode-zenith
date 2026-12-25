@@ -36,7 +36,7 @@ flowchart TB
     subgraph L2["Layer 2 · In-Process Micro-Harness (11 Plugins)"]
         CE["context-engine<br/>KV-Cache Lock · 2-Tier Skill Router · Lessons · Tail-Recitation · Adaptive Effort · Post-Edit Sensor"]
         HE["hashline-edit<br/>hashline_read · hashline_edit · rlm_analyze"]
-        AF["auto-failover<br/>429/5xx/Stall Recovery · Paid Failback · Zero-Key Guard"]
+        AF["auto-failover<br/>Protocol-Agnostic SSE Watchdog · Param Self-Healing · Paid Failback · Zero-Key Guard"]
         Guards["Safety & Quality Guards<br/>verify-claims · undo-guard (/rewind) · approval-gate · tab-guard · subagent-dedupe · rtk · graphify · godot-headless"]
     end
 
@@ -45,7 +45,7 @@ flowchart TB
     subgraph L3["Layer 3 · Out-of-Process Macro-Harness & Sleep-Time Daemons"]
         Macro["Autonomous CLIs<br/>zenith-loop (/ralph-loop + bwrap)<br/>zenith-race (/race worktree tournament)<br/>zenith-swarm (/swarm & /deep-research)<br/>zenith-evolve (/evolve + mutation test)"]
         Dream["Sleep-Time Memory<br/>zenith-dream (/dream · every 6h)<br/>SQLite L2 ↔ Obsidian Brain Graph"]
-        Stack["On-Demand Stack<br/>sentinel.py · model_lab.py (04:00)<br/>opencode-stack-watch (auto-sleep 45s)"]
+        Stack["On-Demand Stack<br/>Capability-Aware sentinel.py · model_lab.py (04:00)<br/>opencode-stack-watch (auto-sleep 45s)"]
     end
 
     L3 --> Providers["☁️ Models: OpenCode Free/Go · OmniRoute · OpenRouter · NVIDIA NIM · Direct APIs"]
@@ -66,7 +66,8 @@ flowchart TB
 | **🐝 Parallel Multi-Worker Swarms (`zenith-swarm`)** | Run `/swarm` to coordinate parallel headless OpenCode workers over a shared SQLite WAL message board. Each worker edits in its own isolated `git worktree` (with `.env` safely excluded from commits), receives only its scoped brief + `#seq` board refs (strict progressive disclosure), and cleans up automatically after synthesis. |
 | **🔬 Parallel Deep Research (`/deep-research`)** | Need a thorough technical comparison? `/deep-research` splits your topic into orthogonal angles, launches parallel read-only researchers, synthesizes one cited Markdown report (`--out`), and can save findings directly into your Obsidian Brain Graph (`--save-to-vault`). |
 | **🧬 Self-Learning Engine (`zenith-evolve`)** | Weekly (or on demand via `/evolve`), Zenith mines recurring failure patterns from your sessions, benchmarks improvements against your personal 20-task suite, writes an actionable `evolution-report.md`, and runs **mutation testing** (`zenith-evolve mutate`) to catch weak tests that pass even when code is broken. |
-| **🛡️ Zero-Key Safe Routing & Auto-Failover** | Works out of the box with **zero paid API keys**. If a model hits a rate limit (`429`), errors (`5xx`), stalls for 120s, or runs out of quota, `auto-failover` silently switches to the next healthy model on your ranked ladder — and never touches paid routes unless your `zenith-config.json` policy allows it. |
+| **🩺 Dynamic Self-Healing Engine** | Protocol-agnostic SSE stream progress detection (OpenAI Chat/Responses, Anthropic, Google Gemini, Ollama, and unknown future JSON streams while rejecting dead keepalive pings) with adaptive reasoning stall budgets (`120s` / `240s` / `360s`), automatic `Unknown parameter` learning & stripping via `state/unsupported-params.json` (instant same-model retry, zero downgrade), post-compaction active-context `sessionTokens` measurement, and dynamic capability-aware `sentinel.py` latency thresholds that never bench deep-thinking frontier models. 👉 [Self-Healing Guide](docs/GUIDE.md#7-dynamic-self-healing-engine) |
+| **🛡️ Zero-Key Safe Routing & Auto-Failover** | Works out of the box with **zero paid API keys**. If a model hits a rate limit (`429`), errors (`5xx`), stalls past its adaptive budget (after 1 same-model retry on strong/paid blips), or runs out of quota, `auto-failover` silently switches to the next healthy model on your ranked ladder (skipping `opencode/*-free` whenever OpenCode Go or the free-tier cap is active) — and never touches paid routes unless your `zenith-config.json` policy allows it. |
 
 ---
 
@@ -250,9 +251,9 @@ Full usage examples live in the [Complete Skills Catalog](docs/skills-catalog.md
 
 | Plugin | What It Does |
 | :--- | :--- |
-| **`context-engine`** | Core micro-harness: KV-cache prefix locking (`turnEnvelopes`), 2-tier body-aware `SkillRouter`, procedural guardrails (`lessons.mjs`), tail-recitation progress (`progress.mjs`), cache-aligned observation masking (`prune.mjs`), `ThrashCircuitBreaker` (`guards.mjs`), adaptive `effort-router.mjs`, `<2 ms` `post-edit-sensor.mjs`, SWE-agent `read-viewport.mjs`, deterministic compaction ledger (`handoff.mjs`), `toolhints.mjs`, secret redaction (`secrets.mjs`), and media caps. |
+| **`context-engine`** | Core micro-harness: KV-cache prefix locking (`turnEnvelopes`), 2-tier body-aware `SkillRouter`, procedural guardrails (`lessons.mjs`), tail-recitation progress (`progress.mjs`), cache-aligned observation masking (`prune.mjs`), `ThrashCircuitBreaker` (`guards.mjs`), adaptive `effort-router.mjs` (with learned unsupported-param stripping), `<2 ms` `post-edit-sensor.mjs`, SWE-agent `read-viewport.mjs`, deterministic compaction ledger (`handoff.mjs`), `toolhints.mjs`, secret redaction (`secrets.mjs`), and media caps. |
 | **`hashline-edit`** | Registers `hashline_read`, `hashline_edit` (`LINE#HASH` zero-drift atomic edits), and `rlm_analyze` (read-only Python 3 REPL for oversized files). |
-| **`auto-failover`** | Category ladder failover on `429`/`5xx`/stalls (`120 s` SSE watchdog)/overflow/`session.execution.failed`, scoped OmniRoute `401` cooldowns, auto-restarting `omniroute.service` on `ECONNREFUSED`, and safe cross-provider paid failback. |
+| **`auto-failover`** | Dynamic self-healing failover on `429`/`5xx`/overflow/`session.execution.failed`, protocol-agnostic SSE progress watchdog with adaptive stall budgets (`120 s` / `240 s` / `360 s` + 1 same-model retry on strong/paid blips), automatic `Unknown parameter` learning & stripping (`state/unsupported-params.json`) with instant same-model retry, post-compaction active-context `sessionTokens` measurement, OpenCode Go free-cap skipping, scoped OmniRoute `401` cooldowns, auto-restarting `omniroute.service` on `ECONNREFUSED`, and safe cross-provider paid failback. |
 | **`verify-claims`** | Checks edited file mtimes, document figures (`doc-audit`), media outputs, and mutation-testing signals; runs calibrated LLM review only on weak free models and automatically skips strong/paid models. |
 | **`approval-gate`** | Holds risky browser publishing, posting, or form-sending actions until you approve in chat (or via `oc-approve`), refunding single-use approvals if blocked downstream. |
 | **`undo-guard`** | Snapshots targeted files (≤ 25 MB, skipping `.git`/`node_modules`, unwrapping `rtk`) to `~/.local/share/opencode/undo/` before destructive edits/deletes, coupled with `/rewind` (`undo-list` to inspect). |
@@ -329,7 +330,7 @@ Zenith routes web tasks cleanly (see [config/CONNECTORS.md](config/CONNECTORS.md
 <details>
 <summary><b>🎛️ Environment Kill-Switches (<code>OPENCODE_NO_*</code>)</b></summary>
 
-Disable any individual harness layer without editing files (see [docs/GUIDE.md](docs/GUIDE.md#7-troubleshooting--kill-switches) for the full table):
+Disable any individual harness layer without editing files (see [docs/GUIDE.md](docs/GUIDE.md#8-troubleshooting--kill-switches) for the full table):
 
 - **Master switch:** `OPENCODE_CONTEXT_ENGINE=0` (disables the entire context engine)
 - **Per-prompt tags:** `#noskills`, `#nomem`, `#noimgread`, `#noinstall`
@@ -369,7 +370,7 @@ scripts/smoke-linux.sh
 - **How do I invoke a vault skill?** Just describe your task (the 2-tier router injects matching skills automatically) or mention `@skill-name` directly.
 - **Want optional semantic memory search?** BM25 keyword search works out of the box with zero setup. For local vector search, install [Ollama](https://ollama.com) and run `ollama pull embeddinggemma` (~620 MB).
 
-👉 See [docs/GUIDE.md](docs/GUIDE.md#7-troubleshooting--kill-switches) for more troubleshooting steps.
+👉 See [docs/GUIDE.md](docs/GUIDE.md#8-troubleshooting--kill-switches) for more troubleshooting steps.
 
 </details>
 

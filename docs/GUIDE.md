@@ -9,7 +9,8 @@ Welcome to the plain-English walkthrough for OpenCode Zenith's most powerful wor
 4. [Making OpenCode Learn From Itself with `zenith-evolve` (`/evolve`)](#4-making-opencode-learn-from-itself-with-zenith-evolve-evolve)
 5. [Interactive Swarms with `zenith-swarm` (`/swarm`)](#5-interactive-swarms-with-zenith-swarm-swarm)
 6. [Parallel Deep Research with `/deep-research` and Obsidian Vault](#6-parallel-deep-research-with-deep-research-and-obsidian-vault)
-7. [Troubleshooting & Kill-Switches](#7-troubleshooting--kill-switches)
+7. [Dynamic Self-Healing Engine](#7-dynamic-self-healing-engine)
+8. [Troubleshooting & Kill-Switches](#8-troubleshooting--kill-switches)
 
 ---
 
@@ -314,7 +315,33 @@ zenith-dream --import             # Import into l2_memory.db
 
 ---
 
-## 7. Troubleshooting & Kill-Switches
+## 7. Dynamic Self-Healing Engine
+
+Different AI providers speak slightly different streaming protocols, accept different optional tuning parameters, and think at very different speeds. Zenith adapts to every model and future provider **dynamically at runtime** — without brittle hardcoded model lists or unnecessary downgrades:
+
+### 1. Protocol-Agnostic SSE Progress & Adaptive Reasoning Stall Budgets
+- **Universal stream progress detection (`isStreamProgress` + `watchStream`):** Recognizes live token/thought/tool chunks across **OpenAI Chat**, **OpenAI Responses API** (`response.*`, `output_text`), **Anthropic** (`content_block_*`, `thinking_delta`, `input_json_delta`), **Google Gemini / Google AI Plan** (`candidates`, `parts`, `thought`, `functionCall`, `finishReason`, `usageMetadata`), **Ollama NDJSON**, and **unknown future JSON SSE payloads** (handling split multi-chunk UTF-8 boundaries cleanly) while rejecting dead `: keepalive` comments, empty delta frames, and `event: ping` / `keepalive` / `heartbeat` heartbeats.
+- **Adaptive stall budgets (`stallMsForModel`):** Paid, OAuth-plan, and frontier reasoning models (`google-ai-plan/*`, `anthropic/*`, `openai/*`, `opencode-go/*`) receive **`360s`**, free/gateway reasoning models receive **`240s`**, and fast non-reasoning models receive **`120s`** (overridable via `OPENCODE_STALL_MS`).
+- **Same-model blip retry & capped-free protection:** Transient stalls or network blips on strong/paid models retry the **same model once** before failing over, and capped `opencode/*-free` models are automatically skipped across all failover paths whenever OpenCode Go or the free-tier cap is active.
+
+### 2. Automatic `Unknown parameter` Learning & Stripping
+- Whenever a provider rejects an optional request parameter (`Unknown parameter 'reasoningEffort'`, `Unrecognized request argument`, `Extra inputs are not permitted`, `Unsupported/Invalid parameter`), Zenith atomically records that parameter under both the provider and `provider/model` in **`~/.config/opencode/state/unsupported-params.json`**.
+- `auto-failover` immediately retries the **same model** (`0 ms` delay, zero cooldown, zero downgrade to a weaker model), strips the learned parameter (and camelCase/snake_case wire aliases) in flight, and `effort-router` omits it automatically on all future turns.
+- Core wire-envelope keys (`model`, `messages`, `contents`, `system`, `instructions`, `prompt`, `input`, `tools`, `stream`) are protected and can never be blacklisted by transient schema errors.
+
+### 3. Post-Compaction Active-Context `sessionTokens` Measurement
+- Long sessions can accumulate millions of historical tokens across multiple compactions while keeping only ~80k tokens in the active window.
+- `sessionTokens()` measures strictly the **post-compaction active context window** (the latest completed assistant step's `input + cache.read + cache.write + output` after the latest completed compaction boundary, or the compaction summary + trailing estimate) — preventing false pre-switch compaction cascades.
+
+### 4. Dynamic Capability-Aware Sentinel Latency Thresholds
+- Every 60 seconds, `sentinel.py` evaluates model latency with `slow_threshold_s()` instead of a flat cutoff:
+  - **Paid / OAuth-plan / Subscription primary models:** **Exempt from latency benching (`None`)** — deep thinking (`21s`, `47s`, `120s+` per step) never benches your chosen frontier model; failover triggers only on real errors or quota exhaustion, and passive ledger recovery clears expired cooldowns as soon as a real turn succeeds.
+  - **Free / Gateway reasoning models:** `max(90s, 2.5 × historical_baseline)`.
+  - **Fast non-reasoning free models:** `max(25s, 2.5 × historical_baseline)`.
+
+---
+
+## 8. Troubleshooting & Kill-Switches
 
 ### Quick Health Checks
 Before changing settings, run Zenith's read-only diagnostics (zero model calls):

@@ -1,4 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, test, beforeAll, afterAll } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { allowed, loadZenithConfig } from "../lib/zenith-config.mjs";
 import { routeChild } from "../plugins/subagent-dedupe/index.js";
 import { snapshot, diffSnapshots, record, takePrevious, observeRequest } from "../plugins/context-engine/cache-diagnostics.mjs";
@@ -7,6 +10,31 @@ import { preprocessToolOutputs } from "../plugins/context-engine/tool-output.mjs
 import { prune } from "../plugins/context-engine/prune.mjs";
 import { reviewEnsemble, permittedReviewer } from "../plugins/verify-claims/index.js";
 import { Vision } from "../plugins/context-engine/vision.mjs";
+
+let origConfigDir;
+let suiteTmpDir;
+beforeAll(() => {
+  origConfigDir = process.env.OPENCODE_CONFIG_DIR;
+  suiteTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "efficiency-suite-"));
+  fs.writeFileSync(path.join(suiteTmpDir, ".cooldown_state.json"), "{}");
+  fs.writeFileSync(path.join(suiteTmpDir, "ladders.json"), JSON.stringify({
+    categories: {
+      build: ["opencode/muse-ember-1.1-free", "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"],
+      review: ["opencode/muse-ember-1.1-free", "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"],
+      explore: ["opencode/muse-ember-1.1-free", "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"],
+      plan: ["opencode/muse-ember-1.1-free", "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"],
+    },
+  }));
+  process.env.OPENCODE_CONFIG_DIR = suiteTmpDir;
+});
+
+afterAll(() => {
+  if (origConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+  else process.env.OPENCODE_CONFIG_DIR = origConfigDir;
+  if (suiteTmpDir) {
+    try { fs.rmSync(suiteTmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
 
 test("disabled image helper never creates scratch files or calls the gateway", async () => {
   const vision = new Vision({ selectModel: () => null });

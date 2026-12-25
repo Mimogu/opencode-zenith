@@ -103,8 +103,8 @@ test("stall guard: empty-delta streams are ended, real output passes through unt
   expect(String(err?.message)).toContain("stream idle timeout");
   // real output keeps it alive and every byte arrives unchanged
   const parts = [real, real, "data: [DONE]\n\n"];
-  const fin = new ReadableStream({ async pull(c) { await new Promise((r) => setTimeout(r, 60)); const p = parts.shift(); p ? c.enqueue(enc.encode(p)) : c.close(); } });
-  const out = await new Response(watchStream(fin, { stallMs: 100, tickMs: 20 })).text();
+  const fin = new ReadableStream({ async pull(c) { await new Promise((r) => setTimeout(r, 30)); const p = parts.shift(); p ? c.enqueue(enc.encode(p)) : c.close(); } });
+  const out = await new Response(watchStream(fin, { stallMs: 600, tickMs: 20 })).text();
   expect(out).toBe(real + real + "data: [DONE]\n\n");
 });
 
@@ -385,6 +385,7 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
       "plugins/context-engine/nudge-gate.mjs",
       "lib/zenith-config.mjs",
       "lib/balanced.mjs",
+      "lib/provider-capabilities.mjs",
     ]) {
       fs.copyFileSync(path.join(import.meta.dir, "..", file), path.join(dir, file));
     }
@@ -592,6 +593,444 @@ test("auto-failover defensive guards: missingKeyModels non-array, null ev in mod
     expect(connDec.retry).toBe(true);
   } finally {
     delete process.env.OPENCODE_NO_GATEWAY_WAKE;
+    if (prevConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevConfigDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("protocol-agnostic isStreamProgress, watchStream split-chunk resilience, and dynamic stallMsForModel budgets", async () => {
+  const { isStreamProgress, watchStream, stallMsForModel } = await import("../plugins/auto-failover/index.js");
+  const prevStallEnv = process.env.OPENCODE_STALL_MS;
+  delete process.env.OPENCODE_STALL_MS;
+  try {
+    // 1. All 6 real streaming protocols + unknown future JSON frames advance progress
+    const progressFrames = [
+      // Google Gemini / Google AI Plan
+      'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"Computing 37 * 43..."}],"role":"model"}}]}\n\n',
+      'data: {"candidates":[{"content":{"parts":[{"thought":true,"text":""}],"role":"model"}}]}\n\n',
+      'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"filePath":"index.js"}}}],"role":"model"}}]}\n\n',
+      'data: {"candidates":[{"finishReason":"STOP","index":0}]}\n\n',
+      'data: {"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":14,"thoughtsTokenCount":450}}\n\n',
+      // OpenAI Chat Completions
+      'data: {"choices":[{"delta":{"content":"1591"}}]}\n\n',
+      'data: {"choices":[{"delta":{"reasoning_content":"step 1"}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"bash","arguments":""}}]}}]}\n\n',
+      // OpenAI Responses API
+      'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"hello"}\n\n',
+      'data: {"type":"response.reasoning_summary_text.delta","delta":"thinking..."}\n\n',
+      'data: {"output_text":"final answer"}\n\n',
+      // Anthropic Messages SSE
+      'data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"let us check"}}\n\n',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"a\\":"}}\n\n',
+      'data: {"type":"message_stop"}\n\n',
+      // Ollama NDJSON
+      '{"model":"qwen3","message":{"role":"assistant","content":"hi"},"done":false}\n',
+      '{"model":"qwen3","done":true,"done_reason":"stop"}\n',
+      // Unknown future provider JSON
+      'data: {"custom_delta":"hello"}\n\n',
+      'data: [DONE]\n\n',
+    ];
+    for (const frame of progressFrames) {
+      expect(isStreamProgress(frame)).toBe(true);
+    }
+
+    // 2. Dead keepalive / ping / empty delta frames do NOT count as progress
+    const keepaliveFrames = [
+      ": ping\n\n",
+      ": keepalive - 2026-12-25\n\n",
+      "data: {}\n\n",
+      'data: {"choices":[]}\n\n',
+      'data: {"id":"cmpl-1","object":"chat.completion.chunk","created":123,"model":"x","choices":[{"index":0,"delta":{"role":"assistant","content":"","reasoning_content":""},"finish_reason":null}],"usage":null}\n\n',
+      'event: ping\ndata: {"type":"ping"}\n\n',
+      'event: ping\ndata: {"ts":1798205555}\n\n',
+      'event: keepalive\ndata: {"alive":true}\n\n',
+      'event: heartbeat\ndata: {"seq":99}\n\n',
+      'data: {"type":"keepalive","timestamp":1798200000}\n\n',
+      'data: {"type":"response.output_text.delta","delta":""}\n\n',
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}\n\n',
+      '{"model":"qwen3","created_at":"2026-12-25T00:00:00Z","message":{"role":"assistant","content":""},"done":false}\n',
+    ];
+    for (const frame of keepaliveFrames) {
+      expect(isStreamProgress(frame)).toBe(false);
+    }
+
+    // 3. Split-chunk SSE frame across packet boundaries keeps watchStream alive
+    const enc = new TextEncoder();
+    const splitChunks = ['data: {"custom_de', 'lta":"hello"}\n\n', 'data: {"candidates":[{"content":{"parts":[{"tho', 'ught":true,"text":"ok"}]}}]}\n\n'];
+    const splitStream = new ReadableStream({
+      async pull(c) {
+        await new Promise((r) => setTimeout(r, 20));
+        const next = splitChunks.shift();
+        if (next) c.enqueue(enc.encode(next));
+        else c.close();
+      },
+    });
+    const textOut = await new Response(watchStream(splitStream, { stallMs: 800, tickMs: 25 })).text();
+    expect(textOut).toContain('"custom_delta":"hello"');
+    expect(textOut).toContain('"thought":true');
+
+    // 4. Adaptive stallMsForModel budgets
+    expect(stallMsForModel("google-ai-plan/gemini-4-neon")).toBe(360_000);
+    expect(stallMsForModel({ providerID: "google-ai-plan", id: "gemini-4-neon" })).toBe(360_000);
+    expect(stallMsForModel("anthropic/claude-opus-4-6")).toBe(360_000);
+    expect(stallMsForModel("openai/gpt-6.3-astra")).toBe(360_000);
+    expect(stallMsForModel("opencode-go/kimi-k3.1-pro")).toBe(360_000);
+    expect(stallMsForModel("openrouter/deepseek/deepseek-r1:free")).toBe(240_000);
+    expect(stallMsForModel("opencode/mimo-v2.6-flash-free")).toBe(240_000);
+    expect(stallMsForModel("openrouter/meta-llama/llama-3.3-70b-instruct:free")).toBe(120_000);
+    expect(stallMsForModel("openai/gpt-4o-mini")).toBe(120_000);
+
+    process.env.OPENCODE_STALL_MS = "42000";
+    expect(stallMsForModel("google-ai-plan/gemini-4-neon")).toBe(42_000);
+  } finally {
+    if (prevStallEnv === undefined) delete process.env.OPENCODE_STALL_MS;
+    else process.env.OPENCODE_STALL_MS = prevStallEnv;
+  }
+});
+
+test("dynamic unsupported-parameter self-healing learns unknown params, retries same model without cooldown, and strips JSON wire body", async () => {
+  const fs = await import("fs");
+  const os = await import("os");
+  const path = await import("path");
+  const { default: plugin, extractUnsupportedParam } = await import("../plugins/auto-failover/index.js");
+  const { applyEffortOption } = await import("../plugins/context-engine/effort-router.mjs");
+  const { providerCapabilities, _clearCapabilitiesCache } = await import("../lib/provider-capabilities.mjs");
+
+  expect(extractUnsupportedParam("Unknown parameter 'reasoningEffort'")).toBe("reasoningEffort");
+  expect(extractUnsupportedParam("Unrecognized request argument supplied: reasoning_effort")).toBe("reasoning_effort");
+  expect(extractUnsupportedParam('{"error":{"message":"reasoningEffort: Extra inputs are not permitted"}}')).toBe("reasoningEffort");
+  expect(extractUnsupportedParam('{"detail":[{"type":"extra_forbidden","loc":["body","customParam"],"msg":"Extra inputs are not permitted"}]}')).toBe("customParam");
+  expect(extractUnsupportedParam("Extra inputs are not permitted: 'customParam'")).toBe("customParam");
+  expect(extractUnsupportedParam("Unsupported parameter: 'effort' is not supported with this model.")).toBe("effort");
+  expect(extractUnsupportedParam("Invalid parameter 'topK'")).toBe("topK");
+  expect(extractUnsupportedParam('Invalid JSON payload received. Unknown name "reasoningEffort": Cannot find field.')).toBe("reasoningEffort");
+  expect(extractUnsupportedParam("Invalid parameter value for temperature: must be between 0 and 2")).toBeNull();
+  expect(extractUnsupportedParam("HTTP 429 Rate limit exceeded")).toBeNull();
+  for (const coreKey of ["model", "messages", "contents", "system", "instructions", "prompt", "tools", "stream"]) {
+    expect(extractUnsupportedParam(`Invalid parameter '${coreKey}'`)).toBeNull();
+    expect(extractUnsupportedParam(`Unsupported parameter '${coreKey}'`)).toBeNull();
+  }
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-badparam-"));
+  const prevConfigDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = dir;
+  try {
+    fs.writeFileSync(path.join(dir, "zenith-config.json"), JSON.stringify({
+      version: 1,
+      routingProfile: "maximum-quality",
+      providers: ["future-ai", "openrouter"],
+      localModels: [],
+      paidModels: ["future-ai/hyper-1"],
+      paidActions: ["fallback"],
+    }));
+    fs.writeFileSync(path.join(dir, "ladders.json"), JSON.stringify({
+      categories: { build: ["openrouter/recursive/flint-v1.1:free"] },
+      meta: { "future-ai/hyper-1": { context: 500_000, reasoning: true } },
+    }));
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), "{}");
+
+    const hooks = new Map();
+    const switched = [];
+    await plugin.setup({
+      session: {
+        hook: (name, fn) => hooks.set(name, fn),
+        switchModel: async (x) => switched.push(x),
+        context: async () => [],
+      },
+    });
+
+    // Attempt 1: future-ai/hyper-1 rejects Unknown parameter 'reasoningEffort'
+    const dec1 = { retry: false, delay: 999 };
+    await hooks.get("retry")({
+      sessionID: "ses_param_heal",
+      agent: "build",
+      attempt: 1,
+      model: { providerID: "future-ai", id: "hyper-1" },
+      error: { status: 400, message: "Unknown parameter 'reasoningEffort'" },
+      decision: dec1,
+    });
+    expect(dec1).toEqual({ retry: true, delay: 0 });
+    expect(switched.length).toBe(0); // stayed on future-ai/hyper-1!
+
+    // Attempt 2: future-ai/hyper-1 rejects Extra inputs are not permitted for 'customParam'
+    const dec2 = { retry: false, delay: 999 };
+    await hooks.get("retry")({
+      sessionID: "ses_param_heal",
+      agent: "build",
+      attempt: 2,
+      model: { providerID: "future-ai", id: "hyper-1" },
+      error: { status: 400, message: "Extra inputs are not permitted: 'customParam'" },
+      decision: dec2,
+    });
+    expect(dec2).toEqual({ retry: true, delay: 0 });
+    expect(switched.length).toBe(0);
+    expect(JSON.parse(fs.readFileSync(path.join(dir, ".cooldown_state.json"), "utf8"))).toEqual({});
+
+    const persisted = JSON.parse(fs.readFileSync(path.join(dir, "state", "unsupported-params.json"), "utf8"));
+    expect(persisted["future-ai"]).toEqual(["reasoningEffort", "customParam"]);
+    expect(persisted["future-ai/hyper-1"]).toEqual(["reasoningEffort", "customParam"]);
+
+    _clearCapabilitiesCache();
+    expect(providerCapabilities("future-ai/hyper-1", dir).unsupportedParams).toEqual(["reasoningEffort", "customParam"]);
+
+    // Even if someone manually injected protected wire keys into unsupported-params.json, http.request NEVER strips them
+    fs.writeFileSync(path.join(dir, "state", "unsupported-params.json"), JSON.stringify({
+      "future-ai": ["reasoningEffort", "customParam", "model", "messages", "tools", "stream"],
+      "future-ai/hyper-1": ["reasoningEffort", "customParam", "model", "messages", "tools", "stream"],
+    }));
+    _clearCapabilitiesCache();
+    expect(providerCapabilities("future-ai/hyper-1", dir).unsupportedParams).toEqual(["reasoningEffort", "customParam"]);
+
+    // In-flight HTTP retry strips both learned params (and snake_case alias) from JSON body while preserving core wire keys
+    const reqEv = {
+      sessionID: "ses_param_heal",
+      model: { providerID: "future-ai", id: "hyper-1" },
+      request: new Request("https://api.future.ai/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "hyper-1", reasoningEffort: "high", reasoning_effort: "high", customParam: 42, messages: [{ role: "user", content: "hi" }], tools: [{ name: "read" }], stream: true }),
+      }),
+    };
+    await hooks.get("http.request")(reqEv);
+    const sanitizedBody = await reqEv.request.json();
+    expect(sanitizedBody).toEqual({ model: "hyper-1", messages: [{ role: "user", content: "hi" }], tools: [{ name: "read" }], stream: true });
+
+    // Next turn: effort-router automatically strips both reasoningEffort and customParam from ev.options
+    const nextTurnEv = {
+      agent: "architect",
+      model: { providerID: "future-ai", id: "hyper-1" },
+      messages: [{ role: "user", content: "Design distributed lock architecture" }],
+      options: { customParam: "legacy", maxTokens: 8192 },
+    };
+    applyEffortOption(nextTurnEv, { configDir: dir });
+    expect(nextTurnEv.options.reasoningEffort).toBeUndefined();
+    expect(nextTurnEv.options.customParam).toBeUndefined();
+    expect(nextTurnEv.options.maxTokens).toBe(8192);
+  } finally {
+    _clearCapabilitiesCache();
+    if (prevConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevConfigDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sessionTokens measures post-compaction active context window (~82k) instead of 4.26M lifetime cumulative sum", async () => {
+  const fs = await import("fs");
+  const os = await import("os");
+  const path = await import("path");
+  const { default: plugin, sessionTokens } = await import("../plugins/auto-failover/index.js");
+
+  // Build a 100-turn session across 3 compactions totaling >4.26M historical tokens
+  const history = [];
+  for (let i = 1; i <= 99; i++) {
+    history.push({ type: "user", id: `u_${i}`, text: `Turn ${i} request` });
+    history.push({
+      type: "assistant",
+      id: `a_${i}`,
+      finish: "stop",
+      tokens: { input: 42_000, output: 1_000, cache: { read: 0, write: 0 } },
+    });
+    if (i === 30 || i === 60 || i === 95) {
+      history.push({
+        type: "compaction",
+        id: `comp_${i}`,
+        status: "completed",
+        summary: `Compaction summary at turn ${i}`,
+        tokens: { input: 160_000, output: 2_400 },
+      });
+    }
+  }
+  // Cancelled/failed compaction after turn 95 must NOT reset the real boundary
+  history.push({
+    type: "compaction",
+    id: "comp_cancelled",
+    status: "failed",
+    error: { type: "aborted", message: "Compaction cancelled" },
+  });
+  // Turn 100 completed step with 82,000 active context tokens (10k uncached + 70.5k cache.read + 1.5k output)
+  history.push({ type: "user", id: "u_100", text: "Final step" });
+  history.push({
+    type: "assistant",
+    id: "a_100_step1",
+    finish: "tool-calls",
+    tokens: { input: 10_000, output: 1_500, reasoning: 300, cache: { read: 70_500, write: 0 } },
+  });
+  // Currently failing step has finish="error" and no tokens
+  history.push({
+    type: "assistant",
+    id: "a_100_err",
+    finish: "error",
+    error: { status: 429, type: "provider.rate-limit", message: "rate limit" },
+  });
+
+  const lifetimeSessionRow = {
+    id: "ses_100_turns",
+    tokens_input: 4_261_384,
+    tokens_cache_read: 10_140_370,
+    tokens: { input: 4_261_384, output: 102_109, cache: { read: 10_140_370, write: 0 } },
+  };
+
+  expect(sessionTokens(history)).toBe(82_000);
+  expect(sessionTokens(history, lifetimeSessionRow)).toBe(82_000);
+  expect(sessionTokens({ messages: history, session: lifetimeSessionRow })).toBe(82_000);
+
+  // Freshly compacted session (0 post-compaction assistant steps yet) also ignores 2.57M lifetime tokens
+  const freshlyCompacted = [
+    ...history.slice(0, 40),
+    { type: "compaction", id: "comp_fresh", status: "completed", summary: "Short summary", tokens: { input: 190_000, output: 2_100 } },
+    { type: "user", id: "u_after", text: "continue" },
+    { type: "assistant", id: "a_after_err", finish: "error" },
+  ];
+  const freshTok = sessionTokens(freshlyCompacted, { tokens: { input: 2_569_785 } });
+  expect(freshTok).toBeLessThan(5_000);
+
+  // End-to-end retry hook: switching to a 262k-window model (safeThreshold = 157,286) must NOT trigger fake compaction!
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-tokens-"));
+  const prevConfigDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = dir;
+  try {
+    fs.writeFileSync(path.join(dir, "zenith-config.json"), JSON.stringify({
+      version: 1,
+      routingProfile: "free-only",
+      providers: ["openrouter", "nvidia"],
+      localModels: [],
+      paidModels: [],
+      paidActions: [],
+    }));
+    fs.writeFileSync(path.join(dir, "ladders.json"), JSON.stringify({
+      categories: { build: ["nvidia/poolside/laguna-xs-2.1", "openrouter/recursive/flint-v1.1:free"] },
+      meta: { "openrouter/recursive/flint-v1.1:free": { context: 262_144 } },
+    }));
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), "{}");
+
+    const hooks = new Map();
+    const compacted = [];
+    const switched = [];
+    await plugin.setup({
+      session: {
+        hook: (name, fn) => hooks.set(name, fn),
+        compact: async (x) => compacted.push(x),
+        switchModel: async (x) => switched.push(x),
+        get: async () => lifetimeSessionRow,
+        context: async () => history,
+      },
+    });
+
+    const dec = { retry: false, delay: 999 };
+    await hooks.get("retry")({
+      sessionID: "ses_100_turns",
+      agent: "build",
+      attempt: 1,
+      model: { providerID: "nvidia", id: "poolside/laguna-xs-2.1" },
+      error: { status: 429, type: "provider.rate-limit", message: "rate limit" },
+      decision: dec,
+    });
+    expect(switched.length).toBe(1);
+    expect(switched[0].model).toEqual({ providerID: "openrouter", id: "recursive/flint-v1.1:free" });
+    expect(compacted.length).toBe(0); // 82,000 <= 157,286 -> zero fake compaction!
+  } finally {
+    if (prevConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+    else process.env.OPENCODE_CONFIG_DIR = prevConfigDir;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("smart strong-model retry & capped-free protection: attempt 1 retries Gemini 4 Neon, and forced failover never picks capped opencode/*-free", async () => {
+  const fs = await import("fs");
+  const os = await import("os");
+  const path = await import("path");
+  const { default: plugin, opencodeFreeCapped } = await import("../plugins/auto-failover/index.js");
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "af-neon-cap-"));
+  const prevConfigDir = process.env.OPENCODE_CONFIG_DIR;
+  process.env.OPENCODE_CONFIG_DIR = dir;
+  try {
+    fs.mkdirSync(path.join(dir, "state"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "zenith-config.json"), JSON.stringify({
+      version: 1,
+      routingProfile: "maximum-quality",
+      providers: ["opencode", "openrouter", "nvidia", "google-ai-plan"],
+      localModels: [],
+      paidModels: ["google-ai-plan/gemini-4-neon"],
+      paidActions: ["fallback"],
+    }));
+    fs.writeFileSync(path.join(dir, "ladders.json"), JSON.stringify({
+      categories: {
+        build: [
+          "opencode/muse-ember-1.1-free",
+          "opencode/mimo-v2.6-flash-free",
+          "openrouter/recursive/flint-v1.1:free",
+        ],
+      },
+      paid: { categories: { build: ["google-ai-plan/gemini-4-neon"] } },
+    }));
+    // Active OpenCode Go subscription in state/subscription.json marks opencode/*-free capped
+    const now = Date.now();
+    fs.writeFileSync(path.join(dir, "state", "subscription.json"), JSON.stringify({
+      checked: now - 5_000,
+      models: ["opencode-go/kimi-k3.1-pro"],
+      meters: [
+        { name: "rolling", percent: 15, resetsAt: now + 3600_000, limited: false },
+        { name: "weekly", percent: 100, resetsAt: now + 86400_000, limited: true },
+        { name: "monthly", percent: 50, resetsAt: now + 86400_000, limited: false },
+      ],
+      workspace: "ws_hash",
+    }));
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), "{}");
+
+    expect(opencodeFreeCapped({ now, configDir: dir })).toBe(true);
+
+    const hooks = new Map();
+    const switched = [];
+    await plugin.setup({
+      session: {
+        hook: (name, fn) => hooks.set(name, fn),
+        switchModel: async (x) => switched.push(x),
+        context: async () => [],
+      },
+    });
+
+    // 1. Attempt 1 transient stream stall / network blip on google-ai-plan/gemini-4-neon retries Neon once!
+    const dec1 = { retry: false, delay: 0 };
+    await hooks.get("retry")({
+      sessionID: "ses_neon_blip",
+      agent: "build",
+      attempt: 1,
+      model: { providerID: "google-ai-plan", id: "gemini-4-neon" },
+      error: { status: 503, message: "Service temporarily unavailable / upstream timeout" },
+      decision: dec1,
+    });
+    expect(dec1.retry).toBe(true);
+    expect(dec1.delay).toBe(1000);
+    expect(switched.length).toBe(0); // stayed on gemini-4-neon!
+
+    // 2. Attempt 2 persistent stall/failure forces failover — opencode/muse-ember-1.1-free MUST NEVER be selected!
+    const dec2 = { retry: false, delay: 999 };
+    await hooks.get("retry")({
+      sessionID: "ses_neon_blip",
+      agent: "build",
+      attempt: 2,
+      model: { providerID: "google-ai-plan", id: "gemini-4-neon" },
+      error: { status: 200, message: "stream idle timeout: no output for 360 s" },
+      decision: dec2,
+    });
+    expect(dec2.retry).toBe(true);
+    expect(switched.length).toBe(1);
+    expect(switched[0].model.providerID).not.toBe("opencode");
+    expect(switched[0].model).toEqual({ providerID: "openrouter", id: "recursive/flint-v1.1:free" });
+
+    // 3. Also verify cooldown-ledger free-cap detection when subscription.json is absent
+    fs.rmSync(path.join(dir, "state", "subscription.json"), { force: true });
+    fs.writeFileSync(path.join(dir, ".cooldown_state.json"), JSON.stringify({
+      "opencode/hy4-flash-free": {
+        cooldown_until: now / 1000 + 1800,
+        last_error: "account limit",
+      },
+    }));
+    expect(opencodeFreeCapped({ now, configDir: dir })).toBe(true);
+  } finally {
     if (prevConfigDir === undefined) delete process.env.OPENCODE_CONFIG_DIR;
     else process.env.OPENCODE_CONFIG_DIR = prevConfigDir;
     fs.rmSync(dir, { recursive: true, force: true });

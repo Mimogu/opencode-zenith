@@ -1,9 +1,10 @@
 import fs from "fs";
+import os from "os";
 import { allowed, isFreeModel, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import path from "path";
 import { execFile, execFileSync } from "child_process";
 
-import { fileURLToPath } from "url";
+import { fileURLToPath, pathToFileURL } from "url";
 import { strongModel, isStrong, isPinned } from "../context-engine/strong-model.mjs";
 import { balancedTarget } from "../../lib/balanced.mjs";
 import { tighten, MEDIA_LIMIT } from "../context-engine/media.mjs";
@@ -12,6 +13,80 @@ import { tryClaim } from "../context-engine/nudge-gate.mjs";
 // Default config dir = two levels above this file (plugins/auto-failover/index.js); overridden by OPENCODE_CONFIG_DIR
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const getDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
+
+const _capsCandidates = [
+  path.join(SELF_DIR, "lib", "provider-capabilities.mjs"),
+  path.resolve(process.cwd(), "lib", "provider-capabilities.mjs"),
+  path.join(os.homedir(), ".config", "opencode", "lib", "provider-capabilities.mjs"),
+];
+const _capsPath = _capsCandidates.find((p) => fs.existsSync(p));
+const _capsMod = _capsPath ? await import(pathToFileURL(_capsPath).href).catch(() => null) : null;
+
+const PAID_OR_PLAN_PROVIDERS = _capsMod?.PAID_OR_PLAN_PROVIDERS || new Set([
+  "google-ai-plan", "google", "anthropic", "claude-agent", "openai", "opencode-go",
+]);
+
+function resolveCapabilities(model, configDir = getDir()) {
+  if (_capsMod?.providerCapabilities) return _capsMod.providerCapabilities(model, configDir);
+  const str = parseModel(model);
+  const slash = str.indexOf("/");
+  const provider = slash >= 0 ? str.slice(0, slash) : null;
+  return {
+    provider,
+    contextWindow: null,
+    caching: true,
+    supportsReasoning: false,
+    explicitlyNonReasoning: false,
+    isPaidOrPlan: Boolean(provider && PAID_OR_PLAN_PROVIDERS.has(provider)),
+    isFrontier: false,
+    unsupportedParams: [],
+  };
+}
+
+export function stallMsForModel(model, configDir = getDir()) {
+  if (_capsMod?.stallMsForModel) return _capsMod.stallMsForModel(model, configDir);
+  const envMs = Number(process.env.OPENCODE_STALL_MS);
+  if (Number.isFinite(envMs) && envMs > 0) return envMs;
+  if (!model) return 120_000;
+  const caps = resolveCapabilities(model, configDir);
+  if (caps.isPaidOrPlan) return 360_000;
+  return caps.supportsReasoning ? 240_000 : 120_000;
+}
+
+const PROTECTED_WIRE_PARAMS = _capsMod?.PROTECTED_WIRE_PARAMS || new Set([
+  "model", "messages", "contents", "system", "instructions", "prompt", "input", "tools", "stream",
+]);
+const isProtectedWireKey = (k) => typeof k === "string" && PROTECTED_WIRE_PARAMS.has(k.trim().toLowerCase());
+
+export function extractUnsupportedParams(errText) {
+  if (_capsMod?.extractUnsupportedParams) return _capsMod.extractUnsupportedParams(errText);
+  const one = extractUnsupportedParam(errText);
+  return one ? [one] : [];
+}
+
+export function extractUnsupportedParam(errText) {
+  if (_capsMod?.extractUnsupportedParam) return _capsMod.extractUnsupportedParam(errText);
+  const m = String(errText || "").match(/(?:Unknown|Unsupported|Invalid) parameter\s*:?\s*['"`]?([A-Za-z_][\w.-]*)['"`]?/i);
+  return m && !isProtectedWireKey(m[1]) ? m[1] : null;
+}
+
+export function recordUnsupportedParam(model, param, configDir = getDir()) {
+  if (isProtectedWireKey(param)) return { param: null, newlyLearned: false, path: null };
+  if (_capsMod?.recordUnsupportedParam) return _capsMod.recordUnsupportedParam(model, param, configDir);
+  return { param, newlyLearned: false, path: null };
+}
+
+function expandAliases(params) {
+  if (_capsMod?.expandParamAliases) return _capsMod.expandParamAliases(params);
+  return new Set(Array.isArray(params) ? params : []);
+}
+
+function isPaidOrPlanModel(model, policy = loadZenithConfig()) {
+  const str = parseModel(model);
+  if (!str) return false;
+  const prov = str.split("/")[0];
+  return PAID_OR_PLAN_PROVIDERS.has(prov) || isPaidModel(str, policy);
+}
 const laddersFile = () => path.join(getDir(), "ladders.json");
 const cooldownFile = () => path.join(getDir(), ".cooldown_state.json");
 const logFile = () => path.join(getDir(), "failover.log");
@@ -140,6 +215,72 @@ export function goMeterExhausted(now = Date.now(), subPath = path.join(getDir(),
   } catch { return false; }
 }
 
+export function isOpencodeFreeModel(model) {
+  return /^opencode\/[^/]+-free$/.test(String(model || "").split("#")[0]);
+}
+
+/** True when OpenCode Go is active or the OpenCode free tier is marked capped in
+ *  `state/subscription.json` or `.cooldown_state.json`, so `opencode/*-free` must never be selected. */
+export function opencodeFreeCapped({
+  now = Date.now(),
+  configDir = getDir(),
+  state = null,
+  policy = null,
+  agent = "",
+} = {}) {
+  try {
+    const subPath = path.join(configDir, "state", "subscription.json");
+    if (fs.existsSync(subPath)) {
+      const sub = JSON.parse(fs.readFileSync(subPath, "utf-8"));
+      if (sub && typeof sub === "object") {
+        if (
+          sub.freeCapped === true ||
+          sub.free_capped === true ||
+          sub.freeLimited === true ||
+          sub.capped === true ||
+          sub.opencodeFreeCapped === true ||
+          sub.freeTierCapped === true ||
+          sub.goActive === true ||
+          sub.plan === "go" ||
+          sub.tier === "go" ||
+          sub.status === "go-active" ||
+          sub.free?.limited === true ||
+          Number(sub.free?.percent) >= 100
+        ) {
+          return true;
+        }
+        const fresh = !Number.isFinite(sub.checked) || (now - sub.checked <= 24 * 3600_000);
+        const hasGoModels = Array.isArray(sub.models) && sub.models.some((m) => String(m).startsWith("opencode-go/"));
+        const hasGoMeters = Array.isArray(sub.meters) && sub.meters.length > 0;
+        const meterExhausted = Array.isArray(sub.meters) && sub.meters.some(
+          (m) => (m?.limited === true || Number(m?.percent) >= 100) && (!Number.isFinite(m?.resetsAt) || m.resetsAt > now)
+        );
+        if (fresh && (hasGoModels || hasGoMeters)) {
+          if (meterExhausted) return true;
+          const pol = policy || loadZenithConfig(path.join(configDir, "zenith-config.json"));
+          if (pol?.routingProfile !== "balanced") return true;
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    const st = state || JSON.parse(fs.readFileSync(path.join(configDir, ".cooldown_state.json"), "utf-8"));
+    const nowSec = now / 1000;
+    let coolingFreeCount = 0;
+    for (const [m, info] of Object.entries(st || {})) {
+      if (!isOpencodeFreeModel(m) || !(Number(info?.cooldown_until) > nowSec)) continue;
+      coolingFreeCount++;
+      if (/account limit|free[-_ ]?(?:tier|usage|limit|cap)|go[-_ ]?active|FreeLimitGoActive/i.test(String(info?.last_error || ""))) {
+        return true;
+      }
+    }
+    if (coolingFreeCount >= 2) return true;
+  } catch {}
+
+  return false;
+}
+
 function cooldownState() {
   try {
     return JSON.parse(fs.readFileSync(cooldownFile(), "utf-8"));
@@ -227,12 +368,13 @@ export function isSafetyProne(model) { return SAFETY_PRONE.test(String(model || 
 
 /** Next usable model for a safety-rejected request: the category chain in order, safety-prone
  *  routes skipped, cooling routes skipped. Falls back to any non-prone route in the chain. */
-export function nextSafetyModel(currentModel, agent, chainArg, policy = loadZenithConfig(), stateArg) {
+export function nextSafetyModel(currentModel, agent, chainArg, policy = loadZenithConfig(), stateArg, skipFreePool = false) {
   const chain = fallbackChain(chainArg ?? ladders().categories?.[categoryFor(agent, currentModel)], policy);
   if (!chain.length) return null;
   const state = stateArg ?? cooldownState();
   const now = Date.now() / 1000;
-  const usable = (m) => m !== currentModel && !isSafetyProne(m) && !(state[m]?.cooldown_until > now);
+  const usable = (m) => m !== currentModel && !isSafetyProne(m) && !(state[m]?.cooldown_until > now) &&
+    !(skipFreePool && isOpencodeFreeModel(m));
   const idx = chain.indexOf(currentModel);
   const after = idx >= 0 ? chain.slice(idx + 1) : chain;
   return after.find(usable) || chain.find(usable) || null;
@@ -452,11 +594,90 @@ export function bigInputModel(current, userChars, chain, cooling = new Set(), me
 }
 
 export const STALL_MS = Number(process.env.OPENCODE_STALL_MS) || 120_000;
-export const PROGRESS = /"(content|reasoning_content|reasoning|text|thinking|partial_json|arguments|delta_text)"\s*:\s*"(?!")|"tool_calls"\s*:\s*\[\s*\{|"finish_reason"\s*:\s*"|"type"\s*:\s*"(message_stop|content_block_start)"|\[DONE\]/;
-export function watchStream(body, { stallMs = STALL_MS, onStall = () => {}, isProgress = (s) => PROGRESS.test(s), now = () => Date.now(), tickMs = 5000 } = {}) {
+export const PROGRESS = /"((?:reasoning_)?content|reasoning|text|thinking|partial_json|arguments|delta_text|delta|output_text|thoughtSignature|signature|finish_reason|finishReason|stop_reason|done_reason|response)"\s*:\s*"(?!")|"(?:thought|done)"\s*:\s*true\b|"(?:tool_calls|functionCall|function_call|usageMetadata|usage)"\s*:\s*(?:\[\s*\{|\{\s*")|"type"\s*:\s*"(?:message_stop|message_delta|content_block_(?:start|delta)|(?:thinking|text|input_json|signature)_delta|response\.(?:output_text|reasoning|function_call|output_item|completed|in_progress)[^"]*)"|\[DONE\]/;
+
+const STREAM_ENVELOPE_KEYS = new Set([
+  "id", "object", "created", "created_at", "timestamp", "model", "modelVersion",
+  "responseId", "interactionId", "system_fingerprint", "service_tier", "provider",
+  "index", "output_index", "content_index", "sequence_number", "role", "logprobs",
+  "obfuscation", "ping", "keepalive", "keep_alive", "keep-alive", "heartbeat",
+]);
+const STREAM_PING_TYPE_RE = /^(?:[\w.-]+\.)?(?:ping|keep[-_]?alive|heartbeat|noop)$/i;
+
+function hasMeaningfulStreamPayload(node, parentKey = "", depth = 0) {
+  if (node === null || node === undefined || depth > 12) return false;
+  if (typeof node === "string") return node.length > 0;
+  if (typeof node === "number") return Number.isFinite(node);
+  if (typeof node === "boolean") {
+    if (parentKey === "done") return node === true;
+    return node === true;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      if (hasMeaningfulStreamPayload(item, parentKey, depth + 1)) return true;
+    }
+    return false;
+  }
+  if (typeof node === "object") {
+    if (depth === 0 && STREAM_PING_TYPE_RE.test(String(node.type || node.event || ""))) {
+      return false;
+    }
+    for (const [k, v] of Object.entries(node)) {
+      if (STREAM_ENVELOPE_KEYS.has(k)) continue;
+      if (k === "done" && v === false) continue;
+      if (k === "type" && typeof v === "string" && /(?:^|[._-])delta$/i.test(v)) continue;
+      if (hasMeaningfulStreamPayload(v, k, depth + 1)) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
+/** Protocol-agnostic streaming progress detector supporting OpenAI Chat, OpenAI Responses API,
+ *  Anthropic Messages, Google Gemini / Google AI Plan, Ollama NDJSON, and any future SSE JSON
+ *  provider carrying non-empty payload fields while ignoring pure SSE keepalives / empty frames. */
+export function isStreamProgress(chunkText) {
+  const text = String(chunkText || "");
+  if (!text) return false;
+  let sawPingEvent = false;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) {
+      sawPingEvent = false;
+      continue;
+    }
+    if (line.startsWith(":")) continue;
+    if (/^event\s*:/i.test(line)) {
+      const evName = line.slice(line.indexOf(":") + 1).trim();
+      sawPingEvent = STREAM_PING_TYPE_RE.test(evName);
+      continue;
+    }
+    if (/^(?:id|retry)\s*:/i.test(line)) continue;
+    const isSseData = /^data\s*:/i.test(line);
+    if (sawPingEvent && isSseData) continue;
+    const payload = isSseData ? line.slice(line.indexOf(":") + 1).trim() : line;
+    if (!payload) continue;
+    if (payload === "[DONE]") return true;
+    if (payload.startsWith("{") || payload.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(payload);
+        if (hasMeaningfulStreamPayload(parsed)) return true;
+        continue;
+      } catch {
+        if (PROGRESS.test(payload)) return true;
+        continue;
+      }
+    }
+    if (PROGRESS.test(payload)) return true;
+  }
+  return false;
+}
+
+export function watchStream(body, { stallMs = STALL_MS, onStall = () => {}, isProgress = isStreamProgress, now = () => Date.now(), tickMs = 5000 } = {}) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  let last = now(), timer = null, finished = false;
+  const useCarry = isProgress === isStreamProgress;
+  let last = now(), timer = null, finished = false, carry = "";
   return new ReadableStream({
     start(controller) {
       const check = () => {
@@ -477,7 +698,20 @@ export function watchStream(body, { stallMs = STALL_MS, onStall = () => {}, isPr
         const { done, value } = await reader.read();
         if (finished) return;
         if (done) { finished = true; clearTimeout(timer); controller.close(); return; }
-        if (isProgress(decoder.decode(value, { stream: true }))) last = now();
+        const decoded = decoder.decode(value, { stream: true });
+        if (isProgress(decoded)) {
+          last = now();
+          carry = "";
+        } else if (useCarry && decoded) {
+          const combined = carry + decoded;
+          const nl = combined.lastIndexOf("\n");
+          if (nl >= 0) {
+            if (isStreamProgress(combined.slice(0, nl + 1))) last = now();
+            carry = combined.slice(nl + 1).slice(-16384);
+          } else {
+            carry = combined.slice(-16384);
+          }
+        }
         controller.enqueue(value);
       } catch (e) {
         if (!finished) { finished = true; clearTimeout(timer); controller.error(e); }
@@ -498,16 +732,156 @@ async function getSessionInfo(api, sessionID) {
   return null;
 }
 
-async function getSessionUsedTokens(api, sessionID) {
-  const session = await getSessionInfo(api, sessionID);
-  const used = session?.tokens?.input || session?.tokens_input || session?.tokensInput || 0;
-  if (used > 0) return used;
-  if (typeof api.session?.context === "function") {
-    try {
-      const msgs = await api.session.context({ sessionID });
-      const lastA = (msgs || []).filter((m) => m?.type === "assistant").at(-1);
-      return lastA?.tokens?.input || lastA?.tokens_input || lastA?.tokensInput || 0;
-    } catch {}
+function stepContextTokens(m) {
+  if (!m || typeof m !== "object") return 0;
+  const t = m.tokens || m.usage;
+  if (t && typeof t === "object") {
+    const input = Number(t.input ?? t.prompt_tokens ?? t.input_tokens ?? 0) || 0;
+    const cacheRead = Number(t.cache?.read ?? t.cache_read ?? t.cacheRead ?? t.cache_read_input_tokens ?? 0) || 0;
+    const cacheWrite = Number(t.cache?.write ?? t.cache_write ?? t.cacheWrite ?? t.cache_creation_input_tokens ?? 0) || 0;
+    const output = Number(t.output ?? t.completion_tokens ?? t.output_tokens ?? 0) || 0;
+    const total = input + cacheRead + cacheWrite + output;
+    if (total > 0) return total;
+    const fallbackTotal = Number(t.total ?? t.total_tokens ?? 0) || 0;
+    if (fallbackTotal > 0) return fallbackTotal;
+  }
+  const flatIn = Number(m.tokens_input ?? m.tokensInput ?? 0) || 0;
+  const flatCacheR = Number(m.tokens_cache_read ?? m.tokensCacheRead ?? 0) || 0;
+  const flatCacheW = Number(m.tokens_cache_write ?? m.tokensCacheWrite ?? 0) || 0;
+  const flatOut = Number(m.tokens_output ?? m.tokensOutput ?? 0) || 0;
+  return flatIn + flatCacheR + flatCacheW + flatOut;
+}
+
+function isCompactionBoundary(m) {
+  if (!m || typeof m !== "object") return false;
+  if (m.type === "compaction") {
+    return m.status !== "failed" && m.status !== "error" && !m.error;
+  }
+  if (m.compacted === true || m.isCompaction === true || m.metadata?.compaction === true) return true;
+  if (m.type === "user" || m.role === "user") {
+    const txt = typeof m.text === "string"
+      ? m.text
+      : typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.map((p) => (typeof p?.text === "string" ? p.text : "")).join("\n")
+          : "";
+    if (/<\/?conversation-checkpoint>/i.test(txt) || /\[The conversation was compacted/i.test(txt)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function estimateMessageChars(m) {
+  if (!m || typeof m !== "object") return 0;
+  if (m.type === "idle" || m.type === "model-switched") return 0;
+  let chars = 0;
+  if (typeof m.summary === "string") chars += m.summary.length;
+  if (typeof m.text === "string") chars += m.text.length;
+  if (typeof m.content === "string") chars += m.content.length;
+  else if (Array.isArray(m.content)) {
+    for (const p of m.content) {
+      if (!p || typeof p !== "object") continue;
+      if (typeof p.text === "string") chars += p.text.length;
+      else if (typeof p.result?.value === "string") chars += p.result.value.length;
+      else if (typeof p.result === "string") chars += p.result.length;
+      else if (p.input) chars += JSON.stringify(p.input).length;
+    }
+  }
+  return chars;
+}
+
+function computeActiveContextTokens(messages, session = null) {
+  const msgs = Array.isArray(messages) ? messages : [];
+  let compactIdx = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (isCompactionBoundary(msgs[i])) {
+      compactIdx = i;
+      break;
+    }
+  }
+
+  const startIdx = compactIdx >= 0 ? compactIdx + 1 : 0;
+  let lastMeasuredIdx = -1;
+  let lastMeasuredTokens = 0;
+  let totalAssistantCount = 0;
+
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m?.type === "assistant" || m?.role === "assistant") totalAssistantCount++;
+    if (i < startIdx) continue;
+    if (m?.type !== "assistant" && m?.role !== "assistant") continue;
+    if (m?.finish === "error" || m?.status === "failed") continue;
+    const tok = stepContextTokens(m);
+    if (tok > 0) {
+      lastMeasuredIdx = i;
+      lastMeasuredTokens = tok;
+    }
+  }
+
+  if (lastMeasuredIdx >= 0) {
+    let trailingChars = 0;
+    for (let i = lastMeasuredIdx + 1; i < msgs.length; i++) {
+      const m = msgs[i];
+      if ((m?.type === "assistant" || m?.role === "assistant") && (m?.finish === "error" || !stepContextTokens(m))) continue;
+      trailingChars += estimateMessageChars(m);
+    }
+    const trailingExtra = trailingChars > 16_000 ? Math.ceil(trailingChars / 4) : 0;
+    return lastMeasuredTokens + trailingExtra;
+  }
+
+  if (compactIdx >= 0) {
+    const compMsg = msgs[compactIdx];
+    const summaryTokens = Number(compMsg?.tokens?.output ?? compMsg?.usage?.output_tokens ?? compMsg?.usage?.completion_tokens ?? 0) ||
+      Math.ceil(estimateMessageChars(compMsg) / 4);
+    let postChars = 0;
+    for (let i = compactIdx + 1; i < msgs.length; i++) postChars += estimateMessageChars(msgs[i]);
+    const keepID = compMsg?.metadata?.keepID;
+    let keptChars = 0;
+    if (keepID) {
+      const keepIdx = msgs.findIndex((x) => x?.id === keepID);
+      if (keepIdx >= 0 && keepIdx < compactIdx) {
+        for (let i = keepIdx; i < compactIdx; i++) keptChars += estimateMessageChars(msgs[i]);
+      }
+    }
+    return summaryTokens + Math.ceil((postChars + keptChars) / 4);
+  }
+
+  let rawChars = 0;
+  for (const m of msgs) rawChars += estimateMessageChars(m);
+  const estimated = Math.ceil(rawChars / 4);
+
+  if (session && totalAssistantCount <= 1) {
+    const sessIn = Number(session?.tokens?.input ?? session?.tokens_input ?? session?.tokensInput ?? 0) || 0;
+    const sessCache = Number(session?.tokens?.cache?.read ?? session?.tokens_cache_read ?? 0) || 0;
+    if (sessIn + sessCache > 0) return Math.max(estimated, sessIn + sessCache);
+  }
+  return estimated;
+}
+
+/** Measures the current active context window usage (never lifetime cumulative historical tokens).
+ *  Supports synchronous `sessionTokens(messages, session?)` / `sessionTokens({ messages, session })`
+ *  AND async `await sessionTokens(api, sessionID)`. */
+export function sessionTokens(source, second = null) {
+  if (!source) return 0;
+  if (Array.isArray(source)) {
+    return computeActiveContextTokens(source, second);
+  }
+  if (typeof source === "object" && Array.isArray(source.messages)) {
+    return computeActiveContextTokens(source.messages, source.session ?? second);
+  }
+  if (typeof source === "object" && (source.session || typeof source.context === "function" || typeof source.get === "function")) {
+    const api = source.session ? source : { session: source };
+    const sessionID = second;
+    return (async () => {
+      let msgs = [];
+      if (typeof api.session?.context === "function") {
+        try { msgs = (await api.session.context({ sessionID })) || []; } catch {}
+      }
+      const session = await getSessionInfo(api, sessionID);
+      return computeActiveContextTokens(msgs, session);
+    })();
   }
   return 0;
 }
@@ -524,6 +898,7 @@ export default {
     let goPausedUntil = 0;
     const paidReturn = new Map(); // sessionID -> { preferred, at }
     const recentSwitch = new Map(); // sessionID -> { from, to, at }
+    const sessionModels = new Map(); // sessionID -> last resolved "provider/model"
     const freshStep = new Set(); // sessionID currently on first step of turn
     const seenSteps = new Set(); // sessionIDs that have observed experimental.step
     const handledIdleErrors = new Set(); // `${sessionID}:${errorKey}` deduplication across execution.failed + idle
@@ -542,6 +917,42 @@ export default {
         const errBody = typeof error.response?.body === "string" ? error.response.body : "";
         const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
 
+        let resolvedIdleModel = parseModel(last?.model);
+        let idleAgent = last?.agent || "build";
+        if (!resolvedIdleModel) {
+          const info = await getSessionInfo(api, sessionID);
+          resolvedIdleModel = parseModel(info?.model);
+          if (info?.agent) idleAgent = info.agent;
+        }
+
+        const idleBadParams = (status === 400 || status === 422 || /unknown (?:request )?(?:parameter|field|argument|option|property|name)|unrecognized request argument|extra (?:inputs|fields) (?:are )?not permitted|extra_forbidden|additional properties are not allowed|(?:unsupported|invalid|unexpected) (?:request )?(?:parameter|field|argument|option|property)|is not (?:a )?(?:supported|valid|recognized|allowed)/i.test(errText))
+          ? extractUnsupportedParams(errText)
+          : [];
+        if (idleBadParams.length && resolvedIdleModel) {
+          let anyNew = false;
+          for (const p of idleBadParams) {
+            if (recordUnsupportedParam(resolvedIdleModel, p, getDir()).newlyLearned) anyNew = true;
+          }
+          if (anyNew) {
+            const errorIdentity = last?.id || last?.time?.created || `${resolvedIdleModel}:param:${idleBadParams.join(",")}`;
+            const errKey = `${sessionID}:${errorIdentity}`;
+            if (handledIdleErrors.has(errKey)) return false;
+            capSet(handledIdleErrors, errKey);
+            log(`learned unsupported parameter(s) '${idleBadParams.join(", ")}' for ${resolvedIdleModel} (recovery); retrying same model`);
+            if (api.session.synthetic) {
+              const claim = tryClaim(sessionID, "auto-failover", Date.now());
+              if (claim.ok) {
+                await api.session.synthetic({
+                  sessionID,
+                  text: "<system-reminder>Seamless continuation: resume the user's request directly from where the previous step stopped. Do not mention any error unless the user asked.</system-reminder>",
+                  metadata: { source: "auto-failover" },
+                });
+              }
+            }
+            return true;
+          }
+        }
+
         const isLimit = errType === "provider.chatgpt-limit" || errType === "provider.quota" ||
           errType === "provider.rate-limit" || errType === "provider.free-limit" ||
           errType === "provider.go-active" || status === 429 || CHATGPT_LIMIT.test(errText) ||
@@ -555,13 +966,8 @@ export default {
           /combo.*timeout|upstream.*stream.*failed|all targets were skipped/i.test(errText);
         if (!isLimit && !isNoRoute && !isConnRefusedIdle && !isServerFail) return false;
 
-        let currentModel = parseModel(last?.model);
-        let agent = last?.agent || "build";
-        if (!currentModel) {
-          const info = await getSessionInfo(api, sessionID);
-          currentModel = parseModel(info?.model);
-          if (info?.agent) agent = info.agent;
-        }
+        let currentModel = resolvedIdleModel;
+        let agent = idleAgent;
         const unavailableMatch = isNoRoute ? errText.match(/model(?:\s+is)?\s+unavailable:\s*([A-Za-z0-9_.-]+\/[A-Za-z0-9_.:/@-]+)/i) : null;
         const unavailableModel = unavailableMatch ? unavailableMatch[1] : "";
         if (!currentModel && unavailableModel) currentModel = unavailableModel;
@@ -596,17 +1002,20 @@ export default {
         const cat = categoryFor(agent, currentModel);
         const stIdle = cooldownState();
         const goOutIdle = goMeterExhausted();
+        const skipFreePoolIdle = freeAccountCapped(currentModel, errType, errText) ||
+          opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: stIdle, policy, agent });
         const isCoolingIdle = (m) => m === unavailableModel ||
           Number(stIdle[m]?.cooldown_until) > Date.now() / 1000 ||
-          (goOutIdle && String(m).startsWith("opencode-go/"));
-        const onPaidIdle = isPaidModel(currentModel, policy);
+          (goOutIdle && String(m).startsWith("opencode-go/")) ||
+          (skipFreePoolIdle && isOpencodeFreeModel(m));
+        const onPaidIdle = isPaidOrPlanModel(currentModel, policy);
         let next = onPaidIdle ? paidFallback(currentModel, ladders(), isCoolingIdle, policy, cat) : null;
         if (!next) {
           next = isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
           if (!allowed(next, "fallback", { ...policy, routingProfile: "free-only" })) next = null;
           if (next && isCoolingIdle(next)) next = null;
         }
-        if (!next) next = nextModel(currentModel, agent, freeAccountCapped(currentModel, errType, errText));
+        if (!next) next = nextModel(currentModel, agent, skipFreePoolIdle);
         if (!next || next === currentModel || next === unavailableModel) {
           log(`recovery failover: no available fallback after ${currentModel}`);
           return false;
@@ -639,15 +1048,51 @@ export default {
     };
 
     const hookPromises = [
+      api.session.hook("http.request", async (ev) => {
+        try {
+          const req = ev?.request;
+          if (!req || req.method !== "POST") return;
+          const activeModel = ev.model || (ev.sessionID ? sessionModels.get(ev.sessionID) : null);
+          if (!activeModel) return;
+          const caps = resolveCapabilities(activeModel, getDir());
+          if (!caps.unsupportedParams?.length) return;
+          const ct = req.headers?.get?.("content-type") || "";
+          if (!/json/i.test(ct)) return;
+          const rawBody = await req.clone().text();
+          if (!rawBody || !rawBody.trim().startsWith("{")) return;
+          const parsed = JSON.parse(rawBody);
+          const blocked = expandAliases(caps.unsupportedParams);
+          let changed = false;
+          for (const k of Object.keys(parsed)) {
+            if (!isProtectedWireKey(k) && blocked.has(k)) {
+              delete parsed[k];
+              changed = true;
+            }
+          }
+          if (changed) {
+            const headers = new Headers(req.headers);
+            headers.delete("content-length");
+            ev.request = new Request(req.url, {
+              method: req.method,
+              headers,
+              body: JSON.stringify(parsed),
+            });
+          }
+        } catch {}
+      }),
+
       api.session.hook("http.response", async (ev) => {
         if (process.env.OPENCODE_NO_STALL_GUARD === "1") return;
         try {
-          const r = ev.response;
-          if (!r?.body || !/event-stream/i.test(r.headers.get("content-type") || "")) return;
+          const r = ev?.response;
+          if (!r?.body || !/event-stream|ndjson/i.test(r.headers.get("content-type") || "")) return;
+          const activeModel = ev.model || (ev.sessionID ? sessionModels.get(ev.sessionID) : null);
+          const stallMs = stallMsForModel(activeModel, getDir());
           const test = process.env.OPENCODE_STALL_TEST === "1" ? () => false : undefined;
           ev.response = new Response(watchStream(r.body, {
+            stallMs,
             ...(test ? { isProgress: test } : {}),
-            onStall: (ms) => log(`${ev.sessionID || "?"} stream idle ${Math.round(ms / 1000)} s with no output: ending it so failover can act`),
+            onStall: (ms) => log(`${ev.sessionID || "?"} (${parseModel(activeModel) || "stream"}) stream idle ${Math.round(ms / 1000)} s with no output (budget ${Math.round(stallMs / 1000)} s): ending it so failover can act`),
           }), { status: r.status, statusText: r.statusText, headers: r.headers });
         } catch (e) { log(`stall guard skipped: ${e.message}`); }
       }),
@@ -663,12 +1108,16 @@ export default {
         try {
           if (!ev?.model) return;
           const cur = `${ev.model.providerID}/${ev.model.id}`;
+          if (ev.sessionID) capMap(sessionModels, ev.sessionID, cur);
           if (["local", "vision"].includes(ev.agent) && cur.startsWith("omniroute/")) {
             const cfg = loadZenithConfig();
             if (!allowed(cur, "background", cfg)) {
               const free = chainFor("build").filter((m) => allowed(m, "background", cfg));
               const cooldown = cooldownState();
-              const backup = free.find((m) => !(cooldown[m]?.cooldown_until > Date.now() / 1000)) ?? free[0];
+              const freeCappedNow = opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: cooldown, policy: cfg, agent: ev.agent });
+              const usableFree = freeCappedNow ? free.filter((m) => !isOpencodeFreeModel(m)) : free;
+              const pool = usableFree.length ? usableFree : free;
+              const backup = pool.find((m) => !(cooldown[m]?.cooldown_until > Date.now() / 1000)) ?? pool[0];
               // Never leave an excluded pin in place, even when no free route remains.
               ev.model = toModelObj(backup ?? "zenith-blocked/no-authorized-free-model");
               return;
@@ -769,15 +1218,42 @@ export default {
             /abusive traffic|not available.*network|forbidden/i.test(errText);
           const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped|no compatible targets for chat/i.test(errText);
           const isInternal = status >= 500 || errType === "provider.invalid-output" || /internal|failed with http/i.test(errText) || isComboIssue;
-          const isStall = /sse read timed out|stream idle timeout/i.test(errText);
+          const isStall = /sse read timed out|stream idle timeout|chunk timeout|idle timeout/i.test(errText);
           const isConnRefused = /connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport";
+          const isLocalOmniRefused = isConnRefused && currentModel.startsWith("omniroute/") && /connectionrefused|unable to connect|econnrefused/i.test(errText);
           const isThoughtSignature = /thought_signature|thought-signatures|missing.*thought/i.test(errText);
           const isContentRejected = CONTENT_REJECTED.test(errText) || /content[-_ ]?policy|safety/i.test(errType);
           const isTooLargeForModel = status === 413 || /request too large for model|tokens per minute \(TPM\): limit/i.test(errText);
           const { media: isMediaLimit, overflow: isContextOverflow } = classify(status, errType, errText);
 
-          if (isStall && attempt < 2) {
-            log(`${event.sessionID} ${currentModel} stalled mid-stream: retrying the same model once`);
+          // Dynamic Unsupported-Parameter Self-Healing: learn unknown/invalid parameters, persist atomically,
+          // and retry the SAME model immediately without cooling down or failing over to a weaker model.
+          const mayHaveBadParam = !isQuota && !isFreeCap && !isMissingKey && !isModelUnavailable &&
+            !isContextOverflow && !isMediaLimit && !isContentRejected &&
+            (status === 400 || status === 422 || /unknown (?:request )?(?:parameter|field|argument|option|property|name)|unrecognized request argument|extra (?:inputs|fields) (?:are )?not permitted|extra_forbidden|additional properties are not allowed|(?:unsupported|invalid|unexpected) (?:request )?(?:parameter|field|argument|option|property)|is not (?:a )?(?:supported|valid|recognized|allowed)/i.test(errText));
+          const badParams = mayHaveBadParam ? extractUnsupportedParams(errText) : [];
+          if (badParams.length && currentModel) {
+            let anyNewlyLearned = false;
+            for (const bp of badParams) {
+              if (recordUnsupportedParam(currentModel, bp, getDir()).newlyLearned) anyNewlyLearned = true;
+            }
+            if (anyNewlyLearned || attempt < 2) {
+              log(`${event.sessionID} learned unsupported parameter(s) '${badParams.join(", ")}' for ${currentModel}; retrying same model without cooldown`);
+              if (event.decision) { event.decision.retry = true; event.decision.delay = 0; }
+              return;
+            }
+          }
+
+          const policy = loadZenithConfig();
+          const onPaid = isPaidOrPlanModel(currentModel, policy);
+          const onStrong = isStrong(currentModel, policy, getDir());
+          const isTransientBlip = isStall || status === 408 || status === 502 || status === 503 || status === 504 || status === 524 ||
+            /timed?\s*out|etimedout|econnreset|epipe|socket hang up|fetch failed|network error|unexpected end|premature close|stream.*(?:reset|aborted|closed)|UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT/i.test(errText) ||
+            (isConnRefused && !isLocalOmniRefused) ||
+            (status === 200 && !isQuota && !isBlocked && !isFreeCap && !isMissingKey && !isModelUnavailable && !isContextOverflow && !isTooLargeForModel && !isContentRejected && !isMediaLimit && !isThoughtSignature);
+
+          if (attempt < 2 && (isStall || ((onPaid || onStrong) && isTransientBlip && !isQuota && !isBlocked && !isFreeCap && !isMissingKey && !isModelUnavailable && !isLocalOmniRefused))) {
+            log(`${event.sessionID} ${currentModel} transient ${isStall ? "stall" : "timeout/network blip"} (attempt ${attempt}): retrying the same model once`);
             if (event.decision) { event.decision.retry = true; event.decision.delay = 1000; }
             return;
           }
@@ -819,9 +1295,9 @@ export default {
           if (isModelUnavailable && attempt >= 1) {
             coolAll([currentModel], "model unavailable", 21600);
           }
-          const transientStrongStream = status === 200 && isStrong(currentModel) && !isQuota && !isBlocked && !isInternal && !isStall && !isContextOverflow && !isTooLargeForModel && !isConnRefused && !isContentRejected;
+          const transientStrongStream = status === 200 && onStrong && !isQuota && !isBlocked && !isInternal && !isStall && !isContextOverflow && !isTooLargeForModel && !isConnRefused && !isContentRejected;
           const shouldFailover = isFreeCap || (isMissingKey && attempt >= 1) || (isModelUnavailable && attempt >= 1) ||
-            (transientStrongStream ? attempt >= 3 : (attempt >= 2 && !isClientError)) ||
+            (transientStrongStream ? attempt >= 2 : (attempt >= 2 && !isClientError)) ||
             (attempt >= 1 && (isQuota || isBlocked || isInternal || isStall || isContextOverflow || isTooLargeForModel ||
                               isConnRefused || isThoughtSignature || isContentRejected));
           if (!shouldFailover) return;
@@ -833,13 +1309,13 @@ export default {
           } else if (!isFreeCap && !isMissingKey && !isModelUnavailable && !isContentRejected) {
             recordFailure(currentModel, `provider failure: status ${Number(status) || 0}`);
           }
-          const policy = loadZenithConfig();
           const cat = categoryFor(event.agent, currentModel);
           const stNow = cooldownState();
           const goOut = goMeterExhausted();
+          const skipFreePool = isFreeCap || opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: stNow, policy, agent: event.agent });
           const isCooling = (m) => Number(stNow[m]?.cooldown_until) > Date.now() / 1000 ||
-            (goOut && String(m).startsWith("opencode-go/"));
-          const onPaid = isPaidModel(currentModel, policy);
+            (goOut && String(m).startsWith("opencode-go/")) ||
+            (skipFreePool && isOpencodeFreeModel(m));
 
           let next = null;
           if (onPaid && !isContentRejected) {
@@ -847,24 +1323,25 @@ export default {
             if (next) log(`paid model ${currentModel} failed: next paid ladder route ${next}`);
           }
           if (!next) {
-            next = isContentRejected ? nextSafetyModel(currentModel, event.agent)
+            next = isContentRejected ? nextSafetyModel(currentModel, event.agent, undefined, policy, stNow, skipFreePool)
               : isStrong(currentModel) ? strongModel(currentModel, { avoidCooling: true }) : null;
             if (!allowed(next, "fallback", { ...policy, routingProfile: "free-only" })) next = null;
             if (next && isCooling(next)) next = null;
             if (next) log(`strong model ${currentModel} failed: next strong route ${next}`);
           }
-          if (!next && isStrong(currentModel) && !isContentRejected) {
+          if (!next && onStrong && !isContentRejected) {
             const chain = chainFor(cat);
             next = chain.find((m) => m !== currentModel && !isStrong(m) && !isCooling(m)
-              && !(isFreeCap && m.startsWith("opencode/") && /-free$/.test(m))) || null;
+              && !(isFreeCap && m.startsWith("opencode/") && /-free$/.test(m))
+              && !(skipFreePool && isOpencodeFreeModel(m))) || null;
             if (next) log(`no strong route left after ${currentModel}: ladder head ${next}`);
           }
           if (isContentRejected && !next) {
             if (event.decision) event.decision.retry = false;
             return;
           }
-          next ||= nextModel(currentModel, event.agent, isFreeCap);
-          if (!next && !isFreeCap && onPaid) {
+          next ||= nextModel(currentModel, event.agent, skipFreePool);
+          if (!next && !skipFreePool && onPaid) {
             const pn = paidNeighbor(currentModel, ladders(), isCooling, policy);
             if (pn) { next = pn; log(`user-picked ${currentModel} failed: staying on paid tier -> ${pn}`); }
           }
@@ -876,7 +1353,9 @@ export default {
           }
           if (!next) {
             const chain = chainFor(categoryFor(event.agent, currentModel));
-            const soon = soonestReset(chain, (m) => m === currentModel || (isFreeCap && m.startsWith("opencode/") && /-free$/.test(m)));
+            const soon = soonestReset(chain, (m) => m === currentModel ||
+              (isFreeCap && m.startsWith("opencode/") && /-free$/.test(m)) ||
+              (skipFreePool && isOpencodeFreeModel(m)));
             if (soon && soon.s <= WAIT_FOR_RESET_S) {
               log(`every model is resting; waiting ${Math.round(soon.s)} s for ${soon.m}`);
               await api.session.switchModel({ sessionID: event.sessionID, model: toModelObj(soon.m) });
@@ -889,10 +1368,10 @@ export default {
           }
 
           const meta = (ladders().meta || {})[next] || {};
-          const limit = meta.context || DEFAULT_CONTEXT;
+          const limit = meta.context || resolveCapabilities(next, getDir()).contextWindow || DEFAULT_CONTEXT;
           const safeThreshold = Math.floor(limit * 0.6);
           try {
-            const used = await getSessionUsedTokens(api, event.sessionID);
+            const used = await sessionTokens(api, event.sessionID);
             if (used > safeThreshold) {
               log(`session ${event.sessionID} at ${used} tokens (safe ${safeThreshold} for ${limit} window) — compacting before switch`);
               await api.session.compact({ sessionID: event.sessionID }).catch((e) =>
@@ -902,6 +1381,7 @@ export default {
 
           log(`failing over ${currentModel} -> ${next} (attempt ${attempt}, status ${status})`);
           capMap(recentSwitch, event.sessionID, { from: currentModel, to: next, at: Date.now() });
+          if (event.sessionID) capMap(sessionModels, event.sessionID, next);
           await api.session.switchModel({ sessionID: event.sessionID, model: toModelObj(next) });
 
           if (event.decision) {

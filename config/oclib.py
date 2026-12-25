@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 oclib.py — shared foundation for the OpenCode harness.
 
@@ -31,8 +30,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
 
 if sys.platform == "win32":
     import msvcrt
@@ -54,17 +54,17 @@ LAB_RESULTS = os.path.join(STATE_DIR, "lab_results.json")
 # OpenCode's own data/state dirs. The Windows installer records the real locations
 # (from `opencode debug paths`) in paths.json; elsewhere the XDG default holds.
 _PATHS = {}
-try:
-    with open(os.path.join(CONFIG_DIR, "paths.json"), encoding="utf-8-sig") as _fh:
-        _PATHS = json.load(_fh) or {}
-except Exception:
-    pass
+with contextlib.suppress(OSError, ValueError), open(os.path.join(CONFIG_DIR, "paths.json"), encoding="utf-8-sig") as _fh:
+    _PATHS = json.load(_fh) or {}
 DATA_DIR = _PATHS.get("data") or os.path.join(
     os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "opencode")
 OPENCODE_STATE_DIR = _PATHS.get("state") or os.path.join(
     os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "opencode")
 OPENCODE_DB = _PATHS.get("db") or os.path.join(DATA_DIR, "opencode.db")
 OPENCODE_LOG = os.path.join(_PATHS.get("log") or os.path.join(DATA_DIR, "log"), "opencode.log")
+_INITIAL_DATA_DIR = DATA_DIR
+_INITIAL_OPENCODE_DB = OPENCODE_DB
+_INITIAL_OPENCODE_LOG = OPENCODE_LOG
 
 
 def _resolve_opencode_bin() -> str:
@@ -165,7 +165,7 @@ def load_json(path: str, default: Any = None) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return default
 
 
@@ -308,13 +308,11 @@ def ladder_head(category: str) -> str:
 # -------------------------------------------------------------- model listing
 
 def list_models() -> list[str]:
-    try:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
         res = subprocess.run([*OPENCODE_CMD, "models"], capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                             timeout=20, **NO_WINDOW)
+                             timeout=20, check=False, **NO_WINDOW)
         if res.returncode == 0:
             return [ln.strip() for ln in res.stdout.splitlines() if "/" in ln.strip()]
-    except Exception:
-        pass
     return []
 
 
@@ -398,10 +396,256 @@ def free_models(models: list[str] | None = None) -> list[str]:
     return [m for m in models if is_free(m)]
 
 
+def is_opencode_free(model: str, policy: dict | None = None) -> bool:
+    return isinstance(model, str) and model.partition("#")[0].startswith("opencode/") and is_free(model, policy)
+
+
+# ------------------------------------------------ dynamic provider capabilities
+
+KNOWN_PAID_PROVIDERS = frozenset({
+    "google-ai-plan",
+    "anthropic",
+    "openai",
+    "google",
+    "opencode-go",
+    "claude-agent",
+    "github-copilot",
+    "vertex",
+    "google-vertex",
+    "bedrock",
+    "amazon-bedrock",
+    "azure",
+    "xai",
+})
+PAID_PROVIDER_SUFFIX_RE = re.compile(r"-(?:plan|pro|sub|subscription|copilot|enterprise)$", re.IGNORECASE)
+KNOWN_NON_REASONING_RE = re.compile(
+    r"(?:^|/)(?:omni-image|omni-quick|auto/(?:best-)?fast|gpt-4o(?:-mini)?|gpt-4-turbo|gpt-3\.5|"
+    r"llama-3(?:\.\d+)?-\d+b-instruct|qwen2\.5-coder|lfm-\d|toolcall(?:-fast)?)(?:$|[-:#])",
+    re.IGNORECASE,
+)
+KNOWN_REASONING_RE = re.compile(
+    r"(?:^|/)(?:claude-(?:opus|sonnet|fable)|.*thinking.*|.*reason(?:er|ing).*|"
+    r"gpt-[56][\w.-]*|o[134](?:-[\w.-]+)?|gemini-(?:2\.5|[34]|helium|neon|carbon|hydrogen|argon)[\w.-]*|"
+    r"deepseek-(?:r\d|v[34])[\w.-]*|nemotron-3[\w.-]*|kimi-k\d[\w.-]*|qwen[34][\w.-]*|"
+    r"glm-(?:4\.7|5)[\w.-]*|mimo-v2[\w.-]*|muse-(?:ember|wonder)[\w.-]*|flint[\w.-]*|"
+    r"step-5[\w.-]*|hy4[\w.-]*|grok-4[\w.-]*|intellect-[\w.-]*|(?:subq-)?savant[\w.-]*|"
+    r"omni-(?:code|review|explore)|auto/best-(?:reasoning|coding))",
+    re.IGNORECASE,
+)
+REASONING_VARIANT_RE = re.compile(r"#(?:high|xhigh|max|thinking|medium)$", re.IGNORECASE)
+
+_CONNECTED_DB_CACHE: dict[str, Any] = {"path": "", "mtime": -1.0, "at": 0.0, "data": {}}
+
+
+def _host_db_usable() -> bool:
+    return CONFIG_DIR == _INITIAL_CONFIG_DIR or OPENCODE_DB != _INITIAL_OPENCODE_DB
+
+
+def _host_data_usable() -> bool:
+    return CONFIG_DIR == _INITIAL_CONFIG_DIR or DATA_DIR != _INITIAL_DATA_DIR
+
+
+def connected_providers(cfg: dict | None = None) -> dict[str, dict[str, str]]:
+    """Dynamically discover connected providers across opencode.json, auth.json, and opencode.db
+    (active OAuth / API / external integrations such as google-ai-plan/*) without reading secrets."""
+    out: dict[str, dict[str, str]] = {}
+    cfg_d = cfg if isinstance(cfg, dict) else (load_json(CONFIG_PATH, {}) or {})
+    providers_cfg = cfg_d.get("providers") if isinstance(cfg_d, dict) else None
+    if isinstance(providers_cfg, dict):
+        for prov, pdata in providers_cfg.items():
+            if isinstance(prov, str) and prov:
+                base_url = str(((pdata or {}).get("settings") or {}).get("baseURL") or "") if isinstance(pdata, dict) else ""
+                kind = "gateway" if ("127.0.0.1" in base_url or "localhost" in base_url) else "config"
+                out[prov] = {"auth": kind, "source": "opencode.json"}
+
+    if _host_data_usable():
+        auth_data = load_json(os.path.join(DATA_DIR, "auth.json"), {})
+        if isinstance(auth_data, dict):
+            for prov, info in auth_data.items():
+                if isinstance(prov, str) and prov:
+                    atype = str(info.get("type") or "api") if isinstance(info, dict) else "api"
+                    out[prov] = {"auth": atype, "source": "auth.json"}
+
+    if _host_db_usable() and os.path.exists(OPENCODE_DB):
+        now_s = time.time()
+        try:
+            mtime = os.path.getmtime(OPENCODE_DB)
+        except OSError:
+            mtime = -1.0
+        cached = _CONNECTED_DB_CACHE
+        if (cached["path"] == OPENCODE_DB and cached["mtime"] == mtime
+                and 0 <= now_s - float(cached["at"]) < 30.0):
+            db_provs = cached["data"]
+        else:
+            db_provs = {}
+            with contextlib.suppress(sqlite3.Error, OSError):
+                con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
+                rows = con.execute(
+                    "select integration_id, coalesce(json_extract(value, '$.type'), method_id, 'oauth')"
+                    " from credential where active = 1 and integration_id is not null"
+                ).fetchall()
+                con.close()
+                for prov, atype in rows:
+                    if isinstance(prov, str) and prov:
+                        db_provs[prov] = {"auth": str(atype or "oauth"), "source": "opencode.db"}
+            _CONNECTED_DB_CACHE.update(path=OPENCODE_DB, mtime=mtime, at=now_s, data=db_provs)
+        out.update(db_provs)
+    return out
+
+
+def is_paid_model(
+    model: str,
+    policy: dict | None = None,
+    cfg: dict | None = None,
+    ladders: dict | None = None,
+) -> bool:
+    """True if `model` is a paid, OAuth-plan, or subscription route (e.g. google-ai-plan/*,
+    anthropic/*, openai/*, google/*, opencode-go/*, any paidModels/nonFreeModels entry, or any
+    dynamically connected non-free OAuth/API provider in opencode.db / opencode.json)."""
+    if not isinstance(model, str):
+        return False
+    base = model.strip().partition("#")[0]
+    if "/" not in base:
+        return False
+    provider, model_id = base.split("/", 1)
+    if not provider or not model_id:
+        return False
+
+    pol = policy if policy is not None else routing_policy()
+    if (_listed(model, pol.get("paidModels", []))
+            or _listed(model, pol.get("goModels", []))
+            or explicit_nonfree(model, pol)):
+        return True
+    if _listed(model, pol.get("localModels", [])):
+        return False
+
+    if provider in KNOWN_PAID_PROVIDERS or PAID_PROVIDER_SUFFIX_RE.search(provider):
+        return True
+    if provider == "openrouter":
+        return not base.endswith(":free")
+    if base == "opencode/big-pickle" or is_free(model, pol):
+        return False
+    if provider == "opencode":
+        return True
+
+    cfg_d = cfg if isinstance(cfg, dict) else None
+    if cfg_d is not None:
+        mcfg = (((cfg_d.get("providers") or {}).get(provider) or {}).get("models") or {}).get(model_id)
+        if isinstance(mcfg, dict):
+            cost = mcfg.get("cost")
+            if isinstance(cost, dict):
+                cin, cout = cost.get("input"), cost.get("output")
+                if all(isinstance(c, (int, float)) and not isinstance(c, bool) and c == 0 for c in (cin, cout)):
+                    return False
+                if any(isinstance(c, (int, float)) and not isinstance(c, bool) and c > 0 for c in (cin, cout)):
+                    return True
+            if "free" in str(mcfg.get("name") or "").lower():
+                return False
+
+    if isinstance(ladders, dict):
+        meta = ladders.get("meta")
+        if isinstance(meta, dict):
+            entry = meta.get(model) or meta.get(base)
+            if isinstance(entry, dict):
+                cin, cout = entry.get("cost_input"), entry.get("cost_output")
+                if all(isinstance(c, (int, float)) and not isinstance(c, bool) and c == 0 for c in (cin, cout)):
+                    return False
+                if any(isinstance(c, (int, float)) and not isinstance(c, bool) and c > 0 for c in (cin, cout)):
+                    return True
+        paid = ladders.get("paid")
+        if isinstance(paid, dict):
+            for chain in (paid.get("categories") or {}).values():
+                if isinstance(chain, list) and base in chain:
+                    return True
+            if base in (paid.get("unknown") or []):
+                return True
+        cats = ladders.get("categories")
+        if isinstance(cats, dict):
+            for chain in cats.values():
+                if isinstance(chain, list) and (model in chain or base in chain):
+                    return False
+
+    if provider in ("nvidia", "explabs"):
+        return False
+
+    connected = connected_providers(cfg_d)
+    if provider not in ("opencode", "omniroute", "nvidia", "explabs") and provider in connected:
+        return connected[provider].get("auth") != "gateway"
+    return False
+
+
+def is_reasoning_model(
+    model: str,
+    cfg: dict | None = None,
+    ladders: dict | None = None,
+) -> bool:
+    """Detect reasoning/thinking capability dynamically from opencode.json, ladders.json meta,
+    explicit thinking variant tags, or reasoning model family patterns."""
+    if not isinstance(model, str) or not model.strip():
+        return False
+    clean = model.strip()
+    if REASONING_VARIANT_RE.search(clean):
+        return True
+    base = clean.partition("#")[0]
+    provider, _, model_id = base.partition("/")
+    if not model_id:
+        model_id = base
+        provider = ""
+
+    if isinstance(cfg, dict) and provider:
+        mcfg = (((cfg.get("providers") or {}).get(provider) or {}).get("models") or {}).get(model_id)
+        if isinstance(mcfg, dict):
+            cap_r = (mcfg.get("capabilities") or {}).get("reasoning") if isinstance(mcfg.get("capabilities"), dict) else None
+            if isinstance(cap_r, bool):
+                return cap_r
+            if isinstance(mcfg.get("reasoning"), bool):
+                return bool(mcfg["reasoning"])
+
+    if isinstance(ladders, dict) and isinstance(ladders.get("meta"), dict):
+        meta = ladders["meta"]
+        entry = meta.get(clean) or meta.get(base) or meta.get(model_id)
+        if isinstance(entry, dict) and isinstance(entry.get("reasoning"), bool):
+            return bool(entry["reasoning"])
+
+    if KNOWN_NON_REASONING_RE.search(base):
+        return False
+    return bool(KNOWN_REASONING_RE.search(base))
+
+
 # ------------------------------------------------------------- agent sync
 
 FRONTMATTER_MODEL_RE = re.compile(r"(?m)^model:\s*.*$")
 NON_CHAT_RE = re.compile(r"(?i)(?:^|/)(?:omni-image|.*(?:content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen|imagen|flux|veo|seedance).*)")
+
+
+def is_manual_primary_model(cur: Any, build_chain: list[str], policy: dict | None = None) -> bool:
+    pol = policy if policy is not None else routing_policy()
+    return bool(
+        isinstance(cur, str)
+        and cur
+        and cur not in build_chain
+        and not explicit_nonfree(cur, pol)
+        and not NON_CHAT_RE.search(cur)
+    )
+
+
+def _pick_usable_free(
+    eligible: list[str],
+    ledger: dict,
+    now: float,
+    capped: bool,
+    policy: dict,
+) -> str | None:
+    if not eligible:
+        return None
+    clean = next(
+        (m for m in eligible if not (capped and is_opencode_free(m, policy)) and ledger_available(ledger, m, now)),
+        None,
+    )
+    if clean:
+        return clean
+    uncapped = next((m for m in eligible if not (capped and is_opencode_free(m, policy))), None)
+    return uncapped or eligible[0]
 
 
 def sync_agents(ladders: dict | None = None) -> int:
@@ -410,8 +654,10 @@ def sync_agents(ladders: dict | None = None) -> int:
     cfg = load_json(CONFIG_PATH, {}) or {}
     ledger = load_ledger()
     now = time.time()
+    capped = opencode_free_capped(now, ledger)
     build_chain = ladders["categories"].get("build") or []
-    build_lead = next((m for m in build_chain if is_free(m, policy) and route_allowed(m, "subagent", policy)), None)
+    build_eligible = [m for m in build_chain if is_free(m, policy) and route_allowed(m, "subagent", policy)]
+    build_lead = _pick_usable_free(build_eligible, ledger, now, capped, policy)
     cfg_model = cfg.get("model") if isinstance(cfg.get("model"), str) else None
     avoid_review = {m for m in (build_lead, cfg_model) if m}
     changed = 0
@@ -426,11 +672,12 @@ def sync_agents(ladders: dict | None = None) -> int:
             continue
         # agent pins are automatic sync: free models only, even under custom
         eligible = [m for m in chain if is_free(m, policy) and route_allowed(m, "subagent", policy)]
-        lead = eligible[0] if eligible else None
+        lead = _pick_usable_free(eligible, ledger, now, capped, policy)
         if cat == "review" and lead and lead in avoid_review:
             diverse = next(
                 (m for m in eligible
                  if m not in avoid_review
+                 and not (capped and is_opencode_free(m, policy))
                  and not _listed(m, policy.get("excludedModels", []))
                  and not _listed(m, policy.get("weakModels", []))
                  and ledger_available(ledger, m, now)),
@@ -440,6 +687,7 @@ def sync_agents(ladders: dict | None = None) -> int:
                 diverse = next(
                     (m for m in eligible
                      if m != build_lead
+                     and not (capped and is_opencode_free(m, policy))
                      and not _listed(m, policy.get("excludedModels", []))
                      and not _listed(m, policy.get("weakModels", []))
                      and ledger_available(ledger, m, now)),
@@ -464,21 +712,24 @@ def sync_agents(ladders: dict | None = None) -> int:
 def sync_config_models(ladders: dict | None = None) -> None:
     ladders = ladders or load_ladders()
     policy = routing_policy()
+    ledger = load_ledger()
+    now = time.time()
+    capped = opencode_free_capped(now, ledger)
 
     def mutate(cfg: dict) -> None:
         # Permission to retry one session must not authorize future sessions.
         build_chain = ladders["categories"].get("build", [])
         cur = cfg.get("model")
-        if not (cur and cur not in build_chain
-                and not explicit_nonfree(cur, policy)
-                and not NON_CHAT_RE.search(str(cur))):
+        if not is_manual_primary_model(cur, build_chain, policy):
             # global defaults are automatic sync: free models only, even under custom
-            choice = next((m for m in build_chain if is_free(m, policy) and route_allowed(m, "default", policy)), None)
+            build_eligible = [m for m in build_chain if is_free(m, policy) and route_allowed(m, "default", policy)]
+            choice = _pick_usable_free(build_eligible, ledger, now, capped, policy)
             if choice:
                 cfg["model"] = choice
 
         quick_chain = ladders["categories"].get("quick", [])
-        quick_choice = next((m for m in quick_chain if is_free(m, policy) and route_allowed(m, "background", policy)), None)
+        quick_eligible = [m for m in quick_chain if is_free(m, policy) and route_allowed(m, "background", policy)]
+        quick_choice = _pick_usable_free(quick_eligible, ledger, now, capped, policy)
         if quick_choice:
             if "small_model" in cfg:
                 cfg["small_model"] = quick_choice
@@ -543,24 +794,36 @@ def ledger_available(ledger_or_model: dict | str, model: str | None = None,
     return now_s >= float(info.get("cooldown_until") or 0)
 
 
-def ledger_record(model: str, ok: bool, error: str = "", retry_after: int | None = None) -> None:
+def ledger_record(
+    model: str,
+    ok: bool,
+    error: str = "",
+    retry_after: int | None = None,
+    *,
+    now: float | None = None,
+) -> None:
     with _locked(LEDGER_PATH):
-        now = time.time()
+        now_s = time.time() if now is None else now
         state = load_json(LEDGER_PATH, {}) or {}
-        _prune_ledger_dict(state, now=now)
+        _prune_ledger_dict(state, now=now_s)
         if ok:
             state.pop(model, None)
         else:
-            m = state.get(model, {"failures": 0, "backoff": 60})
+            raw_entry = state.get(model)
+            m: dict[str, Any] = dict(raw_entry) if isinstance(raw_entry, dict) else {"failures": 0, "backoff": 60}
+            prev_until = float(m.get("cooldown_until") or 0)
+            prev_backoff = max(int(m.get("backoff", 60) or 60), 60)
+            if prev_until > 0 and (now_s - prev_until) > max(prev_backoff * 2, 1800):
+                m = {"failures": 0, "backoff": 60}
             m["failures"] = int(m.get("failures", 0)) + 1
             backoff = 60 if m["failures"] == 1 else min(int(m.get("backoff", 60)) * 2, 900)
             if retry_after:
                 backoff = max(backoff, retry_after)
             m["backoff"] = backoff
-            m["cooldown_until"] = now + backoff
+            m["cooldown_until"] = now_s + backoff
             m["status"] = "cooling_down"
             m["last_error"] = str(error)[:160]
-            m["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+            m["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_s))
             state[model] = m
         atomic_write_json(LEDGER_PATH, state)
 
@@ -571,7 +834,7 @@ def log(name: str, msg: str, max_bytes: int = 2 * 1024 * 1024, keep_lines: int =
     path = os.path.join(CONFIG_DIR, f"{name}.log")
     line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [{name}] {msg}\n"
     print(line, end="", flush=True)
-    try:
+    with contextlib.suppress(OSError):
         if os.path.exists(path) and os.path.getsize(path) > max_bytes:
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 tail = f.readlines()[-keep_lines:]
@@ -579,8 +842,6 @@ def log(name: str, msg: str, max_bytes: int = 2 * 1024 * 1024, keep_lines: int =
                 f.writelines(tail)
         with open(path, "a", encoding="utf-8") as f:
             f.write(line)
-    except Exception:
-        pass
 
 
 # -------------------------------------------------------------- token usage
@@ -589,7 +850,7 @@ def session_usage(session_id: str) -> dict:
     """Read token/cost accounting for a finished session."""
     if not session_id or not os.path.exists(OPENCODE_DB):
         return {"input": 0, "output": 0, "reasoning": 0, "cost": 0.0, "messages": 0}
-    try:
+    with contextlib.suppress(sqlite3.Error, OSError, TypeError, ValueError):
         con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
         row = con.execute(
             "select coalesce(tokens_input,0), coalesce(tokens_output,0),"
@@ -605,8 +866,6 @@ def session_usage(session_id: str) -> dict:
         if row:
             return {"input": row[0], "output": row[1], "reasoning": row[2],
                     "cost": row[3], "messages": int(msgs[0]) if msgs else 0}
-    except Exception:
-        pass
     return {"input": 0, "output": 0, "reasoning": 0, "cost": 0.0, "messages": 0}
 
 
@@ -629,7 +888,7 @@ def step_latency(since_s: float, min_steps: int = 6, until_s: float | None = Non
             (int(since_s * 1000), int((until_s or time.time() + 60) * 1000)),
         ).fetchall()
         con.close()
-    except Exception:
+    except (sqlite3.Error, OSError):
         return out
     per: dict[str, list[float]] = {}
     for model, ms in rows:
@@ -639,6 +898,48 @@ def step_latency(since_s: float, min_steps: int = 6, until_s: float | None = Non
         if len(v) >= min_steps:
             v.sort()
             out[model] = round(v[len(v) // 2], 1)
+    return out
+
+
+_ORIG_STEP_LATENCY = step_latency
+
+
+def baseline_step_latency(
+    now_s: float | None = None,
+    window_s: float = 7 * 86400,
+    exclude_recent_s: float = 1800,
+    min_steps: int = 10,
+) -> dict[str, float]:
+    """Historical per-model median step seconds excluding the current window, for dynamic slow thresholds."""
+    if not _host_db_usable() or step_latency is not _ORIG_STEP_LATENCY:
+        return {}
+    end_s = (time.time() if now_s is None else now_s) - max(0.0, exclude_recent_s)
+    start_s = end_s - max(3600.0, window_s)
+    return _ORIG_STEP_LATENCY(start_s, min_steps=min_steps, until_s=end_s)
+
+
+def recent_model_completions(since_s: float) -> dict[str, float]:
+    """Latest successful assistant turn completion epoch seconds per model since `since_s`."""
+    out: dict[str, float] = {}
+    if not _host_db_usable() or step_latency is not _ORIG_STEP_LATENCY or not os.path.exists(OPENCODE_DB):
+        return out
+    try:
+        con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
+        rows = con.execute(
+            "select json_extract(data,'$.model.providerID')||'/'||json_extract(data,'$.model.id'),"
+            " max(json_extract(data,'$.time.completed'))"
+            " from session_message where type = 'assistant' and time_created >= ?"
+            " and json_extract(data,'$.time.completed') is not null"
+            " and coalesce(json_extract(data,'$.finish'), '') != 'error'"
+            " group by 1",
+            (int(since_s * 1000),),
+        ).fetchall()
+        con.close()
+        for model, completed_ms in rows:
+            if isinstance(model, str) and "/" in model and isinstance(completed_ms, (int, float)) and completed_ms > 0:
+                out[model] = float(completed_ms) / 1000.0
+    except (sqlite3.Error, OSError):
+        return {}
     return out
 
 
@@ -678,14 +979,14 @@ def service_api_request(method: str, path: str, timeout: float = 5) -> Any:
         try:
             st = subprocess.run(
                 [OPENCODE_BIN, "service", "status"],
-                capture_output=True, text=True, timeout=2,
+                capture_output=True, text=True, timeout=2, check=False,
             )
             cand_url = (st.stdout or "").strip().splitlines()[0].strip() if st.returncode == 0 and (st.stdout or "").strip() else ""
             if cand_url.startswith(("http://127.0.0.1:", "http://localhost:", "http://[::1]:")):
                 base_url = cand_url.rstrip("/")
             else:
                 return None
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             return None
     else:
         return None
@@ -696,7 +997,7 @@ def service_api_request(method: str, path: str, timeout: float = 5) -> Any:
     headers: dict[str, str] = {"Accept": "application/json"}
     if isinstance(info.get("password"), str) and info["password"]:
         user = str(info.get("username") or "opencode")
-        creds = base64.b64encode(f"{user}:{info['password']}".encode("utf-8")).decode("ascii")
+        creds = base64.b64encode(f"{user}:{info['password']}".encode()).decode("ascii")
         headers["Authorization"] = f"Basic {creds}"
     elif isinstance(info.get("token"), str) and info["token"]:
         headers["Authorization"] = f"Bearer {info['token']}"
@@ -705,7 +1006,7 @@ def service_api_request(method: str, path: str, timeout: float = 5) -> Any:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", "replace").strip()
             return json.loads(raw) if raw else {}
-    except Exception:
+    except (OSError, ValueError):
         return None
 
 
@@ -720,9 +1021,10 @@ def evict_idle_locations(idle_s: float = 1800) -> list[str]:
             return direct
         try:
             r = subprocess.run([*OPENCODE_CMD, "api", method, path], capture_output=True, text=True,
-                               timeout=60, stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir(), **NO_WINDOW)
+                               timeout=60, stdin=subprocess.DEVNULL, cwd=tempfile.gettempdir(),
+                               check=False, **NO_WINDOW)
             return json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else None
-        except Exception:
+        except (OSError, subprocess.SubprocessError, ValueError):
             return None
     locs = api("GET", "/api/debug/location")
     active = api("GET", "/api/session/active")
@@ -733,7 +1035,7 @@ def evict_idle_locations(idle_s: float = 1800) -> list[str]:
     evicted: list[str] = []
     try:
         con = sqlite3.connect(f"file:{OPENCODE_DB}?mode=ro", uri=True, timeout=2)
-    except Exception:
+    except (sqlite3.Error, OSError):
         return []
     now_ms = time.time() * 1000
     for loc in locs or []:
@@ -787,7 +1089,7 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
         # `opencode run` reads a non-TTY stdin to EOF before starting; an inherited
         # open pipe/socket (any non-systemd caller) hangs it until the timeout
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                             cwd=cwd, env=env, encoding="utf-8", errors="replace", **NO_WINDOW)
+                             cwd=cwd, env=env, encoding="utf-8", errors="replace", check=False, **NO_WINDOW)
         latency = time.time() - t0
     except subprocess.TimeoutExpired:
         res = None
@@ -814,7 +1116,7 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
             continue
         try:
             ev = json.loads(line)
-        except Exception:
+        except ValueError:
             continue
         if ev.get("type") == "text":
             texts.append((ev.get("part") or {}).get("text", ""))
@@ -868,7 +1170,28 @@ def run_model(model: str, prompt: str, cwd: str, timeout: int = 180,
 # -------------------------------------------------------------- free quota
 
 FREE_LIMIT_MARKER = "Free usage limit reached"
-FREE_LIMIT_MARKERS = (FREE_LIMIT_MARKER, "OpenCode Go is active", "FreeLimitGoActiveError")
+FREE_LIMIT_MARKERS = (
+    FREE_LIMIT_MARKER,
+    "OpenCode Go is active",
+    "This workspace has OpenCode Go",
+    "FreeLimitGoActiveError",
+    "provider.go-active",
+)
+ACCOUNT_LIMIT_SUBSTRINGS = (
+    "account limit",
+    "free usage limit",
+    "free-limit",
+    "free_limit",
+    "opencode go is active",
+    "this workspace has opencode go",
+    "freelimitgoactiveerror",
+    "provider.go-active",
+)
+
+
+def is_account_limit_error(error: Any) -> bool:
+    err_l = str(error or "").lower()
+    return any(s in err_l for s in ACCOUNT_LIMIT_SUBSTRINGS)
 
 
 def free_limit_since(since: float) -> bool:
@@ -877,12 +1200,14 @@ def free_limit_since(since: float) -> bool:
     The CLI swallows this error: stdout has no text and stderr is empty, so the
     only reliable signal is the server log. Only the tail is read.
     """
+    if CONFIG_DIR != _INITIAL_CONFIG_DIR and OPENCODE_LOG == _INITIAL_OPENCODE_LOG:
+        return False
     try:
         size = os.path.getsize(OPENCODE_LOG)
         with open(OPENCODE_LOG, "rb") as f:
             f.seek(max(0, size - 262144))
             tail = f.read().decode("utf-8", "replace")
-    except Exception:
+    except OSError:
         return False
 
     for line in reversed(tail.splitlines()):
@@ -893,10 +1218,33 @@ def free_limit_since(since: float) -> bool:
             return True
         try:
             ts = datetime.strptime(m.group(1)[:19], "%Y-%m-%dT%H:%M:%S") \
-                .replace(tzinfo=timezone.utc).timestamp()
-        except Exception:
+                .replace(tzinfo=UTC).timestamp()
+        except ValueError:
             return True
         return ts >= since - 1
+    return False
+
+
+def opencode_free_capped(
+    now: float | None = None,
+    ledger: dict | None = None,
+    lookback_s: float = 1800,
+    cleared_at: float = 0.0,
+) -> bool:
+    """True if OpenCode shared free allowance or OpenCode Go free-tier block is active."""
+    now_s = time.time() if now is None else now
+    if free_limit_since(max(now_s - lookback_s, cleared_at)):
+        return True
+    led = load_ledger() if ledger is None else ledger
+    policy = routing_policy()
+    for model, info in (led or {}).items():
+        if not is_opencode_free(model, policy) or not isinstance(info, dict):
+            continue
+        if not is_account_limit_error(info.get("last_error")):
+            continue
+        until = float(info.get("cooldown_until") or 0)
+        if cleared_at <= 0 or until > cleared_at:
+            return True
     return False
 
 
@@ -919,14 +1267,14 @@ def fetch_model_meta(timeout: int = 25) -> dict:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-    except Exception:
+    except (OSError, ValueError):
         # urllib is blocked at the edge for some user agents; curl is not
         try:
             out = subprocess.run(["curl", "-sSL", "-m", str(timeout), MODELS_DEV_URL],
-                                 capture_output=True, text=True, timeout=timeout + 5)
+                                 capture_output=True, text=True, timeout=timeout + 5, check=False)
             if out.returncode == 0 and out.stdout.strip().startswith("{"):
                 data = json.loads(out.stdout)
-        except Exception:
+        except (OSError, subprocess.SubprocessError, ValueError):
             data = None
     if not data:
         return meta
@@ -963,16 +1311,14 @@ def refresh_memory_index() -> dict:
         lib = os.path.expanduser("~/.local/lib")
         if lib not in _sys.path:
             _sys.path.insert(1, lib)
-        import agy_recall
+        import agy_recall  # pyright: ignore[reportMissingImports]
         bridge_script = os.path.join(CONFIG_DIR, "tools", "claude_memory_bridge.py")
         if os.path.isfile(bridge_script):
-            try:  # mirror Claude Code's memory files first, so this pass embeds them
+            with contextlib.suppress(OSError, subprocess.SubprocessError):  # mirror Claude Code's memory files first
                 subprocess.run([_sys.executable, bridge_script],
-                               capture_output=True, timeout=120)
-            except Exception:
-                pass
+                               capture_output=True, timeout=120, check=False)
         return agy_recall.refresh(MEMORY_DB) if os.path.exists(MEMORY_DB) else {}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return {"error": repr(exc)}
 
 
@@ -986,7 +1332,7 @@ _MODEL_LINE_RE = re.compile(r'^[+-]\s*("?(small_)?model"?\s*:)')
 
 def _git(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", CONFIG_DIR, *args], capture_output=True,
-                          text=True, timeout=30, **NO_WINDOW)
+                          text=True, timeout=30, check=False, **NO_WINDOW)
 
 
 def autocommit_models(reason: str = "routing") -> list[str]:
@@ -1014,7 +1360,7 @@ def autocommit_models(reason: str = "routing") -> list[str]:
             _git("reset", "-q", "--", *picks)
             return []
         return picks
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return []
 
 
@@ -1023,38 +1369,32 @@ def autocommit_models(reason: str = "routing") -> list[str]:
 def package_version_info() -> dict:
     """pacman-aware update check. This machine installs opencode via chaotic-aur."""
     out = {"installed": None, "available": None, "behind": False, "method": "pacman"}
-    try:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
         res = subprocess.run(["pacman", "-Q", "opencode-desktop-bin"],
-                             capture_output=True, text=True, timeout=10)
+                             capture_output=True, text=True, timeout=10, check=False)
         if res.returncode == 0 and res.stdout.strip():
             out["installed"] = res.stdout.split()[-1]
-    except Exception:
-        pass
     # repo packages: checkupdates is read-only and needs no root
     if shutil.which("checkupdates"):
-        try:
-            res = subprocess.run(["checkupdates"], capture_output=True, text=True, timeout=120)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            res = subprocess.run(["checkupdates"], capture_output=True, text=True, timeout=120, check=False)
             for line in res.stdout.splitlines():
                 parts = line.split()
                 if len(parts) >= 4 and parts[0] == "opencode-desktop-bin":
                     out["available"] = parts[3]
                     out["behind"] = True
                     return out
-        except Exception:
-            pass
 
     # AUR fallback
     for helper in ("yay", "paru"):
         if not shutil.which(helper):
             continue
-        try:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
             res = subprocess.run([helper, "-Qu", "opencode-desktop-bin"],
-                                 capture_output=True, text=True, timeout=120)
+                                 capture_output=True, text=True, timeout=120, check=False)
             line = res.stdout.strip()
             if line:
                 out["available"] = line.split()[-1]
                 out["behind"] = True
             break
-        except Exception:
-            continue
     return out

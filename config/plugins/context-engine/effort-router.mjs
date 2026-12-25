@@ -2,7 +2,7 @@
 // Modulates per-step reasoning effort ("low" | "medium" | "high") via `ev.options`
 // without mutating `ev.system`, `ev.tools`, or `ev.messages` (preserving 100% prompt cache hits).
 // NEVER disables thinking ("none") on Claude/Anthropic models so signed thinking blocks remain valid.
-import { providerCapabilities } from "../../lib/provider-capabilities.mjs";
+import { providerCapabilities, expandParamAliases, isProtectedWireParam } from "../../lib/provider-capabilities.mjs";
 
 const LOW_AGENTS = new Set([
   "explorer",
@@ -286,12 +286,34 @@ export function classifyEffort({
   return makeDecision("medium", "default", signals);
 }
 
+export function sanitizeModelOptions(model, options, configDir, capsArg = null) {
+  if (!options || typeof options !== "object") return options;
+  const caps = capsArg || providerCapabilities(model, configDir);
+  if (!caps.unsupportedParams?.length) return options;
+  const blocked = expandParamAliases(caps.unsupportedParams);
+  let mutated = false;
+  const cleaned = { ...options };
+  for (const k of Object.keys(cleaned)) {
+    if (!isProtectedWireParam(k) && blocked.has(k)) {
+      delete cleaned[k];
+      mutated = true;
+    }
+  }
+  return mutated ? cleaned : options;
+}
+
 export function applyEffortOption(
   ev,
   { userText = "", breakerTripped = false, breakerTrips = 0, deadEndCount = 0, configDir, onEffortHint } = {}
 ) {
   if (!ev || process.env.OPENCODE_NO_EFFORT_ROUTER === "1") return null;
-  if (!supportsReasoning(ev.model, configDir)) return null;
+  const caps = providerCapabilities(ev.model, configDir);
+  if (!caps.supportsReasoning) {
+    if (ev.options && typeof ev.options === "object" && caps.unsupportedParams?.length) {
+      ev.options = sanitizeModelOptions(ev.model, ev.options, configDir, caps);
+    }
+    return null;
+  }
 
   const decision = classifyEffort({
     agent: ev.agent,
@@ -315,7 +337,7 @@ export function applyEffortOption(
     safeEffort = "medium";
     effectiveReason = `${decision.reason}:free-cap`;
   }
-  const nextOptions = { ...(ev.options || {}) };
+  let nextOptions = { ...(ev.options || {}) };
 
   if (isClaudeOrAnthropicModel(ev.model)) {
     if (nextOptions.thinking?.type === "disabled") delete nextOptions.thinking;
@@ -328,7 +350,7 @@ export function applyEffortOption(
     }
   }
 
-  const pid = String(ev.model?.providerID || "").toLowerCase();
+  const pid = String(caps.provider || ev.model?.providerID || "").toLowerCase();
   if (pid === "anthropic") {
     // Anthropic native `effort` supports low/medium/high (map xhigh -> high for wire safety)
     nextOptions.effort = safeEffort === "xhigh" ? "high" : safeEffort;
@@ -338,6 +360,10 @@ export function applyEffortOption(
     delete nextOptions.reasoningEffort;
   } else {
     nextOptions.reasoningEffort = safeEffort;
+  }
+
+  if (caps.unsupportedParams?.length) {
+    nextOptions = sanitizeModelOptions(ev.model, nextOptions, configDir, caps);
   }
 
   ev.options = nextOptions;

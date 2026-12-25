@@ -20,6 +20,7 @@ each ladder to start. All writes go through oclib's locked updaters.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -31,7 +32,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import oclib  # noqa: E402
+import oclib
 
 POLL_SECONDS = 60
 MEMORY_INDEX_SECONDS = 600
@@ -41,10 +42,13 @@ AFFINITY_S = 600       # keep a working default briefly instead of flapping back
 MAX_PROBES = 3         # per loop, so a recovering provider cannot burn quota in a burst
 PROBE_TIMEOUT = 90
 CAP_LOOKBACK = 1800    # a free-limit marker this recent means the cap is still on
-# live speed: a pick whose real-session steps (last SLOW_WINDOW s, at least SLOW_MIN_STEPS) have a
-# median of SLOW_S or more is passed over for SLOW_HOLD s, then tried again. 2026-11-06 the build
-# head answered in 31 s/step for hours while near-equal models took 2-5 s.
-SLOW_S = 20.0
+# live speed: a free pick whose real-session steps (last SLOW_WINDOW s, at least SLOW_MIN_STEPS)
+# exceed its dynamic capability-aware threshold is passed over for SLOW_HOLD s, then tried again.
+# Paid / OAuth-plan / subscription models are exempt (only fail over on real errors/quotas);
+# free/gateway reasoning models use >= 90 s; fast non-reasoning free models use >= 25 s.
+SLOW_S = 25.0
+REASONING_SLOW_S = 90.0
+SLOW_BASELINE_MULT = 2.5
 SLOW_WINDOW = 1800
 SLOW_MIN_STEPS = 5
 SLOW_HOLD = 1200
@@ -55,16 +59,46 @@ SLOW_HOLD = 1200
 # without finish_reason".
 STRONG_PROBE_S = 600  # at most one re-test of an expired strong route per 10 min
 STRONG_DOWN_ALERT_S = 1800
-STRONG_NAME = re.compile(r"\bclaude-(sonnet|opus)|^omniroute/omni-code$")
+STRONG_NAME = re.compile(r"\bclaude-(?:sonnet|opus|fable)|^omniroute/omni-code$", re.IGNORECASE)
+FRONTIER_NAME = re.compile(
+    r"(?:^|/)(?:claude-(?:opus|sonnet|fable)|"
+    r"gpt-[56](?:\.\d+)?(?:-(?:astra|sol|terra|codex|pro))?(?:$|[-#])|"
+    r"o[134](?:-pro)?(?:$|[-#])|"
+    r"gemini-(?:[34](?:\.\d+)?-(?:pro|carbon|neon|helium|hydrogen|argon|ultra)|helium|neon|carbon)|"
+    r"deepseek-(?:r\d|v4-pro)|kimi-k\d(?:\.\d+)?(?:-pro)?|qwen[34](?:\.\d+)?-max)",
+    re.IGNORECASE,
+)
+WEAK_TIER_NAME = re.compile(
+    r"(?:(?:-|:)free$|\b(?:free|flash|lite|mini|nano|haiku|small|tiny|micro|quick|explore)\b)",
+    re.IGNORECASE,
+)
 GATEWAY = "http://127.0.0.1:20128/v1/chat/completions"
 # never let a probe write into the config dir
 _PROBE_SUBDIR = f"opencode-{os.getuid()}" if hasattr(os, "getuid") else "opencode"
 PROBE_DIR = (f"/var/tmp/pip-scratch/{_PROBE_SUBDIR}" if os.path.isdir("/var/tmp/pip-scratch")
              else os.path.join(tempfile.gettempdir(), _PROBE_SUBDIR))
+_ORIG_LEDGER_RECORD = oclib.ledger_record
+
+
+def _record_ledger(
+    model: str,
+    ok: bool,
+    error: str = "",
+    retry_after: int | None = None,
+    now: float | None = None,
+) -> None:
+    if oclib.ledger_record is _ORIG_LEDGER_RECORD:
+        oclib.ledger_record(model, ok, error, retry_after, now=now)
+    elif retry_after is not None:
+        oclib.ledger_record(model, ok, error, retry_after)
+    elif error:
+        oclib.ledger_record(model, ok, error)
+    else:
+        oclib.ledger_record(model, ok)
 
 
 def is_opencode_free(model: str) -> bool:
-    return model.startswith("opencode/") and oclib.is_free(model)
+    return oclib.is_opencode_free(model)
 
 
 def probe(model: str) -> str:
@@ -111,6 +145,16 @@ def backoff_over(model: str, ledger: dict, now: float) -> bool:
     return now >= float((ledger.get(model) or {}).get("cooldown_until", 0) or 0)
 
 
+def _account_cap_backoff_over(ledger: dict, now: float) -> bool:
+    return not any(
+        is_opencode_free(k)
+        and isinstance(v, dict)
+        and oclib.is_account_limit_error(v.get("last_error"))
+        and float(v.get("cooldown_until") or 0) > now
+        for k, v in ledger.items()
+    )
+
+
 def pick(chain: list[str], st: State, ledger: dict, now: float | None = None, current: str = "", since: float = 0) -> str:
     now = now or time.time()
     # Bounded session affinity: keep a working, fast default briefly (its prompt cache
@@ -125,25 +169,125 @@ def pick(chain: list[str], st: State, ledger: dict, now: float | None = None, cu
     return ""  # keep existing defaults while all routes are unavailable
 
 
-def mark_slow(st: State, now: float, recent: dict[str, float]) -> None:
+def slow_threshold_s(
+    model: str,
+    cfg: dict | None = None,
+    ladders: dict | None = None,
+    history_medians: dict[str, float] | None = None,
+) -> float | None:
+    """Dynamic capability-aware slow-step threshold in seconds, or None if exempt.
+
+    - Paid / OAuth-plan / subscription models (google-ai-plan/*, anthropic/*, openai/*,
+      google/*, opencode-go/*, or any paid route via oclib): None (never latency-benched).
+    - Free / gateway reasoning models: max(90.0, 2.5 * baseline).
+    - Fast non-reasoning free models: max(25.0, 2.5 * baseline).
+    """
+    if not isinstance(model, str) or "/" not in model:
+        return None
+    cfg_d = cfg if isinstance(cfg, dict) else {}
+    policy = oclib.routing_policy()
+    if oclib.is_paid_model(model, policy=policy, cfg=cfg_d, ladders=ladders):
+        return None
+    base = model.partition("#")[0]
+    meds = history_medians or {}
+    raw_base = meds.get(model) if model in meds else meds.get(base, 0.0)
+    baseline = max(0.0, float(raw_base or 0.0)) if isinstance(raw_base, (int, float)) and not isinstance(raw_base, bool) else 0.0
+    if oclib.is_reasoning_model(model, cfg=cfg_d, ladders=ladders):
+        return max(REASONING_SLOW_S, round(SLOW_BASELINE_MULT * baseline, 2))
+    return max(SLOW_S, round(SLOW_BASELINE_MULT * baseline, 2))
+
+
+def mark_slow(
+    st: State,
+    now: float,
+    recent: dict[str, float],
+    cfg: dict | None = None,
+    ladders: dict | None = None,
+    history_medians: dict[str, float] | None = None,
+) -> None:
+    cfg_d = cfg if isinstance(cfg, dict) else (oclib.load_json(oclib.CONFIG_PATH, {}) or {})
     for m, sec in recent.items():
-        if sec >= SLOW_S and st.slow_until.get(m, 0) <= now:
+        threshold = slow_threshold_s(m, cfg_d, ladders=ladders, history_medians=history_medians)
+        if threshold is None:
+            st.slow_until.pop(m, None)
+            continue
+        if sec >= threshold and st.slow_until.get(m, 0) <= now:
             st.slow_until[m] = now + SLOW_HOLD
-            oclib.log("sentinel", f"{m}: {sec:.0f} s per step over the last {SLOW_WINDOW // 60} min; "
+            oclib.log("sentinel", f"{m}: {sec:.0f} s per step over the last {SLOW_WINDOW // 60} min "
+                                  f"(threshold {threshold:.0f} s); "
                                   f"new sessions use the next model for {SLOW_HOLD // 60} min")
 
 
-def strong_routes(cfg: dict) -> list[str]:
-    """Same pool as context-engine/strong-model.mjs: declared gateway models of Claude Sonnet/Opus
-    class, omni-code, and reviewer-ranked >= 0.8."""
-    declared = {f"omniroute/{m}" for m in ((cfg.get("providers") or {}).get("omniroute") or {}).get("models") or {}}
-    ranked = set()
-    try:
+def _is_strong_candidate(
+    model: str,
+    mcfg: dict | None,
+    policy: dict,
+    ranked: set[str],
+    paid_ranked: set[str],
+) -> bool:
+    base = model.partition("#")[0]
+    if oclib._listed(model, policy.get("excludedModels", [])) or oclib._listed(model, policy.get("weakModels", [])):
+        return False
+    if oclib._listed(model, policy.get("strongModels", [])):
+        return True
+    if isinstance(mcfg, dict) and isinstance(mcfg.get("capabilities"), dict) and mcfg["capabilities"].get("strong") is True:
+        return True
+    if STRONG_NAME.search(base) or base in ranked:
+        return True
+    return bool(not WEAK_TIER_NAME.search(base) and (FRONTIER_NAME.search(base) or base in paid_ranked))
+
+
+def strong_routes(cfg: dict, ladders: dict | None = None) -> list[str]:
+    """Dynamic strong-model pool across all configured providers, active primary model,
+    reviewer rankings (>= 0.8), and paid frontier rankings."""
+    policy = oclib.routing_policy()
+    declared: dict[str, dict] = {}
+    providers_cfg = (cfg.get("providers") or {}) if isinstance(cfg, dict) else {}
+    if isinstance(providers_cfg, dict):
+        for prov, pdata in providers_cfg.items():
+            models_map = (pdata or {}).get("models") if isinstance(pdata, dict) else None
+            if isinstance(prov, str) and prov and isinstance(models_map, dict):
+                for mid, mcfg in models_map.items():
+                    if isinstance(mid, str) and mid:
+                        declared[f"{prov}/{mid}"] = mcfg if isinstance(mcfg, dict) else {}
+    cur_model = cfg.get("model") if isinstance(cfg, dict) else None
+    if isinstance(cur_model, str) and "/" in cur_model:
+        declared.setdefault(cur_model.partition("#")[0], {})
+
+    ranked: set[str] = set()
+    with contextlib.suppress(OSError, ValueError, TypeError, KeyError):
         r = oclib.load_json(os.path.join(oclib.CONFIG_DIR, "state/reviewer-ranking.json"), {}) or {}
-        ranked = {f"omniroute/{x['model']}" for x in r.get("ranking") or [] if x.get("score", 0) >= 0.8}
-    except Exception:
-        pass
-    return sorted(m for m in declared if STRONG_NAME.search(m) or m in ranked)
+        for x in (r.get("ranking") or []) if isinstance(r, dict) else []:
+            if not isinstance(x, dict):
+                continue
+            raw_score = x.get("score", 0)
+            score = (raw_score / 100.0 if raw_score > 1 else float(raw_score)) if isinstance(raw_score, (int, float)) else 0.0
+            rm = x.get("model")
+            if score < 0.8 or not isinstance(rm, str) or not rm:
+                continue
+            if ":" in rm and not rm.endswith(":free"):
+                prov_part, rest = rm.split(":", 1)
+                if prov_part and rest:
+                    ranked.add(f"{prov_part}/{rest}")
+            if "/" in rm:
+                ranked.add(rm)
+            ranked.add(f"omniroute/{rm}")
+
+    paid_ranked: set[str] = set()
+    if isinstance(ladders, dict) and isinstance(ladders.get("paid"), dict):
+        for chain in (ladders["paid"].get("categories") or {}).values():
+            if isinstance(chain, list):
+                for m in chain:
+                    if isinstance(m, str):
+                        paid_ranked.add(m.partition("#")[0])
+
+    return sorted(
+        m for m, mcfg in declared.items()
+        if _is_strong_candidate(m, mcfg, policy, ranked, paid_ranked)
+    )
+
+
+_ORIG_STRONG_ROUTES = strong_routes
 
 
 def gateway_says(model: str) -> str:
@@ -161,38 +305,54 @@ def gateway_says(model: str) -> str:
     except urllib.error.HTTPError as e:
         try:
             msg = json.load(e).get("error", {}).get("message", "")
-        except Exception:
+        except (OSError, ValueError, AttributeError):
             msg = ""
         return f"HTTP {e.code}: {str(msg)[:160]}"
-    except Exception as e:
+    except (OSError, ValueError) as e:
         return f"unreachable: {e!r}"[:180]
 
 
 def notify(summary: str, body: str, urgency: str = "critical") -> None:
     try:
         subprocess.run(["notify-send", "-a", "OpenCode", "-u", urgency, "-h",
-                        "string:x-dunst-stack-tag:opencode-strong-models", summary, body], timeout=10)
-    except Exception as exc:
+                        "string:x-dunst-stack-tag:opencode-strong-models", summary, body],
+                       timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
         oclib.log("sentinel", f"notify failed: {exc!r}")
 
 
-def check_strong(st: State, cfg: dict, ledger: dict, now: float) -> None:
+def check_strong(st: State, cfg: dict, ledger: dict, now: float, ladders: dict | None = None) -> None:
     """Desktop alert when every strong route has been failing for STRONG_DOWN_ALERT_S, and when one
     works again. A ledger entry stays until a success, so "in the ledger" = not working."""
     policy = oclib.routing_policy()
-    routes = [m for m in strong_routes(cfg) if oclib.route_allowed(m, "background", policy)]
+    all_strong = (
+        strong_routes(cfg, ladders=ladders)
+        if strong_routes is _ORIG_STRONG_ROUTES
+        else strong_routes(cfg)
+    )
+    cur_model = (cfg.get("model") or "").partition("#")[0] if isinstance(cfg, dict) and isinstance(cfg.get("model"), str) else ""
+    if cur_model and cur_model in all_strong and oclib.ledger_available(ledger, cur_model, now) and cur_model not in ledger:
+        if st.strong_alerted:
+            oclib.log("sentinel", f"strong models back: {cur_model}")
+            notify("OpenCode: strong models are back", f"{cur_model} answered again.", "normal")
+        st.strong_down_since, st.strong_alerted = 0.0, False
+        return
+    routes = [m for m in all_strong if oclib.route_allowed(m, "background", policy)]
     if not routes:
         return
     # Strong routes sit below the ladder pick, so the failback probes never reach them and their entries
     # stayed for good (2026-11-18 review: four routes 14.6 h past their cooldown, ALERTs followed by
     # "answered: OK"). When every one looks down, re-test one whose cooldown is over.
     if all(m in ledger for m in routes) and now - st.strong_probe_at >= STRONG_PROBE_S:
-        expired = [m for m in routes if float((ledger.get(m) or {}).get("cooldown_until", 0) or 0) <= now]
+        expired = [
+            m for m in routes
+            if m.startswith("omniroute/") and float((ledger.get(m) or {}).get("cooldown_until", 0) or 0) <= now
+        ]
         if expired:
             st.strong_probe_at = now
             said = gateway_says(expired[0])
-            if said.startswith("answered:") and re.search(r"\bOK\b", said, re.I):
-                oclib.ledger_record(expired[0], True)
+            if said.startswith("answered:") and re.search(r"\bOK\b", said, re.IGNORECASE):
+                _record_ledger(expired[0], True, now=now)
                 ledger = {k: v for k, v in ledger.items() if k != expired[0]}
                 oclib.log("sentinel", f"strong probe: {expired[0]} {said[:60]}; cleared from the ledger")
     down = all(m in ledger for m in routes)
@@ -207,7 +367,11 @@ def check_strong(st: State, cfg: dict, ledger: dict, now: float) -> None:
     if st.strong_alerted or now - st.strong_down_since < STRONG_DOWN_ALERT_S:
         return
     st.strong_alerted = True
-    sample = gateway_says(routes[0])
+    sample = (
+        gateway_says(routes[0])
+        if routes[0].startswith("omniroute/")
+        else str((ledger.get(routes[0]) or {}).get("last_error") or "cooling down")[:160]
+    )
     since = time.strftime("%H:%M", time.localtime(st.strong_down_since))
     oclib.log("sentinel", f"ALERT every strong route failing since {since} ({len(routes)} routes); {routes[0]} {sample}")
     notify("OpenCode: strong models are down",
@@ -215,29 +379,64 @@ def check_strong(st: State, cfg: dict, ledger: dict, now: float) -> None:
            f"{routes[0]} {sample}\nCheck: omniroute logs / oc-status.py")
 
 
+def _clear_recovered_paid_ledger(ledger: dict, policy: dict, now: float) -> set[str]:
+    """Paid / OAuth routes are never background-probed; clear expired ledger entries once
+    OpenCode's session store records a real completed assistant turn after the failure."""
+    candidates: dict[str, float] = {}
+    for model, info in list(ledger.items()):
+        if not isinstance(info, dict) or oclib.route_allowed(model, "background", policy):
+            continue
+        until = float(info.get("cooldown_until") or 0)
+        if until > now:
+            continue
+        backoff = max(float(info.get("backoff") or 60), 60.0)
+        failed_at = max(0.0, until - backoff) if until > 0 else max(0.0, now - 86400)
+        candidates[model] = failed_at
+    if not candidates:
+        return set()
+    completions = oclib.recent_model_completions(min(candidates.values()))
+    cleared: set[str] = set()
+    for model, failed_at in candidates.items():
+        if completions.get(model, 0.0) > failed_at:
+            _record_ledger(model, True, now=now)
+            ledger.pop(model, None)
+            cleared.add(model)
+            oclib.log("sentinel", f"{model}: real session turn succeeded after cooldown; cleared from ledger")
+    return cleared
+
+
 def tick(st: State, now: float | None = None) -> dict[str, str]:
     now = now or time.time()
-    ladders = oclib.load_ladders()
+    raw_ladders = oclib.load_ladders()
     policy = oclib.routing_policy()
     cats = {cat: [m for m in chain if oclib.route_allowed(m, "background", policy)]
-            for cat, chain in (ladders.get("categories") or {}).items()}
+            for cat, chain in (raw_ladders.get("categories") or {}).items()}
     if not any(cats.values()):
         return st.last_effective
-    ladders = {**ladders, "categories": cats}
+    ladders = {**raw_ladders, "categories": cats}
     cfg = oclib.load_json(oclib.CONFIG_PATH, {}) or {}
     if cfg.get("pin_model"):
         return st.last_effective
 
-    if not st.capped and oclib.free_limit_since(max(now - CAP_LOOKBACK, st.cap_cleared_at)):
+    ledger = oclib.load_ledger()
+    _clear_recovered_paid_ledger(ledger, policy, now)
+
+    if not st.capped and oclib.opencode_free_capped(now, ledger, CAP_LOOKBACK, st.cap_cleared_at):
         st.capped = True
         oclib.log("sentinel", "OpenCode free allowance exhausted — routing new sessions past opencode/*-free")
 
-    ledger = oclib.load_ledger()
     try:
-        check_strong(st, cfg, ledger, now)
-    except Exception as exc:
+        check_strong(st, cfg, ledger, now, ladders=raw_ladders)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
         oclib.log("sentinel", f"strong check error: {exc!r}")
-    mark_slow(st, now, oclib.step_latency(now - SLOW_WINDOW, SLOW_MIN_STEPS))
+    mark_slow(
+        st,
+        now,
+        oclib.step_latency(now - SLOW_WINDOW, SLOW_MIN_STEPS),
+        cfg=cfg,
+        ladders=raw_ladders,
+        history_medians=oclib.baseline_step_latency(now),
+    )
 
     # failback: probe the best-ranked models that still carry a ledger entry or account cap
     wanted: list[str] = []
@@ -260,7 +459,8 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
         if (not capped_free and m not in ledger) or not backoff_over(m, ledger, now):
             continue  # already usable once cap lifted, or still inside its backoff
         if capped_free:
-            if capped_probe_done or now - st.last_cap_probe < PROBE_INTERVAL:
+            if (capped_probe_done or now - st.last_cap_probe < PROBE_INTERVAL
+                    or not _account_cap_backoff_over(ledger, now)):
                 continue  # the cap is account-wide: one probe answers for every free model
             capped_probe_done = True
             st.last_cap_probe = now
@@ -270,6 +470,7 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
         if res == "capped" and is_opencode_free(m):
             st.capped = True
             st.last_cap_probe = now
+            _record_ledger(m, False, "account limit", PROBE_INTERVAL, now=now)
             oclib.log("sentinel", f"probe {m}: free tier still capped")
         elif res == "ok":
             st.probe_failed_until.pop(m, None)
@@ -279,11 +480,11 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
                 st.capped = False
                 st.cap_cleared_at = now
                 for k, v in list(ledger.items()):
-                    if is_opencode_free(k) and isinstance(v, dict) and v.get("last_error") == "account limit":
+                    if is_opencode_free(k) and isinstance(v, dict) and oclib.is_account_limit_error(v.get("last_error")):
                         cleared.add(k)
                         ledger.pop(k, None)
                         st.probe_failed_until.pop(k, None)
-                        oclib.ledger_record(k, True)
+                        _record_ledger(k, True, now=now)
                 oclib.log("sentinel", "OpenCode free allowance is back")
             oclib.log("sentinel", f"probe {m}: healthy")
         else:
@@ -314,8 +515,11 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
 
 
 def apply(effective: dict[str, str], ladders: dict, cfg: dict, st: State, now: float = 0) -> None:
+    policy = oclib.routing_policy()
+    build_chain = (ladders.get("categories") or {}).get("build") or []
+    manual_primary = oclib.is_manual_primary_model(cfg.get("model"), build_chain, policy)
     title_agent = ((cfg.get("agents") or {}).get("title") if isinstance(cfg.get("agents"), dict) else None)
-    need_model = bool(effective.get("build") and cfg.get("model") != effective["build"])
+    need_model = bool(effective.get("build") and not manual_primary and cfg.get("model") != effective["build"])
     need_small = bool(effective.get("quick") and "small_model" in cfg and cfg.get("small_model") != effective["quick"])
     need_title = bool(effective.get("quick") and isinstance(title_agent, dict) and "model" in title_agent
                       and title_agent.get("model") != effective["quick"])
@@ -366,7 +570,7 @@ def run_loop() -> None:
                         oclib.log("sentinel", f"memory index: {res}")
             except KeyboardInterrupt:
                 break
-            except Exception as exc:  # never die on a transient error
+            except Exception as exc:  # noqa: BLE001 - never die on a transient error
                 oclib.log("sentinel", f"loop error: {exc!r}")
             time.sleep(POLL_SECONDS)
     finally:
@@ -381,39 +585,33 @@ def is_sentinel(pid: int) -> bool:
             with open(f"/proc/{pid}/cmdline", "rb") as fh:
                 return b"sentinel.py" in fh.read()
         if oclib.IS_WINDOWS:
-            import subprocess
             out = subprocess.run(
                 ["powershell", "-NoProfile", "-Command",
                  f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
-                capture_output=True, text=True, timeout=15, **oclib.NO_WINDOW).stdout
+                capture_output=True, text=True, timeout=15, check=False, **oclib.NO_WINDOW).stdout
             return "sentinel.py" in out
-    except Exception:
+    except (OSError, subprocess.SubprocessError, ValueError):
         return False
     return False
 
 
 def write_pid() -> None:
     pid_file = os.path.join(oclib.CONFIG_DIR, "sentinel.pid")
-    try:
+    with contextlib.suppress(OSError):
         if os.path.exists(pid_file):
-            try:
-                old = int(open(pid_file).read().strip())
+            with contextlib.suppress(OSError, ValueError):
+                with open(pid_file, encoding="utf-8") as fh:
+                    old = int(fh.read().strip())
                 if old != os.getpid() and is_sentinel(old):
                     os.kill(old, 15)
                     time.sleep(0.5)
-            except Exception:
-                pass
-        with open(pid_file, "w") as f:
+        with open(pid_file, "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
-    except Exception:
-        pass
 
 
 def remove_pid() -> None:
-    try:
+    with contextlib.suppress(OSError):
         os.remove(os.path.join(oclib.CONFIG_DIR, "sentinel.pid"))
-    except Exception:
-        pass
 
 
 if __name__ == "__main__":

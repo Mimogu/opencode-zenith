@@ -32,7 +32,7 @@ const SUITE_TMP = fs.mkdtempSync(path.join(os.tmpdir(), "frontier-upgrades-"));
 process.env.OPENCODE_CONFIG_DIR = SUITE_TMP;
 process.env.OLLAMA_HOST = "127.0.0.1:9";
 
-const { providerCapabilities, _clearCapabilitiesCache } = await import("../lib/provider-capabilities.mjs");
+const { providerCapabilities, stallMsForModel, extractUnsupportedParam, recordUnsupportedParam, _clearCapabilitiesCache } = await import("../lib/provider-capabilities.mjs");
 const { contextBudget } = await import("../plugins/context-engine/context-budget.mjs");
 const { isStrong, highScoredLabModels, _clearStrongCache } = await import("../plugins/context-engine/strong-model.mjs");
 const { ollamaBaseUrl, embedQuery, _testing: embedTesting } = await import("../plugins/context-engine/embed.mjs");
@@ -41,7 +41,7 @@ const { observeRequest, _observedForTest } = await import("../plugins/context-en
 const { prune, trim, maskFailedShell } = await import("../plugins/context-engine/prune.mjs");
 const { ThrashCircuitBreaker, BREAKER_TAG, stripVolatileNoise } = await import("../plugins/context-engine/guards.mjs");
 const { buildCompactionAnchor } = await import("../plugins/context-engine/handoff.mjs");
-const { classifyEffort, applyEffortOption, supportsReasoning, isClaudeOrAnthropicModel, isFreeTierModel } = await import("../plugins/context-engine/effort-router.mjs");
+const { classifyEffort, applyEffortOption, sanitizeModelOptions, supportsReasoning, isClaudeOrAnthropicModel, isFreeTierModel } = await import("../plugins/context-engine/effort-router.mjs");
 const { runPostEditSensor, checkFileSyntaxAndSymbols, SENSOR_TAG } = await import("../plugins/context-engine/post-edit-sensor.mjs");
 const { ReadViewport, UNBOUNDED_READ_MAX_CHARS, BOUNDED_READ_MAX_CHARS } = await import("../plugins/context-engine/read-viewport.mjs");
 const contextEngineMod = await import("../plugins/context-engine/index.js");
@@ -1084,5 +1084,89 @@ test("Upgrade 8: Adaptive Planner-Executor & Escalating Effort Router (routine l
       delete process.env[k];
     }
     process.env.OPENCODE_CONFIG_DIR = SUITE_TMP;
+  }
+});
+
+test("Upgrade 9: Dynamic Self-Healing providerCapabilities (stallMsForModel, atomic state/unsupported-params.json learning, and effort-router option sanitization)", () => {
+  const dir = mkCfgDir("upgrade9", {
+    "ladders.json": {
+      meta: {
+        "future-ai/hyper-1": { context: 400_000, reasoning: true },
+        "future-ai/lite-chat": { context: 128_000, reasoning: false },
+      },
+    },
+  });
+
+  const prevStall = process.env.OPENCODE_STALL_MS;
+  delete process.env.OPENCODE_STALL_MS;
+  try {
+    // 1. Dynamic stall budgets across paid/OAuth-plan frontier, general reasoning, and fast non-reasoning
+    expect(stallMsForModel("google-ai-plan/gemini-4-neon", dir)).toBe(360_000);
+    expect(stallMsForModel({ providerID: "anthropic", id: "claude-sonnet-4-6" }, dir)).toBe(360_000);
+    expect(stallMsForModel("openai/gpt-6.3-astra", dir)).toBe(360_000);
+    expect(stallMsForModel("opencode-go/deepseek-v4-pro", dir)).toBe(360_000);
+    expect(stallMsForModel("future-ai/hyper-1", dir)).toBe(240_000);
+    expect(stallMsForModel("future-ai/lite-chat", dir)).toBe(120_000);
+
+    // 2. Before learning unsupported parameters, future-ai/hyper-1 receives reasoningEffort
+    const evBefore = {
+      agent: "build",
+      model: { providerID: "future-ai", id: "hyper-1" },
+      messages: [{ role: "user", content: "Fix the deadlock bug in scheduler.ts" }],
+      options: { customParam: "keep-for-now", maxTokens: 4096 },
+    };
+    expect(applyEffortOption(evBefore, { configDir: dir })?.effort).toBe("high");
+    expect(evBefore.options.reasoningEffort).toBe("high");
+    expect(evBefore.options.customParam).toBe("keep-for-now");
+
+    // 3. Extract and atomically persist unsupported parameters
+    const p1 = extractUnsupportedParam("400 Bad Request: Unknown parameter 'reasoningEffort'");
+    const p2 = extractUnsupportedParam("Unrecognized request argument 'customParam'");
+    expect(p1).toBe("reasoningEffort");
+    expect(p2).toBe("customParam");
+
+    const r1 = recordUnsupportedParam("future-ai/hyper-1", p1, dir);
+    expect(r1.newlyLearned).toBe(true);
+    // Duplicate recording reports newlyLearned: false
+    expect(recordUnsupportedParam("future-ai/hyper-1", p1, dir).newlyLearned).toBe(false);
+    const r2 = recordUnsupportedParam({ providerID: "future-ai", id: "hyper-1" }, p2, dir);
+    expect(r2.newlyLearned).toBe(true);
+    for (const coreKey of ["model", "messages", "contents", "system", "instructions", "prompt", "tools", "stream"]) {
+      expect(recordUnsupportedParam("future-ai/hyper-1", coreKey, dir)).toEqual({ param: null, newlyLearned: false, path: null });
+    }
+
+    const diskJson = JSON.parse(fs.readFileSync(path.join(dir, "state", "unsupported-params.json"), "utf8"));
+    expect(diskJson).toEqual({
+      "future-ai": ["reasoningEffort", "customParam"],
+      "future-ai/hyper-1": ["reasoningEffort", "customParam"],
+    });
+
+    // Immediate cache consistency without manual _clearCapabilitiesCache()
+    const caps = providerCapabilities("future-ai/hyper-1", dir);
+    expect(caps.unsupportedParams).toEqual(["reasoningEffort", "customParam"]);
+
+    // 4. Subsequent turns automatically strip unsupportedParams (including camel/snake aliases) on both reasoning and non-reasoning models
+    const evAfter = {
+      agent: "build",
+      model: { providerID: "future-ai", id: "hyper-1" },
+      messages: [{ role: "user", content: "Fix the deadlock bug in scheduler.ts" }],
+      options: { customParam: "must-strip", custom_param: "must-strip-snake", maxTokens: 4096 },
+    };
+    applyEffortOption(evAfter, { configDir: dir });
+    expect(evAfter.options).toEqual({ maxTokens: 4096 });
+    expect(evAfter.effortHint?.effort).toBe("high");
+
+    const nonReasoningEv = {
+      agent: "build",
+      model: "future-ai/lite-chat",
+      messages: [{ role: "user", content: "hi" }],
+      options: { customParam: "bad", reasoningEffort: "low", temperature: 0.2 },
+    };
+    expect(applyEffortOption(nonReasoningEv, { configDir: dir })).toBeNull();
+    expect(nonReasoningEv.options).toEqual({ temperature: 0.2 });
+    expect(sanitizeModelOptions("future-ai/hyper-1", { reasoning_effort: "high", ok: 1 }, dir)).toEqual({ ok: 1 });
+  } finally {
+    if (prevStall === undefined) delete process.env.OPENCODE_STALL_MS;
+    else process.env.OPENCODE_STALL_MS = prevStall;
   }
 });

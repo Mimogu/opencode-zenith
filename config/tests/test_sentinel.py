@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Offline tests for sentinel.tick: per-category failover, free-cap routing,
 probe-verified failback and probe throttling. No model calls."""
 
@@ -6,15 +5,17 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, CFG)
-import oclib  # noqa: E402
-import sentinel  # noqa: E402
+import oclib
+import sentinel
 
 F1, F2 = "opencode/a-free", "opencode/b-free"
 GW, OR = "omniroute/omni-code", "openrouter/x/y:free"
@@ -44,16 +45,23 @@ class Env:
         self.agents: dict = {}
         self.config: dict = {"model": F1, "small_model": F1}
         self.steps: dict[str, float] = {}
+        self.baselines: dict[str, float] = {}
+        self.completions: dict[str, float] = {}
+        self.ladders_meta: dict = {}
 
     def install(self, tc: unittest.TestCase):
         fixture_policy(tc)
         saved = {n: getattr(oclib, n) for n in (
             "load_ladders", "load_json", "load_ledger", "free_limit_since",
-            "sync_agents", "sync_config_models", "log", "ledger_record", "step_latency")}
+            "sync_agents", "sync_config_models", "log", "ledger_record",
+            "step_latency", "baseline_step_latency", "recent_model_completions")}
         saved_probe = sentinel.probe
         tc.addCleanup(lambda: [setattr(oclib, n, f) for n, f in saved.items()])
         tc.addCleanup(lambda: setattr(sentinel, "probe", saved_probe))
-        oclib.load_ladders = lambda: {"categories": {k: list(v) for k, v in LADDERS["categories"].items()}}
+        oclib.load_ladders = lambda: {
+            "categories": {k: list(v) for k, v in LADDERS["categories"].items()},
+            "meta": dict(self.ladders_meta),
+        }
         oclib.load_json = lambda path, default=None: dict(self.config)
         oclib.load_ledger = lambda: dict(self.ledger)
         oclib.free_limit_since = lambda since: self.cap
@@ -79,7 +87,11 @@ class Env:
         oclib.ledger_record = fake_ledger_record
         oclib.log = lambda *a, **k: None
         self.steps = {}
+        self.baselines = {}
+        self.completions = {}
         oclib.step_latency = lambda since, min_steps=6, until_s=None: dict(self.steps)
+        oclib.baseline_step_latency = lambda *a, **k: dict(self.baselines)
+        oclib.recent_model_completions = lambda *a, **k: dict(self.completions)
 
         def fake_probe(model: str) -> str:
             self.probed.append(model)
@@ -125,6 +137,9 @@ class SentinelTest(unittest.TestCase):
         eff = sentinel.tick(sentinel.State(), now=1000)
         self.assertEqual(eff["build"], GW, "both free models slow: the next one in the chain")
         self.env.steps = {F1: 25.0, F2: 30.0, GW: 40.0}
+        eff = sentinel.tick(sentinel.State(), now=1000)
+        self.assertEqual(eff["build"], GW, "gateway reasoning model at 40 s/step (< 90 s) is not slow")
+        self.env.steps = {F1: 25.0, F2: 30.0, GW: 95.0}
         eff = sentinel.tick(sentinel.State(), now=1000)
         self.assertEqual(eff["build"], F1, "everything slow: the head, never none")
 
@@ -352,12 +367,110 @@ class RoutingPolicyTest(unittest.TestCase):
             path = tf.name
         try:
             oclib.OPENCODE_LOG = path
-            from datetime import datetime, timezone
-            t0 = datetime(2026, 12, 22, 4, 4, 0, tzinfo=timezone.utc).timestamp()
+            t0 = datetime(2026, 12, 22, 4, 4, 0, tzinfo=UTC).timestamp()
             self.assertTrue(oclib.free_limit_since(t0))
         finally:
             oclib.OPENCODE_LOG = orig_log
             os.unlink(path)
+
+    def test_dynamic_connected_providers_from_sqlite_and_auth_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "opencode.db")
+            con = sqlite3.connect(db_path)
+            con.execute(
+                "create table credential ("
+                "id text primary key, integration_id text, method_id text, value text, active integer)"
+            )
+            con.execute(
+                "insert into credential values (?,?,?,?,?)",
+                ("c1", "future-oauth", "oauth", '{"type":"oauth"}', 1),
+            )
+            con.execute(
+                "insert into credential values (?,?,?,?,?)",
+                ("c2", "inactive-prov", "oauth", '{"type":"oauth"}', 0),
+            )
+            con.commit()
+            con.close()
+            oclib.atomic_write_json(
+                os.path.join(tmp, "auth.json"),
+                {"custom-sub": {"type": "api"}},
+            )
+            with patch.object(oclib, "CONFIG_DIR", tmp), \
+                    patch.object(oclib, "DATA_DIR", tmp), \
+                    patch.object(oclib, "OPENCODE_DB", db_path), \
+                    patch.object(oclib, "routing_policy", return_value={
+                        "version": 1, "routingProfile": "subscription-saver",
+                        "providers": ["opencode", "omniroute"], "localModels": [],
+                        "nonFreeModels": [], "paidModels": [], "paidActions": [],
+                    }):
+                oclib._CONNECTED_DB_CACHE["path"] = ""
+                connected = oclib.connected_providers({})
+                self.assertIn("future-oauth", connected)
+                self.assertEqual(connected["future-oauth"]["auth"], "oauth")
+                self.assertIn("custom-sub", connected)
+                self.assertNotIn("inactive-prov", connected)
+                self.assertTrue(oclib.is_paid_model("future-oauth/frontier-1", cfg={}))
+                self.assertIsNone(sentinel.slow_threshold_s("future-oauth/frontier-1", {}))
+                # Zero-cost declared free NIM stays free, not paid
+                nim_cfg = {"providers": {"nvidia": {"models": {"free-nim": {"name": "Free NIM (NVIDIA free)"}}}}}
+                self.assertFalse(oclib.is_paid_model("nvidia/free-nim", cfg=nim_cfg))
+                self.assertEqual(sentinel.slow_threshold_s("nvidia/free-nim", nim_cfg), 25.0)
+
+    def test_sync_config_models_and_sync_agents_skip_capped_opencode_free(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = os.path.join(tmp, "opencode.json")
+            ledger_path = os.path.join(tmp, ".cooldown_state.json")
+            log_path = os.path.join(tmp, "opencode.log")
+            agents_dir = os.path.join(tmp, "agents")
+            os.makedirs(agents_dir)
+            with open(os.path.join(agents_dir, "explorer.md"), "w", encoding="utf-8") as f:
+                f.write("---\nmodel: opencode/muse-ember-1.1-free\n---\nbody\n")
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write(
+                    'timestamp=2026-12-25T11:50:55.163Z level=WARN cause="AI.Error: Free usage limit reached. '
+                    'This workspace has OpenCode Go"\n'
+                )
+            oclib.atomic_write_json(
+                cfg_path,
+                {"model": "opencode/muse-ember-1.1-free", "small_model": "opencode/muse-ember-1.1-free"},
+            )
+            oclib.atomic_write_json(
+                ledger_path,
+                {"opencode/muse-ember-1.1-free": {"cooldown_until": 9999999999.0, "last_error": "account limit"}},
+            )
+            ladders = {
+                "categories": {
+                    "build": ["opencode/muse-ember-1.1-free", "opencode/b-free", GW],
+                    "explore": ["opencode/muse-ember-1.1-free", GW],
+                    "quick": ["opencode/muse-ember-1.1-free", OR, GW],
+                    "plan": [GW],
+                    "review": [GW],
+                }
+            }
+            policy = {
+                "version": 1,
+                "routingProfile": "subscription-saver",
+                "providers": ["opencode", "openrouter", "omniroute"],
+                "localModels": [],
+                "nonFreeModels": [],
+                "paidModels": [],
+                "paidActions": [],
+            }
+            with patch.object(oclib, "CONFIG_DIR", tmp), \
+                    patch.object(oclib, "CONFIG_PATH", cfg_path), \
+                    patch.object(oclib, "LEDGER_PATH", ledger_path), \
+                    patch.object(oclib, "AGENTS_DIR", agents_dir), \
+                    patch.object(oclib, "OPENCODE_LOG", log_path), \
+                    patch.object(oclib, "routing_policy", return_value=policy):
+                oclib.sync_config_models(ladders)
+                oclib.sync_agents(ladders)
+            with open(cfg_path, encoding="utf-8") as fh:
+                disk_cfg = json.load(fh)
+            with open(os.path.join(agents_dir, "explorer.md"), encoding="utf-8") as fh:
+                explorer_md = fh.read()
+            self.assertEqual(disk_cfg["model"], GW)
+            self.assertEqual(disk_cfg["small_model"], OR)
+            self.assertIn(f"model: {GW}", explorer_md)
 
 
 class StrongAlertTest(unittest.TestCase):
@@ -415,6 +528,249 @@ class StrongAlertTest(unittest.TestCase):
         oclib.load_json = lambda path, default=None: {"ranking": []}
         self.assertEqual(self.real_routes(cfg), ["omniroute/agy/claude-sonnet-4-6",
                          "omniroute/antigravity/claude-opus-4-6-thinking", "omniroute/omni-code"])
+
+
+class DynamicCapabilityAndThresholdTest(unittest.TestCase):
+    def setUp(self):
+        self.env = Env()
+        self.env.install(self)
+        self.st = sentinel.State()
+
+    def test_paid_and_oauth_plan_models_are_exempt_from_slow_benching(self):
+        neon = "google-ai-plan/gemini-4-neon"
+        paid_models = [
+            neon,
+            "anthropic/claude-opus-4-6",
+            "openai/gpt-6.3-astra",
+            "google/gemini-4-carbon",
+            "opencode-go/kimi-k3.1-pro",
+            "future-ai-plan/hyper-reasoner-1",
+            "openrouter/anthropic/claude-opus-4.6",
+            "opencode/paid-enterprise",
+        ]
+        for m in paid_models:
+            self.assertTrue(oclib.is_paid_model(m, cfg={}), m)
+            self.assertIsNone(sentinel.slow_threshold_s(m, {}), m)
+
+        # Free-tier direct providers (nvidia/*, explabs/*, opencode/big-pickle) without ladders are FREE, not paid!
+        self.assertFalse(oclib.is_paid_model("nvidia/meta/llama-3.3-70b-instruct", cfg={}))
+        self.assertEqual(sentinel.slow_threshold_s("nvidia/meta/llama-3.3-70b-instruct", {}), 25.0)
+        self.assertFalse(oclib.is_paid_model("explabs/deepseek-v4.1-flash", cfg={}))
+        self.assertEqual(sentinel.slow_threshold_s("explabs/deepseek-v4.1-flash", {}), 90.0)
+        self.assertFalse(oclib.is_paid_model("opencode/big-pickle", cfg={}))
+        self.assertEqual(sentinel.slow_threshold_s("opencode/big-pickle", {}), 25.0)
+        # Unless explicitly priced > 0 or listed in ladders["paid"] / paidModels / nonFreeModels
+        self.assertTrue(
+            oclib.is_paid_model(
+                "explabs/gpt-6-luna",
+                cfg={},
+                ladders={"paid": {"categories": {"build": ["explabs/gpt-6-luna"]}}},
+            )
+        )
+        self.assertTrue(
+            oclib.is_paid_model(
+                "nvidia/pro-endpoint",
+                cfg={"providers": {"nvidia": {"models": {"pro-endpoint": {"cost": {"input": 2.0, "output": 8.0}}}}}},
+            )
+        )
+        # Unknown unconnected non-paid route falls back to False
+        self.assertFalse(oclib.is_paid_model("unconnected-free-gw/model-1", cfg={}))
+
+        # Even at 21s, 47s, 120s, and 240s per step, Gemini 4 Neon is NEVER benched by sentinel.
+        self.st.slow_until[neon] = 9999.0  # stale slow state is actively cleared
+        for latency in (21.0, 47.0, 120.0, 240.0):
+            self.env.steps = {neon: latency, F1: 4.0}
+            sentinel.tick(self.st, now=1000)
+            self.assertNotIn(neon, self.st.slow_until, f"{neon} benched at {latency}s")
+
+    def test_check_strong_forwards_ladders_paid_rankings_to_strong_routes(self):
+        cfg = {
+            "model": "custom-oauth/novel-frontier-x",
+            "providers": {
+                "omniroute": {"models": {"omni-code": {}}},
+            },
+        }
+        ladders = {"paid": {"categories": {"build": ["custom-oauth/novel-frontier-x"]}}}
+        self.assertIn("custom-oauth/novel-frontier-x", sentinel.strong_routes(cfg, ladders=ladders))
+        alerts: list[tuple[str, str]] = []
+        with patch.object(sentinel, "notify", side_effect=lambda s, b, u="critical": alerts.append((s, b))), \
+                patch.object(sentinel, "gateway_says", side_effect=AssertionError("must not hit gateway")):
+            st = sentinel.State()
+            for t in range(1000, 1000 + 2 * sentinel.STRONG_DOWN_ALERT_S, 60):
+                sentinel.check_strong(
+                    st, cfg, {"omniroute/omni-code": {"cooldown_until": 99999.0}}, float(t), ladders=ladders
+                )
+        self.assertEqual(alerts, [])
+
+    def test_free_and_gateway_reasoning_thresholds_scale_dynamically(self):
+        ladders = {
+            "categories": {"build": ["opencode/custom-thinker-free", F1]},
+            "meta": {
+                "opencode/custom-thinker-free": {"reasoning": True, "cost_input": 0, "cost_output": 0},
+                "openrouter/scaledown/toolcall:free": {"reasoning": False, "cost_input": 0, "cost_output": 0},
+            },
+        }
+        cfg = {
+            "providers": {
+                "omniroute": {
+                    "models": {
+                        "custom-declared-reasoner": {"capabilities": {"reasoning": True}},
+                        "omni-code-fast-override": {"capabilities": {"reasoning": False}},
+                    }
+                }
+            }
+        }
+        # Detected via ladders.json meta.reasoning
+        self.assertEqual(sentinel.slow_threshold_s("opencode/custom-thinker-free", cfg, ladders), 90.0)
+        self.assertEqual(
+            sentinel.slow_threshold_s(
+                "opencode/custom-thinker-free", cfg, ladders,
+                history_medians={"opencode/custom-thinker-free": 48.0},
+            ),
+            120.0,
+        )
+        # Detected via opencode.json capabilities.reasoning
+        self.assertEqual(sentinel.slow_threshold_s("omniroute/custom-declared-reasoner", cfg, ladders), 90.0)
+        self.assertEqual(sentinel.slow_threshold_s("omniroute/omni-code-fast-override", cfg, ladders), 25.0)
+        # Detected via reasoning model family patterns
+        for rm in ("opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free", GW):
+            self.assertEqual(sentinel.slow_threshold_s(rm, cfg, ladders), 90.0, rm)
+        # Explicit reasoning=False in ladders.meta stays fast threshold (25s)
+        self.assertEqual(sentinel.slow_threshold_s("openrouter/scaledown/toolcall:free", cfg, ladders), 25.0)
+        self.assertEqual(
+            sentinel.slow_threshold_s(
+                "openrouter/scaledown/toolcall:free", cfg, ladders,
+                history_medians={"openrouter/scaledown/toolcall:free": 14.0},
+            ),
+            35.0,
+        )
+
+    def test_free_reasoning_tolerates_60s_while_slow_non_reasoning_rotates(self):
+        reason_free = "opencode/muse-ember-1.1-free"
+        fast_free = "opencode/fast-chat-free"
+        oclib.load_ladders = lambda: {
+            "categories": {c: [reason_free, fast_free, GW] for c in oclib.CATEGORIES},
+            "meta": {
+                reason_free: {"reasoning": True, "cost_input": 0, "cost_output": 0},
+                fast_free: {"reasoning": False, "cost_input": 0, "cost_output": 0},
+            },
+        }
+        # 60s/step on a free reasoning model is normal thinking -> NOT benched
+        self.env.steps = {reason_free: 60.0, fast_free: 4.0}
+        eff = sentinel.tick(sentinel.State(), now=1000)
+        self.assertEqual(eff["build"], reason_free)
+
+        # 95s/step on free reasoning (>90s) + 30s/step on non-reasoning (>=25s) -> rotates to GW
+        self.env.steps = {reason_free: 95.0, fast_free: 30.0, GW: 18.0}
+        eff2 = sentinel.tick(sentinel.State(), now=2000)
+        self.assertEqual(eff2["build"], GW)
+
+    def test_strong_routes_and_check_strong_recognize_oauth_primary_models(self):
+        cfg = {
+            "model": "google-ai-plan/gemini-4-neon",
+            "providers": {
+                "omniroute": {
+                    "models": {
+                        "omni-code": {},
+                        "omni-quick": {},
+                        "openrouter/recursive/flint-v1.1:free": {},
+                    }
+                },
+                "nvidia": {
+                    "models": {
+                        "nvidia/nemotron-3.5-super-vl-120b-a12b": {},
+                    }
+                },
+                "anthropic": {
+                    "models": {
+                        "claude-fable-5.2": {},
+                        "claude-haiku-4.5": {},
+                    }
+                },
+            },
+        }
+        with patch.object(
+            oclib, "load_json",
+            return_value={"ranking": [{"model": "nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b", "score": 0.88}]},
+        ):
+            routes = sentinel.strong_routes(cfg)
+        self.assertEqual(
+            routes,
+            [
+                "anthropic/claude-fable-5.2",
+                "google-ai-plan/gemini-4-neon",
+                "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+                "omniroute/omni-code",
+            ],
+        )
+        # While google-ai-plan/gemini-4-neon is healthy as active primary model, check_strong never alerts
+        alerts: list[tuple[str, str]] = []
+        with patch.object(sentinel, "notify", side_effect=lambda s, b, u="critical": alerts.append((s, b))), \
+                patch.object(sentinel, "gateway_says", side_effect=AssertionError("must not hit gateway")):
+            st = sentinel.State()
+            for t in range(1000, 1000 + 2 * sentinel.STRONG_DOWN_ALERT_S, 60):
+                sentinel.check_strong(st, cfg, {"omniroute/omni-code": {"cooldown_until": 99999.0}}, float(t))
+        self.assertEqual(alerts, [])
+
+    def test_free_cap_persists_from_ledger_across_restart(self):
+        # Sentinel restart (>30m idle so free_limit_since is False) still detects account limit from ledger
+        # and does NOT waste probes on sibling opencode/*-free models while the account cap backoff is active.
+        self.env.cap = False
+        self.env.ledger = {"opencode/muse-ember-1.1-free": {"cooldown_until": 5000, "last_error": "account limit"}}
+        eff = sentinel.tick(self.st, now=1000)
+        self.assertTrue(self.st.capped)
+        self.assertEqual(self.env.probed, [], "no cap probe while account-limit backoff is still active")
+        for cat, m in eff.items():
+            self.assertFalse(sentinel.is_opencode_free(m), (cat, m))
+
+        # Once the account-limit backoff expires, one probe checks recovery and clears the cap on success
+        self.env.probe_results[F1] = "ok"
+        eff_recovered = sentinel.tick(self.st, now=6000)
+        self.assertFalse(self.st.capped)
+        self.assertEqual(self.env.probed, [F1])
+        self.assertEqual(eff_recovered["build"], F1)
+        self.assertNotIn("opencode/muse-ember-1.1-free", self.env.ledger)
+
+    def test_manual_oauth_primary_model_does_not_thrash_sync_and_clears_expired_ledger(self):
+        neon = "google-ai-plan/gemini-4-neon"
+        self.env.config = {"model": neon, "small_model": F1}
+        sync_calls = 0
+
+        def counting_sync(lad=None):
+            nonlocal sync_calls
+            sync_calls += 1
+
+        oclib.sync_config_models = counting_sync
+        # First tick syncs categories once; second tick with unchanged effective & manual primary must not re-sync!
+        sentinel.tick(self.st, now=1000)
+        first_calls = sync_calls
+        sentinel.tick(self.st, now=1060)
+        self.assertEqual(sync_calls, first_calls, "manual primary model must not trigger sync every tick")
+
+        # Expired cooldown entry on non-background-probed OAuth model clears once a real turn succeeds
+        self.env.ledger[neon] = {"cooldown_until": 900.0, "backoff": 300, "failures": 4}
+        self.env.completions[neon] = 950.0
+        sentinel.tick(self.st, now=1120)
+        self.assertNotIn(neon, self.env.ledger)
+
+    def test_ledger_record_decays_stale_backoff_after_long_healthy_period(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_file = os.path.join(tmp, ".cooldown_state.json")
+            oclib.atomic_write_json(
+                ledger_file,
+                {"google-ai-plan/gemini-4-neon": {"failures": 8, "backoff": 900, "cooldown_until": 1000.0}},
+            )
+            with patch.object(oclib, "LEDGER_PATH", ledger_file):
+                # 2 hours after previous cooldown expired, a single new failure starts fresh at 60s, not 900s!
+                self.addCleanup(lambda: None)
+                sentinel._ORIG_LEDGER_RECORD(
+                    "google-ai-plan/gemini-4-neon", False, "transient 503", now=10_000.0
+                )
+            with open(ledger_file, encoding="utf-8") as fh:
+                updated = json.load(fh)["google-ai-plan/gemini-4-neon"]
+            self.assertEqual(updated["failures"], 1)
+            self.assertEqual(updated["backoff"], 60)
+            self.assertEqual(updated["cooldown_until"], 10_060.0)
 
 
 if __name__ == "__main__":
