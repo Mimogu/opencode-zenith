@@ -1,13 +1,15 @@
-#!/usr/bin/env python3
 """Offline unit tests for vault-aware skill tooling, memory_mcp hardening,
-agy_recall mtime reload / embed_fact_now guards, and bin/see routing policy."""
+agy_recall mtime reload / embed_fact_now guards, bin/see routing policy,
+deploy_bundle hygiene / provider auto-detection, and opencode-stack lifecycle."""
 from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -15,15 +17,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 CFG = Path(__file__).resolve().parents[1]
+REPO_ROOT = CFG.parent
 for p in (str(CFG), str(CFG / "lib"), str(CFG / "tools")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import agy_memory_engine  # noqa: E402
-import agy_recall  # noqa: E402
-import memory_mcp  # noqa: E402
-import skill_examples  # noqa: E402
-import vault_sync  # noqa: E402
+import agy_memory_engine
+import agy_recall
+import deploy_bundle
+import memory_mcp
+import skill_examples
+import vault_sync
 
 
 class VaultToolingTest(unittest.TestCase):
@@ -206,6 +210,402 @@ class SeeRoutingGateTest(unittest.TestCase):
             # Disabled provider blocks everything
             no_omni = {**policy, "providers": ["opencode"]}
             self.assertFalse(see_mod.vision_allowed("gemini/gemini-2.5-flash", calibrate=False, policy=no_omni))
+
+
+class DeployBundleAndProviderSyncTest(unittest.TestCase):
+    def test_copy_bundle_excludes_private_runtime_data_and_preserves_live_user_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src_cfg"
+            dst = root / "live_cfg"
+            (src / "bin").mkdir(parents=True)
+            (src / "skills" / "brainstorming").mkdir(parents=True)
+            (src / "state").mkdir(parents=True)
+            (src / "memory-vault" / "observations").mkdir(parents=True)
+            (src / "__pycache__").mkdir(parents=True)
+            (src / ".pytest_cache").mkdir(parents=True)
+
+            # Distributable files (intentionally mode 0644 to verify +x restoration)
+            tool = src / "bin" / "zenith-doctor"
+            tool.write_text("#!/usr/bin/env bash\necho ok\n", encoding="utf-8")
+            tool.chmod(0o644)
+            status_py = src / "oc-status.py"
+            status_py.write_text("#!/usr/bin/env python3\nprint('ok')\n", encoding="utf-8")
+            status_py.chmod(0o644)
+            (src / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
+            (src / "skills" / "brainstorming" / "SKILL.md").write_text("bundle skill", encoding="utf-8")
+
+            # Private / runtime files in source that must NEVER be copied
+            (src / "context-engine.log").write_text("noise\n", encoding="utf-8")
+            (src / "free-models.env").write_text("OMNIROUTE_API_KEY=leak\n", encoding="utf-8")
+            (src / "l2_memory.db").write_text("source-db", encoding="utf-8")
+            (src / "zenith-config.json").write_text('{"providers":["bad"]}', encoding="utf-8")
+            (src / "opencode.json").write_text('{"model":"bad"}', encoding="utf-8")
+            (src / "paths.json").write_text('{"data":"/bad"}', encoding="utf-8")
+            (src / "state" / "skill-body-index.json").write_text("{}", encoding="utf-8")
+            (src / "memory-vault" / "observations" / "note.md").write_text("source-note", encoding="utf-8")
+            (src / "__pycache__" / "oclib.cpython-313.pyc").write_bytes(b"pyc")
+            (src / ".pytest_cache" / "v").write_text("cache", encoding="utf-8")
+
+            # Pre-existing live user data in destination that must NEVER be overwritten
+            (dst / "memory-vault" / "observations").mkdir(parents=True)
+            (dst / "memory-vault" / "observations" / "note.md").write_text("user-vault-note", encoding="utf-8")
+            (dst / "l2_memory.db").write_text("user-l2-db", encoding="utf-8")
+            (dst / "free-models.env").write_text("OMNIROUTE_API_KEY=user-secret\n", encoding="utf-8")
+            (dst / "zenith-config.json").write_text('{"routingProfile":"maximum-quality"}', encoding="utf-8")
+            (dst / "opencode.json").write_text('{"model":"google-ai-plan/gemini-4-neon"}', encoding="utf-8")
+
+            deploy_bundle.copy_bundle(src, dst)
+
+            self.assertTrue((dst / "AGENTS.md").is_file())
+            self.assertFalse((dst / "context-engine.log").exists())
+            self.assertFalse((dst / "state").exists())
+            self.assertFalse((dst / "__pycache__").exists())
+            self.assertFalse((dst / ".pytest_cache").exists())
+            self.assertFalse((dst / "skills").exists())
+            self.assertFalse((dst / "paths.json").exists())
+
+            # Live user files remain completely intact
+            self.assertEqual((dst / "memory-vault" / "observations" / "note.md").read_text(encoding="utf-8"), "user-vault-note")
+            self.assertEqual((dst / "l2_memory.db").read_text(encoding="utf-8"), "user-l2-db")
+            self.assertEqual((dst / "free-models.env").read_text(encoding="utf-8"), "OMNIROUTE_API_KEY=user-secret\n")
+            self.assertEqual(json.loads((dst / "zenith-config.json").read_text(encoding="utf-8"))["routingProfile"], "maximum-quality")
+            self.assertEqual(json.loads((dst / "opencode.json").read_text(encoding="utf-8"))["model"], "google-ai-plan/gemini-4-neon")
+
+            if os.name != "nt":
+                self.assertTrue(os.access(dst / "bin" / "zenith-doctor", os.X_OK))
+                self.assertTrue(os.access(dst / "oc-status.py", os.X_OK))
+
+    def test_parse_env_keys_handles_exports_quotes_comments_and_placeholders(self):
+        env_text = """
+        # Comment line
+        export OMNIROUTE_API_KEY="sk-omni-real-123" # inline comment
+        OPENROUTER_API_KEY='sk-or-v1-real-456' # comment
+        NVIDIA_API_KEY=nvapi-your-placeholder
+        EXPLABS_API_KEY=exp_real_789   # trailing note
+        EMPTY_KEY=
+        """
+        parsed = deploy_bundle.parse_env_keys(env_text)
+        self.assertEqual(parsed, {
+            "OMNIROUTE_API_KEY": "sk-omni-real-123",
+            "OPENROUTER_API_KEY": "sk-or-v1-real-456",
+            "EXPLABS_API_KEY": "exp_real_789",
+        })
+
+    def test_render_and_merge_opencode_json_preserves_custom_providers_and_strips_retired_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp)
+            shutil.copy2(CFG / "opencode.json.template", cfg_dir / "opencode.json.template")
+            existing = {
+                "model": "google-ai-plan/gemini-4-neon",
+                "small_model": "omniroute/omni-explore",
+                "theme": "catppuccin",
+                "plugins": ["@msis/opencode-token-usage"],
+                "agents": {
+                    "title": {"model": "omniroute/omni-explore"},
+                    "compaction": {"model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free"},
+                },
+                "providers": {
+                    "google-ai-plan": {
+                        "name": "Google AI Ultra",
+                        "models": {"gemini-4-neon": {"name": "Gemini 4 Neon"}},
+                    },
+                    "omniroute": {
+                        "models": {
+                            "my-custom-combo": {"name": "Custom Combo"},
+                            "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": {"name": "Retired 550B"},
+                            "ddgw/gpt-4o-mini": {"name": "Retired DDGW"},
+                        },
+                    },
+                    "ddgw": {"models": {"chat": {}}},
+                },
+                "mcp": {
+                    "servers": {
+                        "custom-remote": {"type": "remote", "url": "https://example.com/mcp"},
+                    }
+                },
+            }
+            (cfg_dir / "opencode.json").write_text(json.dumps(existing), encoding="utf-8")
+
+            merged, _ = deploy_bundle.render_and_merge_opencode_json(cfg_dir, check_mcp_commands=False)
+            self.assertEqual(merged["model"], "google-ai-plan/gemini-4-neon")
+            self.assertEqual(merged["small_model"], "omniroute/omni-explore")
+            self.assertEqual(merged["theme"], "catppuccin")
+            self.assertEqual(merged["plugins"], ["@msis/opencode-token-usage"])
+            self.assertIn("google-ai-plan", merged["providers"])
+            self.assertIn("gemini-4-neon", merged["providers"]["google-ai-plan"]["models"])
+            self.assertIn("my-custom-combo", merged["providers"]["omniroute"]["models"])
+            self.assertNotIn("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", merged["providers"]["omniroute"]["models"])
+            self.assertNotIn("ddgw/gpt-4o-mini", merged["providers"]["omniroute"]["models"])
+            self.assertNotIn("ddgw", merged["providers"])
+            self.assertEqual(merged["agents"]["title"]["model"], "omniroute/omni-explore")
+            self.assertEqual(merged["agents"]["compaction"]["model"], "opencode/muse-ember-1.1-free")
+            self.assertIn("custom-remote", merged["mcp"]["servers"])
+
+    def test_sync_zenith_providers_auto_enables_configured_providers_without_clobbering_custom_edits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            data = root / "data"
+            cfg_dir = root / "cfg"
+            home.mkdir()
+            data.mkdir()
+            cfg_dir.mkdir()
+            shutil.copy2(CFG / "zenith-config.example.json", cfg_dir / "zenith-config.example.json")
+            shutil.copy2(CFG / "opencode.json.template", cfg_dir / "opencode.json.template")
+            deploy_bundle.render_and_merge_opencode_json(cfg_dir, check_mcp_commands=False)
+
+            # 1. Clean-room zero-key install: must NOT falsely enable omniroute or openrouter
+            provs0, changed0 = deploy_bundle.sync_zenith_providers(
+                cfg_dir, fresh=True, home_dir=home, environ={}, data_dir=data
+            )
+            self.assertTrue(changed0)
+            self.assertEqual(provs0, ["opencode", "nvidia", "explabs"])
+
+            # 2. Uncustomized zenith-config.json + OMNIROUTE_API_KEY, OPENROUTER_API_KEY, ~/.omniroute,
+            #    google-ai-plan in opencode.json, and anthropic in auth.json -> auto-enables all of them!
+            (cfg_dir / "free-models.env").write_text(
+                "OMNIROUTE_API_KEY=sk-omni-live-123\nOPENROUTER_API_KEY=sk-or-live-456\n",
+                encoding="utf-8",
+            )
+            (home / ".omniroute").mkdir()
+            oc_data = json.loads((cfg_dir / "opencode.json").read_text(encoding="utf-8"))
+            oc_data["model"] = "google-ai-plan/gemini-4-neon"
+            (cfg_dir / "opencode.json").write_text(json.dumps(oc_data), encoding="utf-8")
+            (data / "auth.json").write_text(json.dumps({"anthropic": {"type": "oauth"}}), encoding="utf-8")
+
+            provs1, changed1 = deploy_bundle.sync_zenith_providers(
+                cfg_dir, fresh=False, home_dir=home, environ={}, data_dir=data
+            )
+            self.assertTrue(changed1)
+            for expected in ("opencode", "nvidia", "explabs", "omniroute", "openrouter", "google-ai-plan", "anthropic"):
+                self.assertIn(expected, provs1)
+
+            # 3. Customized zenith-config.json where user deliberately set free-only and removed openrouter/anthropic:
+            #    re-running sync_zenith_providers MUST NOT clobber their custom providers or routingProfile!
+            custom_zenith = {
+                "version": 1,
+                "routingProfile": "free-only",
+                "providers": ["opencode", "omniroute"],
+                "localModels": ["ollama/qwen3:8b"],
+                "nonFreeModels": [],
+                "paidModels": [],
+                "paidActions": [],
+                "strongModels": [],
+                "weakModels": [],
+                "excludedModels": ["openrouter/bad/model:free"],
+                "cacheAwarePruning": True,
+                "toolOutputCompression": True,
+            }
+            (cfg_dir / "zenith-config.json").write_text(json.dumps(custom_zenith), encoding="utf-8")
+            provs2, changed2 = deploy_bundle.sync_zenith_providers(
+                cfg_dir, fresh=False, home_dir=home, environ={}, data_dir=data
+            )
+            self.assertFalse(changed2)
+            self.assertEqual(provs2, ["opencode", "omniroute"])
+            saved = json.loads((cfg_dir / "zenith-config.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["routingProfile"], "free-only")
+            self.assertEqual(saved["localModels"], ["ollama/qwen3:8b"])
+
+            # 4. If user interactively enters a brand-new key (--added-providers openrouter), ONLY openrouter
+            #    is appended while every custom field in zenith-config.json stays intact.
+            provs3, changed3 = deploy_bundle.sync_zenith_providers(
+                cfg_dir, fresh=False, added_providers=["openrouter"], home_dir=home, environ={}, data_dir=data
+            )
+            self.assertTrue(changed3)
+            self.assertEqual(provs3, ["opencode", "omniroute", "openrouter"])
+            saved3 = json.loads((cfg_dir / "zenith-config.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved3["routingProfile"], "free-only")
+            self.assertEqual(saved3["localModels"], ["ollama/qwen3:8b"])
+            self.assertEqual(saved3["excludedModels"], ["openrouter/bad/model:free"])
+
+
+@unittest.skipIf(os.name == "nt", "POSIX shell lifecycle test for scripts/opencode-stack")
+class OpenCodeStackLifecycleTest(unittest.TestCase):
+    def _resolve_stack_script(self) -> str:
+        repo_cand = REPO_ROOT / "scripts" / "opencode-stack"
+        if repo_cand.is_file():
+            return str(repo_cand)
+        local_cand = Path.home() / ".local" / "bin" / "opencode-stack"
+        if local_cand.is_file():
+            return str(local_cand)
+        which_cand = shutil.which("opencode-stack")
+        if which_cand and Path(which_cand).is_file():
+            return which_cand
+        self.skipTest("opencode-stack script not available outside checkout")
+
+    def _setup_fake_stack_env(self, root: Path, *, ollama_initially_active: bool = False) -> tuple[Path, Path, Path, dict[str, str]]:
+        home = root / "home"
+        runtime = root / "runtime"
+        fake_bin = root / "bin"
+        cfg_dir = home / ".config" / "opencode"
+        (home / ".config" / "systemd" / "user").mkdir(parents=True)
+        cfg_dir.mkdir(parents=True)
+        runtime.mkdir(parents=True, mode=0o700)
+        fake_bin.mkdir(parents=True)
+
+        (cfg_dir / "memory-calibration.json").write_text(
+            json.dumps({"_active": "qwen3-embedding:0.6b"}), encoding="utf-8"
+        )
+        state_dir = root / "mock_state"
+        state_dir.mkdir()
+        if ollama_initially_active:
+            (state_dir / "system_ollama_active").write_text("1", encoding="utf-8")
+
+        log_file = root / "calls.log"
+
+        systemctl_mock = fake_bin / "systemctl"
+        systemctl_mock.write_text(
+            f"""#!/usr/bin/env bash
+echo "systemctl $*" >> "{log_file}"
+scope="system"
+quiet=0
+args=()
+for a in "$@"; do
+  case "$a" in
+    --user) scope="user" ;;
+    --quiet) quiet=1 ;;
+    --no-ask-password|--no-block) ;;
+    *) args+=("$a") ;;
+  esac
+done
+cmd="${{args[0]:-}}"
+unit="${{args[1]:-}}"
+if [ "$cmd" = "list-unit-files" ]; then
+  exit 1
+fi
+if [ "$cmd" = "is-active" ]; then
+  if [ "$unit" = "ollama.service" ] && [ "$scope" = "system" ] && [ -f "{state_dir}/system_ollama_active" ]; then
+    [ "$quiet" -eq 0 ] && echo "active"
+    exit 0
+  fi
+  [ "$quiet" -eq 0 ] && echo "inactive"
+  exit 3
+fi
+if [ "$cmd" = "start" ] && [ "$unit" = "ollama.service" ] && [ "$scope" = "system" ]; then
+  echo 1 > "{state_dir}/system_ollama_active"
+  exit 0
+fi
+if [ "$cmd" = "stop" ] && [ "$unit" = "ollama.service" ] && [ "$scope" = "system" ]; then
+  rm -f "{state_dir}/system_ollama_active"
+  exit 0
+fi
+if [ "$cmd" = "show" ]; then
+  unit="${{args[3]:-}}"
+  if [ -f "{state_dir}/activating_$unit" ]; then
+    echo "activating"
+    exit 0
+  fi
+  echo "inactive"
+  exit 0
+fi
+exit 0
+""",
+            encoding="utf-8",
+        )
+        systemctl_mock.chmod(0o755)
+
+        curl_mock = fake_bin / "curl"
+        curl_mock.write_text(
+            f"""#!/usr/bin/env bash
+echo "curl $*" >> "{log_file}"
+if [ -f "{state_dir}/system_ollama_active" ]; then
+  exit 0
+fi
+exit 7
+""",
+            encoding="utf-8",
+        )
+        curl_mock.chmod(0o755)
+
+        ollama_mock = fake_bin / "ollama"
+        ollama_mock.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        ollama_mock.chmod(0o755)
+
+        for stub in ("pgrep", "pkill"):
+            p = fake_bin / stub
+            p.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            p.chmod(0o755)
+
+        env = {
+            "HOME": str(home),
+            "OPENCODE_CONFIG_DIR": str(cfg_dir),
+            "XDG_RUNTIME_DIR": str(runtime),
+            "OLLAMA_HOST": "127.0.0.1:11499",
+            "PATH": f"{fake_bin}:/usr/bin:/bin",
+        }
+        return state_dir, runtime, log_file, env
+
+    def test_stack_starts_and_stops_managed_ollama_and_unloads_calibrated_model(self):
+        stack_script = self._resolve_stack_script()
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, runtime, log_file, env = self._setup_fake_stack_env(Path(tmp), ollama_initially_active=False)
+
+            subprocess.run(["bash", stack_script, "up"], env=env, check=True, capture_output=True, text=True)
+            self.assertTrue((state_dir / "system_ollama_active").is_file())
+            self.assertEqual((runtime / "opencode-stack-ollama.state").read_text(encoding="utf-8").strip(), "system")
+
+            subprocess.run(["bash", stack_script, "down"], env=env, check=True, capture_output=True, text=True)
+            self.assertFalse((state_dir / "system_ollama_active").exists())
+            self.assertFalse((runtime / "opencode-stack-ollama.state").exists())
+
+            calls = log_file.read_text(encoding="utf-8")
+            self.assertIn("http://127.0.0.1:11499/api/embed", calls)
+            self.assertIn('"model":"qwen3-embedding:0.6b","keep_alive":0', calls)
+            self.assertIn("systemctl --no-ask-password stop ollama.service", calls)
+
+    def test_stack_preserves_preexisting_external_ollama_unless_opt_in_env_set(self):
+        stack_script = self._resolve_stack_script()
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir, runtime, log_file, env = self._setup_fake_stack_env(Path(tmp), ollama_initially_active=True)
+
+            subprocess.run(["bash", stack_script, "up"], env=env, check=True, capture_output=True, text=True)
+            self.assertFalse((runtime / "opencode-stack-ollama.state").exists())
+
+            subprocess.run(["bash", stack_script, "down"], env=env, check=True, capture_output=True, text=True)
+            # Pre-existing system ollama.service MUST still be running!
+            self.assertTrue((state_dir / "system_ollama_active").is_file())
+            calls = log_file.read_text(encoding="utf-8")
+            self.assertNotIn("stop ollama.service", calls)
+
+            # With OPENCODE_STOP_OLLAMA_ON_IDLE=1 opt-in, down stops it cleanly
+            env_opt_in = {**env, "OPENCODE_STOP_OLLAMA_ON_IDLE": "1"}
+            subprocess.run(["bash", stack_script, "down"], env=env_opt_in, check=True, capture_output=True, text=True)
+            self.assertFalse((state_dir / "system_ollama_active").exists())
+
+    def test_offline_install_preserves_user_data_and_auto_enables_providers(self):
+        install_path = REPO_ROOT / "install.sh"
+        if not install_path.is_file() or not (REPO_ROOT / "config" / "deploy_bundle.py").is_file():
+            self.skipTest("install.sh only present in git checkout")
+        install_script = str(install_path)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            cfg_dir = home / ".config" / "opencode"
+            (cfg_dir / "memory-vault" / "observations").mkdir(parents=True)
+            (cfg_dir / "memory-vault" / "observations" / "keep.md").write_text("my-note", encoding="utf-8")
+            (cfg_dir / "free-models.env").write_text("OMNIROUTE_API_KEY=sk-omni-test-999\n", encoding="utf-8")
+            (cfg_dir / "opencode.json").write_text(
+                json.dumps({"model": "google-ai-plan/gemini-4-neon"}), encoding="utf-8"
+            )
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "ZENITH_OFFLINE": "1",
+                "ZENITH_NON_INTERACTIVE": "1",
+            }
+            subprocess.run(["bash", install_script], env=env, check=True, capture_output=True, text=True)
+
+            self.assertEqual(
+                (cfg_dir / "memory-vault" / "observations" / "keep.md").read_text(encoding="utf-8"),
+                "my-note",
+            )
+            oc_cfg = json.loads((cfg_dir / "opencode.json").read_text(encoding="utf-8"))
+            self.assertEqual(oc_cfg["model"], "google-ai-plan/gemini-4-neon")
+            zenith_cfg = json.loads((cfg_dir / "zenith-config.json").read_text(encoding="utf-8"))
+            self.assertIn("omniroute", zenith_cfg["providers"])
+            self.assertIn("google-ai-plan", zenith_cfg["providers"])
+            self.assertTrue(os.access(cfg_dir / "oc-status.py", os.X_OK))
+            self.assertTrue(os.access(home / ".local" / "bin" / "opencode-stack", os.X_OK))
 
 
 if __name__ == "__main__":

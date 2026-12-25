@@ -108,7 +108,7 @@ Primary agents: `build` (authoring, full access), `quick` (short answers, no fil
 Read-only subagents: `explorer` (scout), `verifier` (post-change review), `code-reviewer`, `security-reviewer`, `database-reviewer`, `thermo-review`, `thermo-quality-review`, `comment-sicko`, `planner`, `architect`, `docs-lookup` (Context7).
 Writing subagents: `build-error-resolver`, `refactor-cleaner`, `tdd-guide`, `e2e-runner`, `doc-updater`.
 
-- Read-only subagents can run only `git status|diff|log|show|ls-files`, `pwd`, `rg`, `grep`, `fd`, `cat`, `head`, `tail`, `wc`, `stat`, `du`, `ls`, `which`, `basename`, `dirname`, `realpath`, `tree`. They cannot stage a diff: paste the relevant `git diff` into the prompt.
+- Read-only subagents can run only `git status|diff|log|show|ls-files`, `pwd`, `rg`, `grep`, `fd`, `cat`, `head`, `tail`, `wc`, `stat`, `du`, `ls`, `which`, `basename`, `dirname`, `realpath`, `tree`. They cannot stage a diff: paste the relevant `git diff` into the prompt. The `readonly-guard` plugin also blocks every write from read-only agents (including `quick`): edit tools, `hashline_edit` (direct or inside Code Mode `execute`), shell redirections and other mutating commands. Do not try to work around it; hand writing work to `build` or a writing subagent.
 - Delegate broad surveys and independent review; do single greps, one-file reads and small fixes yourself.
 - Never edit from a subagent summary alone; read the cited region first.
 - Run `rea` and requested media generation here and pass the artifact path.
@@ -175,7 +175,7 @@ Durable memory is one SQLite store (`~/.local/share/opencode/upgraded_memory/l2_
 
 ## Permissions
 
-Shell, read, edit, web and external-directory access are allowed without prompting. A small set of destructive commands asks first (`rm -r*`, `sudo`, force-push, `git reset --hard`, `git clean -f`, `dd`, `mkfs`, recursive `chmod`/`chown`, stopping services, package removal, `pkill`/`killall`, `pip --break-system-packages`). Python packages go into the project's or tool's own environment (its `.venv/bin/python`, `uv pip install --python .venv/bin/python`), never into the system or `~/.local`. When one prompts, the user is the gate: explain what it will do in one line. Subagent sandboxes deny all writes.
+Shell, read, edit, web and external-directory access are allowed without prompting. A small set of destructive commands asks first (`rm -r*`, `sudo`, force-push, `git reset --hard`, `git clean -f`, `dd`, `mkfs`, recursive `chmod`/`chown`, stopping services, package removal, `pkill`/`killall`, `pip --break-system-packages`). Python packages go into the project's or tool's own environment (its `.venv/bin/python`, `uv pip install --python .venv/bin/python`), never into the system or `~/.local`. When one prompts, the user is the gate: explain what it will do in one line. Subagent sandboxes deny all writes (enforced by `readonly-guard`).
 
 ## Context
 

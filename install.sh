@@ -12,6 +12,13 @@ CONFIG_DIR="${HOME}/.config/opencode"
 CLEANUP_TEMP=false
 SCRIPT_DIR=""
 
+cleanup_temp_dir() {
+  if [ "$CLEANUP_TEMP" = true ] && [ -n "${SCRIPT_DIR:-}" ] && [ -d "$SCRIPT_DIR" ]; then
+    rm -rf "$SCRIPT_DIR"
+  fi
+}
+trap cleanup_temp_dir EXIT
+
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
   SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
@@ -40,11 +47,11 @@ is_interactive() {
 
 # Ensure local user bin paths are available in PATH
 mkdir -p "${HOME}/.local/bin" "${HOME}/.npm-global/bin"
-export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${HOME}/.bun/bin:${PATH}"
+export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${HOME}/.bun/bin:${HOME}/.opencode/bin:${PATH}"
 
 for profile in "${HOME}/.bashrc" "${HOME}/.profile" "${HOME}/.zshrc"; do
-  if [ -f "$profile" ] && ! grep -q "\.local/bin" "$profile" 2>/dev/null; then
-    echo 'export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${HOME}/.bun/bin:${PATH}"' >> "$profile"
+  if [ -f "$profile" ] && ! grep -q "\.npm-global/bin" "$profile" 2>/dev/null; then
+    echo 'export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${HOME}/.bun/bin:${HOME}/.opencode/bin:${PATH}"' >> "$profile"
   fi
 done
 
@@ -159,7 +166,7 @@ install_node_local() {
   local arch dest base file
   case "$(uname -m)" in x86_64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; *) return 1 ;; esac
   base="https://nodejs.org/dist/latest-v24.x"
-  file="$(curl -fsSL --connect-timeout 15 "$base/SHASUMS256.txt" | grep -oE "node-v[0-9.]+-linux-${arch}\.tar\.xz" | head -n 1)" || return 1
+  file="$(curl -fsSL --connect-timeout 15 "$base/SHASUMS256.txt" | awk -v a="$arch" '!found && match($0, "node-v[0-9.]+-linux-" a "\\.tar\\.xz") { print substr($0, RSTART, RLENGTH); found=1 }')" || return 1
   [ -n "$file" ] || return 1
   dest="${HOME}/.local/share/zenith-node"
   mkdir -p "$dest"
@@ -202,7 +209,7 @@ npm_global() {
   npm install -g --no-fund --no-audit "$@"
 }
 bun_trust() { has_cmd bun && (cd "$HOME" && bun pm -g trust "$@" >/dev/null 2>&1) || true; }
-oc_works() { opencode --version 2>/dev/null | grep -qE '[0-9]+\.[0-9]+\.[0-9]+'; }
+oc_works() { [ -n "$(get_opencode_version)" ]; }
 OC_VER="$(get_opencode_version)"
 OC_MAJOR="${OC_VER%%.*}"
 
@@ -287,7 +294,8 @@ if [ -f "$CONFIG_DIR/opencode.json" ] || [ -f "$CONFIG_DIR/opencode.jsonc" ] || 
   BACKUP_DIR="${CONFIG_DIR}.bak.$(date +%Y%m%d%H%M%S)"
   echo "  [!] Existing config found at $CONFIG_DIR"
   echo "  [+] Creating backup at $BACKUP_DIR"
-  cp -r "$CONFIG_DIR" "$BACKUP_DIR"
+  cp -a "$CONFIG_DIR" "$BACKUP_DIR"
+  chmod 600 "$BACKUP_DIR/free-models.env" 2>/dev/null || true
   # A bundled skill replaces a same-named skill symlink; other links (npm .bin, the user's own skills) stay
   for bundled in "${SCRIPT_DIR}/config/skills/"*/; do
     link="${CONFIG_DIR}/skills/$(basename "$bundled")"
@@ -297,8 +305,10 @@ fi
 
 mkdir -p "$CONFIG_DIR/skills" "$CONFIG_DIR/state"
 python3 "${SCRIPT_DIR}/config/deploy_bundle.py" "$CONFIG_DIR"
+ZENITH_CFG_FRESH=0
 if [ ! -e "$CONFIG_DIR/zenith-config.json" ]; then
   cp "$CONFIG_DIR/zenith-config.example.json" "$CONFIG_DIR/zenith-config.json"
+  ZENITH_CFG_FRESH=1
 fi
 rm -rf "${CONFIG_DIR}/__pycache__" "${CONFIG_DIR}/tests/__pycache__"
 # Retire the Python scheduler and browser sheet generator, not user-owned namesakes.
@@ -321,7 +331,7 @@ for name in opencode-loop browser-tools; do
 done
 # Skills Zenith removed (config/retired-skills.txt): delete the old copies; a symlink to the user's own copy stays
 if [ -f "${SCRIPT_DIR}/config/retired-skills.txt" ]; then
-  sed -e 's/#.*//' "${SCRIPT_DIR}/config/retired-skills.txt" | while read -r retired; do
+  sed -e 's/#.*//' "${SCRIPT_DIR}/config/retired-skills.txt" | while read -r retired || [ -n "$retired" ]; do
     [[ "$retired" =~ ^[a-zA-Z0-9_-]+$ ]] || continue
     [ ! -L "$CONFIG_DIR/skills" ] || continue
     target="${CONFIG_DIR}/skills/${retired}"
@@ -350,86 +360,16 @@ fi
 # 3. Process configuration templates
 echo "[3/5] Initializing configuration files..."
 if [ -f "${CONFIG_DIR}/opencode.json.template" ]; then
-  python3 -c 'import json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-text = (root / "opencode.json.template").read_text().replace("{{CONFIG_DIR}}", json.dumps(str(root))[1:-1])
-json.loads(text)
-(root / "opencode.json").write_text(text)' "$CONFIG_DIR"
-
-  # On update keep the user's MCP servers, preferences and own providers/models; template settings update
-  python3 - "${CONFIG_DIR}/opencode.json" "${BACKUP_DIR:-}/opencode.json" <<'MCP_MERGE' || echo "  [!] Could not merge your MCP servers; your previous config is in ${BACKUP_DIR:-the backup}."
-import json, os, shutil, sys
-
-new_path, old_path = sys.argv[1], sys.argv[2]
-with open(new_path, encoding='utf-8') as f:
-    data = json.load(f)
-
-def servers(cfg):
-    mcp = cfg.get('mcp')
-    if not isinstance(mcp, dict):
-        return {}
-    inner = mcp.get('servers')
-    return inner if isinstance(inner, dict) else mcp
-
-target = servers(data)
-if 'servers' in data.get('mcp', {}) or not target:
-    data.setdefault('mcp', {}).setdefault('servers', target)
-
-old, old_full = {}, {}
-if os.path.isfile(old_path):
-    try:
-        with open(old_path, encoding='utf-8') as f:
-            old_full = json.load(f)
-        old = servers(old_full)
-    except (OSError, ValueError) as e:
-        print(f'  [!] Previous opencode.json unreadable ({e}); using template MCP servers only.')
-
-# Settings the user chooses; their value survives an update even though the template ships one.
-PREFS = ('model', 'small_model', 'theme', 'share', 'autoupdate', 'update', 'username', 'default_agent', 'keybinds', 'tui', 'layout', 'instructions_extra')
-
-def merge_settings(data, old):
-    for k, v in old.items():
-        if k in ('mcp', 'permission', 'permissions'):
-            continue
-        if k in ('provider', 'providers') and isinstance(v, dict) and isinstance(data.get(k), dict):
-            for pid, pcfg in v.items():
-                if pid not in data[k]:
-                    data[k][pid] = pcfg
-                elif isinstance(pcfg, dict) and isinstance(pcfg.get('models'), dict):
-                    models = data[k][pid].setdefault('models', {})
-                    for mid, mcfg in pcfg['models'].items():
-                        models.setdefault(mid, mcfg)
-            continue
-        if k in PREFS or k not in data:
-            data[k] = v
-    return data
-
-if old_full:
-    merge_settings(data, old_full)
-    print('  [✓] Kept your own settings (default model, theme, your providers and models).')
-
-for name, cfg in old.items():
-    if isinstance(cfg, dict):
-        target[name] = cfg
-if old:
-    print(f'  [✓] Kept your {len(old)} MCP server(s): ' + ', '.join(sorted(old)))
-
-def runnable(cfg):
-    cmd = cfg.get('command')
-    if cfg.get('type') != 'local' or not cmd:
-        return True
-    exe = cmd[0] if isinstance(cmd, list) else str(cmd).split()[0]
-    return os.path.isfile(exe) if os.path.isabs(exe) else shutil.which(exe) is not None
-
-for name, cfg in target.items():
-    if isinstance(cfg, dict) and cfg.get('enabled', True) and not runnable(cfg):
-        cfg['enabled'] = False
-        print(f'  [i] MCP {name}: command not found, disabled (enable it after installing it).')
-
-with open(new_path, 'w', encoding='utf-8') as f:
-    json.dump(data, f, indent=2)
-MCP_MERGE
+  python3 "${CONFIG_DIR}/deploy_bundle.py" \
+    --merge-opencode "$CONFIG_DIR" \
+    --backup-json "${BACKUP_DIR:-}/opencode.json" || \
+    echo "  [!] Could not merge your previous opencode.json; your previous config is in ${BACKUP_DIR:-the backup}."
 fi
+SYNC_ARGS=(--sync-providers "$CONFIG_DIR")
+if [ "$ZENITH_CFG_FRESH" -eq 1 ]; then
+  SYNC_ARGS+=(--fresh-zenith-config)
+fi
+python3 "${CONFIG_DIR}/deploy_bundle.py" "${SYNC_ARGS[@]}" || true
 
 echo "  [+] Validating OpenCode configuration..."
 if [ "${ZENITH_OFFLINE:-0}" != 1 ] && has_cmd opencode; then
@@ -443,8 +383,16 @@ fi
 
 # 4. Helper scripts & libraries
 mkdir -p "${HOME}/.local/bin" "${HOME}/.local/lib"
-for tool_path in "$CONFIG_DIR/bin/"*; do
-  [ -f "$tool_path" ] && chmod +x "$tool_path" 2>/dev/null || true
+for exec_path in \
+  "$CONFIG_DIR/bin/"* \
+  "$CONFIG_DIR/scripts/"*.py \
+  "$CONFIG_DIR/tools/"*.py \
+  "$CONFIG_DIR/cooldown.py" \
+  "$CONFIG_DIR/memory_mcp.py" \
+  "$CONFIG_DIR/model_lab.py" \
+  "$CONFIG_DIR/oc-status.py" \
+  "$CONFIG_DIR/sentinel.py"; do
+  [ -f "$exec_path" ] && chmod +x "$exec_path" 2>/dev/null || true
 done
 for name in see doc-audit email-check oc-approve oc-lessons oc-skills undo-list zenith-cache zenith-cache-test zenith-doctor zenith-usage browser-ctl; do
   src_bin="$CONFIG_DIR/bin/$name"
@@ -488,13 +436,14 @@ if [ -f "${SCRIPT_DIR}/scripts/opencode-stack" ]; then
   chmod +x "${HOME}/.local/bin/opencode-stack"
 fi
 
+for f in "${CONFIG_DIR}/lib/"agy_*.py; do
+  [ -f "$f" ] && cp "$f" "${HOME}/.local/lib/" 2>/dev/null || true
+done
+
 if [ "${ZENITH_OFFLINE:-0}" = 1 ]; then
   echo "Offline deployment complete. Skipped packages, services and provider setup."
   exit 0
 fi
-for f in "${CONFIG_DIR}/lib/"agy_*.py; do
-  [ -f "$f" ] && cp "$f" "${HOME}/.local/lib/" 2>/dev/null || true
-done
 
 # 5. Local Embedding AI (Ollama + embeddinggemma)
 echo "[4/5] Checking local embedding engine..."
@@ -512,7 +461,7 @@ if has_cmd ollama; then
   fi
 
   if [ "$ollama_up" -eq 1 ]; then
-    if ! ollama list 2>/dev/null | grep -q "embeddinggemma"; then
+    if ! ollama list 2>/dev/null | awk '/embeddinggemma/ { found=1 } END { exit !found }'; then
       echo "  [+] Pulling recommended local embedding model (embeddinggemma, ~620MB)..."
       ollama pull embeddinggemma || echo "  [!] Could not pull embeddinggemma automatically. You can run 'ollama pull embeddinggemma' anytime."
     else
@@ -611,19 +560,30 @@ if has_cmd omniroute; then
   fi
 fi
 
-python3 -c "
-import sys, re, os, subprocess, json, getpass
+python3 - "$CONFIG_ENV" "$CONFIG_DIR" "$SCRIPT_DIR" "$ZENITH_CFG_FRESH" <<'PYEOF' || true
+import getpass
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 config_env = sys.argv[1]
 config_dir = sys.argv[2]
 script_dir = sys.argv[3]
+fresh_zenith_cfg = sys.argv[4] == '1'
+
+sys.path.insert(0, config_dir)
+import deploy_bundle
 
 is_interactive = False
 if os.environ.get('ZENITH_NON_INTERACTIVE') != '1' and os.environ.get('CI') != '1':
     try:
-        with open('/dev/tty', 'r') as t_in, open('/dev/tty', 'w') as t_out:
+        with open('/dev/tty', 'r') as _t_in, open('/dev/tty', 'w') as _t_out:
             is_interactive = True
-    except Exception:
+    except OSError:
         is_interactive = False
 
 content = ''
@@ -632,34 +592,41 @@ if os.path.isfile(config_env):
         content = f.read()
 
 def get_key(k):
-    m = re.search(rf'^{k}=(.*)$', content, re.M)
-    v = m.group(1).strip() if m else ''
-    if v.startswith(('sk-your-', 'nvapi-your-', 'omni-your-')):
-        return ''
-    return v
+    return deploy_bundle.parse_env_keys(content).get(k, '')
 
 def mask(v):
     if not v or len(v) <= 8:
         return '***'
     return v[:6] + '...' + v[-4:]
 
+def format_env_val(v):
+    clean = v.replace('\r', '').replace('\n', '').strip()
+    if any(ch in clean for ch in (' ', '\t', '#', '"', "'")):
+        escaped = clean.replace('\\', '\\\\').replace('"', '\\"')
+        return f'"{escaped}"'
+    return clean
+
 def update_key(k, v):
     global content
-    pat = re.compile(rf'^{k}=.*$', re.M)
+    formatted = format_env_val(v)
+    pat = re.compile(rf'^(?:export\s+)?{re.escape(k)}\s*=.*$', re.MULTILINE)
     if pat.search(content):
-        content = pat.sub(lambda _: f'{k}={v}', content)
+        content = pat.sub(lambda _: f'{k}={formatted}', content, count=1)
     else:
-        content += f'\n{k}={v}\n'
+        if content and not content.endswith('\n'):
+            content += '\n'
+        content += f'{k}={formatted}\n'
 
 def has_cmd(cmd):
-    return subprocess.run(['which', cmd], capture_output=True).returncode == 0
+    return shutil.which(cmd) is not None
 
 has_omniroute = has_cmd('omniroute')
+added_providers = []
 
 def run_omni(*args):
     if not has_omniroute:
         return -1
-    res = subprocess.run(['omniroute'] + list(args), capture_output=True)
+    res = subprocess.run(['omniroute', *args], capture_output=True)
     return res.returncode
 
 # --- 1. OmniRoute Admin Password ---
@@ -723,7 +690,10 @@ if is_interactive:
                 return tty.readline().strip()
 
             # NVIDIA_API_KEY
-            curr_nv = os.environ.get('NVIDIA_API_KEY', '') or get_key('NVIDIA_API_KEY')
+            curr_nv = os.environ.get('NVIDIA_API_KEY', '').strip()
+            if deploy_bundle.is_placeholder_key(curr_nv):
+                curr_nv = ''
+            curr_nv = curr_nv or get_key('NVIDIA_API_KEY')
             if curr_nv:
                 m = mask(curr_nv)
                 val = prompt(f'  Existing NVIDIA_API_KEY detected ({m}).\n  Enter new key to update (Enter = keep current): ')
@@ -731,6 +701,7 @@ if is_interactive:
                     update_key('NVIDIA_API_KEY', val)
                     os.environ['NVIDIA_API_KEY'] = val
                     curr_nv = val
+                    added_providers.append('nvidia')
                     print('  [✓] NVIDIA_API_KEY updated.')
                 else:
                     update_key('NVIDIA_API_KEY', curr_nv)
@@ -742,6 +713,7 @@ if is_interactive:
                     update_key('NVIDIA_API_KEY', val)
                     os.environ['NVIDIA_API_KEY'] = val
                     curr_nv = val
+                    added_providers.append('nvidia')
                     print('  [✓] NVIDIA_API_KEY saved.')
                 else:
                     print('  [i] Skipped NVIDIA_API_KEY (existing settings preserved).')
@@ -750,7 +722,10 @@ if is_interactive:
                 run_omni('setup', '--non-interactive', '--add-provider', '--provider', 'nvidia', '--provider-name', 'NVIDIA NIM', '--api-key', curr_nv)
 
             # OPENROUTER_API_KEY
-            curr_or = os.environ.get('OPENROUTER_API_KEY', '') or get_key('OPENROUTER_API_KEY')
+            curr_or = os.environ.get('OPENROUTER_API_KEY', '').strip()
+            if deploy_bundle.is_placeholder_key(curr_or):
+                curr_or = ''
+            curr_or = curr_or or get_key('OPENROUTER_API_KEY')
             if curr_or:
                 m = mask(curr_or)
                 val = prompt(f'  Existing OPENROUTER_API_KEY detected ({m}).\n  Enter new key to update (Enter = keep current): ')
@@ -758,6 +733,7 @@ if is_interactive:
                     update_key('OPENROUTER_API_KEY', val)
                     os.environ['OPENROUTER_API_KEY'] = val
                     curr_or = val
+                    added_providers.append('openrouter')
                     print('  [✓] OPENROUTER_API_KEY updated.')
                 else:
                     update_key('OPENROUTER_API_KEY', curr_or)
@@ -769,6 +745,7 @@ if is_interactive:
                     update_key('OPENROUTER_API_KEY', val)
                     os.environ['OPENROUTER_API_KEY'] = val
                     curr_or = val
+                    added_providers.append('openrouter')
                     print('  [✓] OPENROUTER_API_KEY saved.')
                 else:
                     print('  [i] Skipped OPENROUTER_API_KEY (existing settings preserved).')
@@ -777,7 +754,10 @@ if is_interactive:
                 run_omni('setup', '--non-interactive', '--add-provider', '--provider', 'openrouter', '--provider-name', 'OpenRouter', '--api-key', curr_or, '--test-provider')
 
             # OMNIROUTE_API_KEY
-            curr_omni = os.environ.get('OMNIROUTE_API_KEY', '') or get_key('OMNIROUTE_API_KEY')
+            curr_omni = os.environ.get('OMNIROUTE_API_KEY', '').strip()
+            if deploy_bundle.is_placeholder_key(curr_omni):
+                curr_omni = ''
+            curr_omni = curr_omni or get_key('OMNIROUTE_API_KEY')
             if curr_omni:
                 m = mask(curr_omni)
                 val = prompt(f'  Existing OMNIROUTE_API_KEY detected ({m}).\n  Enter new key to update (Enter = keep current): ')
@@ -785,6 +765,7 @@ if is_interactive:
                     update_key('OMNIROUTE_API_KEY', val)
                     os.environ['OMNIROUTE_API_KEY'] = val
                     curr_omni = val
+                    added_providers.append('omniroute')
                     print('  [✓] OMNIROUTE_API_KEY updated.')
                 else:
                     update_key('OMNIROUTE_API_KEY', curr_omni)
@@ -798,6 +779,7 @@ if is_interactive:
                     update_key('OMNIROUTE_API_KEY', val)
                     os.environ['OMNIROUTE_API_KEY'] = val
                     curr_omni = val
+                    added_providers.append('omniroute')
                     print('  [✓] OMNIROUTE_API_KEY saved.')
                 else:
                     print('  [i] Skipped OMNIROUTE_API_KEY.')
@@ -814,45 +796,38 @@ if content:
 if os.path.isfile(config_env):
     os.chmod(config_env, 0o600)
 
-# Align opencode.json defaults with the API keys actually configured so zero-key installs never 401.
-try:
-    has_nv = bool(os.environ.get('NVIDIA_API_KEY', '') or get_key('NVIDIA_API_KEY'))
-    has_or = bool(os.environ.get('OPENROUTER_API_KEY', '') or get_key('OPENROUTER_API_KEY'))
-    has_omni = bool(os.environ.get('OMNIROUTE_API_KEY', '') or get_key('OMNIROUTE_API_KEY'))
-    oc_cfg_path = os.path.join(config_dir, 'opencode.json')
-    if os.path.isfile(oc_cfg_path):
-        with open(oc_cfg_path, 'r', encoding='utf-8') as f:
-            oc_cfg = json.load(f)
-        fallback_model = 'openrouter/nvidia/nemotron-3.5-super-vl:free' if has_or else 'opencode/muse-ember-1.1-free'
-        changed = False
-        if not has_nv:
-            for field in ('model', 'small_model'):
-                if isinstance(oc_cfg.get(field), str) and oc_cfg[field].startswith('nvidia/'):
-                    oc_cfg[field] = fallback_model
-                    changed = True
-        agents = oc_cfg.setdefault('agents', {})
-        if has_omni:
-            if isinstance(agents.get('title'), dict) and agents['title'].get('model') == 'opencode/muse-ember-1.1-free':
-                agents['title']['model'] = 'omniroute/omni-quick'
-                changed = True
-            if isinstance(agents.get('compaction'), dict) and agents['compaction'].get('model') == 'opencode/muse-ember-1.1-free':
-                agents['compaction']['model'] = 'omniroute/omni-explore'
-                changed = True
-        else:
-            for field in ('model', 'small_model'):
-                if isinstance(oc_cfg.get(field), str) and oc_cfg[field].startswith('omniroute/'):
-                    oc_cfg[field] = fallback_model
-                    changed = True
-            for sub in ('title', 'compaction'):
-                if isinstance(agents.get(sub), dict) and str(agents[sub].get('model', '')).startswith('omniroute/'):
-                    agents[sub]['model'] = fallback_model
-                    changed = True
-        if changed:
-            with open(oc_cfg_path, 'w', encoding='utf-8') as f:
-                json.dump(oc_cfg, f, indent=2)
-            print('  [✓] Aligned default models with configured provider keys.')
-except Exception:
-    pass
+# Align opencode.json defaults and auto-enable configured providers in zenith-config.json
+cfg_path = Path(config_dir)
+if deploy_bundle.align_opencode_models(cfg_path):
+    print('  [✓] Aligned default models with configured provider keys.')
+synced_providers, synced_changed = deploy_bundle.sync_zenith_providers(
+    cfg_path,
+    fresh=fresh_zenith_cfg,
+    added_providers=added_providers,
+)
+if synced_changed:
+    print('  [✓] Enabled configured providers in zenith-config.json: ' + ', '.join(synced_providers))
+
+def parse_combo_names(raw_out):
+    raw = (raw_out or '').strip()
+    if not raw:
+        return []
+    candidates = [raw]
+    arr_s, arr_e = raw.find('['), raw.rfind(']')
+    obj_s, obj_e = raw.find('{'), raw.rfind('}')
+    if arr_s != -1 and arr_e > arr_s and (obj_s == -1 or arr_s < obj_s):
+        candidates.append(raw[arr_s:arr_e + 1])
+    if obj_s != -1 and obj_e > obj_s:
+        candidates.append(raw[obj_s:obj_e + 1])
+    for cand in candidates:
+        try:
+            parsed = json.loads(cand)
+        except ValueError:
+            continue
+        items = parsed if isinstance(parsed, list) else (parsed.get('combos', []) if isinstance(parsed, dict) else [])
+        if isinstance(items, list):
+            return [c['name'] for c in items if isinstance(c, dict) and isinstance(c.get('name'), str)]
+    return []
 
 # --- 3. OmniRoute Combos ---
 if has_omniroute:
@@ -868,26 +843,25 @@ if has_omniroute:
                 target_combos = json.load(cf)
 
             res = subprocess.run(['omniroute', 'combo', 'list', '--output', 'json'], capture_output=True, text=True)
-            existing = []
-            s = res.stdout
-            start = s.find('{')
-            end = s.rfind('}')
-            if start != -1 and end != -1:
-                d = json.loads(s[start:end+1])
-                existing = [c['name'] for c in d.get('combos', [])]
+            if not res.stdout.strip():
+                res = subprocess.run(['omniroute', 'combo', 'list', '--json'], capture_output=True, text=True)
+            existing = parse_combo_names(res.stdout)
 
             for c in target_combos:
                 cname = c.get('name')
-                if cname in existing:
+                if not cname or cname in existing:
                     continue
-                models_str = ','.join(c.get('models', []))
+                models_list = [m for m in c.get('models', []) if not deploy_bundle.is_retired_model(str(m))]
+                if not models_list:
+                    continue
+                models_str = ','.join(models_list)
                 strat = c.get('strategy', 'priority')
                 c_res = subprocess.run(['omniroute', 'combo', 'create', cname, '--strategy', strat, '--models', models_str], capture_output=True, text=True)
-                if c_res.returncode == 0 or 'already exists' in c_res.stdout:
+                if c_res.returncode == 0 or 'already exists' in (c_res.stdout + c_res.stderr):
                     print(f'  [✓] Combo {cname} ready.')
         except Exception:
             pass
-" "$CONFIG_ENV" "$CONFIG_DIR" "$SCRIPT_DIR" 2>/dev/null || true
+PYEOF
 
 echo ""
 echo "To view or update your free model keys anytime: ${CONFIG_ENV}"
@@ -963,6 +937,7 @@ fi
 
 if [ "$CLEANUP_TEMP" = true ]; then
   rm -rf "$SCRIPT_DIR"
+  CLEANUP_TEMP=false
 fi
 
 echo ""

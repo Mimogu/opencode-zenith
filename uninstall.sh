@@ -9,13 +9,23 @@ echo "         Opencode Zenith Uninstaller (Linux)      "
 echo "=================================================="
 
 CONFIG_DIR="${HOME}/.config/opencode"
+AUTO_YES=0
+for arg in "$@"; do
+  case "$arg" in
+    -y|--yes) AUTO_YES=1 ;;
+  esac
+done
+[ "${ZENITH_YES:-0}" = "1" ] && AUTO_YES=1
 
 ask_yes_no() {
   local prompt="$1"
   local default="${2:-N}"
   local reply
-  if [ -e /dev/tty ] && [ -r /dev/tty ]; then
-    printf "  [?] %s [%s]: " "$prompt" "$default"
+  if [ "$AUTO_YES" -eq 1 ]; then
+    return 0
+  fi
+  if (exec </dev/tty) 2>/dev/null && (exec >/dev/tty) 2>/dev/null; then
+    printf "  [?] %s [%s]: " "$prompt" "$default" >/dev/tty
     read -r reply </dev/tty || reply="$default"
   else
     reply="$default"
@@ -26,6 +36,9 @@ ask_yes_no() {
 # 1. Stop and disable systemd user services
 echo "[1/5] Stopping background services..."
 if [ "${ZENITH_OFFLINE:-0}" != 1 ]; then
+if [ -x "${HOME}/.local/bin/opencode-stack" ]; then
+  "${HOME}/.local/bin/opencode-stack" down >/dev/null 2>&1 || true
+fi
 if command -v systemctl >/dev/null 2>&1; then
   for unit in opencode-stack-watch.service opencode-benchmark.timer opencode-benchmark.service opencode-dream.timer opencode-dream.service opencode-evolve.timer opencode-evolve.service opencode-sentinel.service omniroute.service; do
     if systemctl --user is-active --quiet "$unit" 2>/dev/null || systemctl --user is-enabled --quiet "$unit" 2>/dev/null; then
@@ -135,7 +148,7 @@ fi
 # 4. Local Embedding AI cleanup (optional)
 echo "[4/5] Checking local embedding models..."
 if [ "${ZENITH_OFFLINE:-0}" != 1 ] && command -v ollama >/dev/null 2>&1; then
-  if ollama list 2>/dev/null | grep -q "embeddinggemma"; then
+  if ollama list 2>/dev/null | awk '/embeddinggemma/ { found=1 } END { exit !found }'; then
     if ask_yes_no "Remove the local embedding model (embeddinggemma, ~620MB) to reclaim disk space?" "n"; then
       echo "  [-] Removing embeddinggemma model..."
       ollama rm embeddinggemma 2>/dev/null || true

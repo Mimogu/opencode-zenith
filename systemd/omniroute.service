@@ -9,7 +9,7 @@ TimeoutStartSec=300
 ExecStart=/usr/bin/env omniroute serve --no-open
 Restart=on-failure
 RestartSec=5
-Environment="PATH=%h/.npm-global/bin:%h/.bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PATH=%h/.local/bin:%h/.npm-global/bin:%h/.bun/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
 EnvironmentFile=-%h/.config/opencode/free-models.env
 
 [Install]

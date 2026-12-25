@@ -11,6 +11,7 @@ Welcome to the plain-English walkthrough for OpenCode Zenith's most powerful wor
 6. [Parallel Deep Research with `/deep-research` and Obsidian Vault](#6-parallel-deep-research-with-deep-research-and-obsidian-vault)
 7. [Dynamic Self-Healing Engine](#7-dynamic-self-healing-engine)
 8. [Troubleshooting & Kill-Switches](#8-troubleshooting--kill-switches)
+9. [Installing, Updating & Provider Auto-Detection](#9-installing-updating--provider-auto-detection)
 
 ---
 
@@ -121,7 +122,7 @@ zenith-loop run \
 
 ### How Deterministic Test Gating Works
 1. `zenith-loop` picks the first feature where `"passes": false`.
-2. It launches a **brand-new `opencode run --archived --format json` session** (wrapped in Bubblewrap `bwrap` when `--sandbox` is set, isolating the worker to your repo).
+2. It launches a **brand-new `opencode run --archived --format json` session** (wrapped in Bubblewrap `bwrap` when `--sandbox` is set, isolating the worker to your repo and masking `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.netrc` and `~/.git-credentials`; if `bwrap` is missing or user namespaces are blocked, as on Windows, it runs unsandboxed and says so).
 3. After the worker finishes, `zenith-loop` runs your exact `verify_cmd` itself — it **never trusts the AI's claim that tests passed**.
 4. **Exit code `0`:** Marks `"passes": true`, records the commit, logs to `.zenith-loop/progress.md`, and moves to the next feature in a fresh session.
 5. **Non-zero exit:** Captures `last_error` and retries up to `--max-retries` (default `3`), feeding the exact failure output into the next fresh session.
@@ -133,11 +134,14 @@ zenith-loop run \
 When a tricky bug stumps a single model, `zenith-race` lets multiple models compete in parallel — without touching your current working tree.
 
 ### How It Works
-1. Creates isolated temporary **`git worktree`** sandboxes (one per candidate model).
+1. Creates isolated temporary **`git worktree`** sandboxes (one per candidate model). Each worker runs with `PWD` pinned to its own worktree and stdin closed, so it can never edit your main checkout.
 2. Runs all candidate models in parallel against your `--prompt`.
 3. Runs your deterministic `--verify` test command in every worktree — any candidate that fails verification is disqualified immediately.
 4. Sends the surviving diffs to an independent **cross-model adversarial critic** (`--critic`) to judge cleanliness, edge cases, and regressions.
-5. Cleans up temporary worktrees automatically (unless `--keep-worktrees` is set).
+5. Cleans up temporary worktrees automatically (unless `--keep-worktrees` is set), also after `Ctrl+C`; timed-out candidates are killed with their whole process tree.
+
+### Which Models Race by Default?
+Without `--models`, `zenith-race` picks distinct model **families** (e.g. `nemotron`, `gemini`, `qwen`, `deepseek`; gateway prefixes like `omniroute/openrouter/google/…` are stripped) from your `ladders.json` and `opencode.json`, plus an independent critic from a different family, ranked by the `review` ladder. It follows `zenith-config.json`: `excludedModels`, `weakModels` and disabled `providers` are skipped; on `free-only` / `subscription-saver` (or when `paidActions` does not include `subagent`) only free models race; strong paid/Go models are preferred only when your `routingProfile` and `paidActions` allow them (Go also needs `goBalanceOff: true`).
 
 ### Example Usage
 ```bash
@@ -202,7 +206,7 @@ Open **`~/.config/opencode/state/evolution-report.md`** to review:
 - Which changes passed Pareto evaluation vs. which were rejected
 
 ### Step 4: Catch Weak Tests with Mutation Testing (`mutate`)
-Passing tests don't prove your tests actually check anything. `zenith-evolve mutate` introduces small, targeted code mutations (inspired by Meta's ACH) into a Python or JS/TS file and re-runs your test suite to see if your tests **kill** each mutant:
+Passing tests don't prove your tests actually check anything. `zenith-evolve mutate` introduces small, targeted code mutations (inspired by Meta's ACH) into a Python or JS/TS file and re-runs your test suite to see if your tests **kill** each mutant. Mutants are written only into an **isolated temporary copy** of your workspace, so your real source files are never touched, even if the run crashes or you press `Ctrl+C`:
 
 ```bash
 zenith-evolve mutate \
@@ -222,7 +226,7 @@ When a feature or refactor splits cleanly into independent pieces, `zenith-swarm
 ### Why It Stays Fast & Token-Safe (Progressive Disclosure)
 - **Scoped worker briefs:** Each worker receives **only** its own task slice and a `#seq` board reference — never full repository trees or giant chat transcripts.
 - **2-Tier SkillRouter inherited:** Every spawned worker automatically uses Zenith's progressive-disclosure vault (only **8 core skills** auto-loaded; **282 specialist vault skills** loaded on demand).
-- **Safe `git worktree` isolation:** With `--worktrees`, each worker gets its own temporary worktree. Local `.env` / `.worktreeinclude` files are copied safely for tests, while `.env` is explicitly excluded from `git add` so secrets can never leak into a diff or commit. Temporary worktrees are cleaned up automatically when the swarm finishes.
+- **Safe `git worktree` isolation:** With `--worktrees`, each worker gets its own temporary worktree (with `PWD` pinned to it and stdin closed). Local `.env` / `.worktreeinclude` files are copied safely for tests, while `.env` is explicitly excluded from `git add` so secrets can never leak into a diff or commit. Temporary worktrees are cleaned up automatically when the swarm finishes.
 
 ### Step 1: Create a `tasks.json` Slice Plan
 Give each worker a distinct name and disjoint files so parallel edits never conflict:
@@ -366,6 +370,7 @@ Prefix any `opencode` command with one of these flags (or export it in your shel
 | `OPENCODE_CONTEXT_ENGINE=0` | Master switch — disables the entire `context-engine` plugin |
 | `OPENCODE_NO_FAILOVER=1` | Automatic model failover & retry switching |
 | `OPENCODE_NO_HASHLINE_EDIT=1` | `hashline_read`, `hashline_edit`, and `rlm_analyze` tools |
+| `OPENCODE_NO_READONLY_GUARD=1` | Programmatic read-only agent write/shell mutation blocking |
 | `OPENCODE_NO_SKILL_ROUTER=1` | Automatic 2-tier skill routing |
 | `OPENCODE_NO_SKILL_INSTALL=1` | Background `skills.sh` auto-discovery |
 | `OPENCODE_NO_RECALL=1` | Memory recall injection (`l2_memory.db`) |
@@ -392,6 +397,7 @@ Prefix any `opencode` command with one of these flags (or export it in your shel
 | `OPENCODE_NO_MEDIA_CAP=1` | Base64 image budget pruning |
 | `OPENCODE_NO_VISION=1` | Automatic `<image_transcript>` for attached images |
 | `OPENCODE_NO_OLLAMA_START=1` | Auto-starting Ollama for local vector embeddings |
+| `OPENCODE_STOP_OLLAMA_ON_IDLE=1` | Also stop an independently started `ollama.service` when OpenCode goes idle |
 | `OPENCODE_NO_GODOT_HEADLESS=1` | Auto-injecting `--headless` on agent Godot runs |
 | `RTK_DISABLED=1` | `rtk` shell output compression |
 
@@ -399,4 +405,40 @@ Prefix any `opencode` command with one of these flags (or export it in your shel
 - **OpenRouter `401: No cookie auth credentials found`:** Open a **new** terminal so `~/.config/opencode/free-models.env` is loaded, restart the daemon with `opencode service restart`, and check `echo "${#OPENROUTER_API_KEY}"`.
 - **Services show "inactive" in `oc-status.py`:** Totally normal when no OpenCode window is open! `opencode-stack-watch.service` stops `omniroute` and `sentinel` 45 seconds after you close OpenCode. Run `opencode-stack up` if you want them running manually.
 - **Want to reset a bad edit?** Use `/rewind` inside OpenCode, or run `undo-list` in your terminal to inspect snapshots saved in `~/.local/share/opencode/undo/`.
-- **Ollama using VRAM after closing OpenCode?** `opencode-stack-watch.service` automatically sends `keep_alive: 0` after 45 seconds. You can also stop it immediately with `opencode-stack down`.
+- **Windows: `zenith-doctor` or `see` not found?** Open a new terminal: the installer adds `%USERPROFILE%\.config\opencode\bin` (with `.cmd` shims for every tool) to your user PATH.
+- **Isolated or second config folder?** Every plugin, `oclib.py`, `config/bin/*` tool and `zenith-*` CLI honors `OPENCODE_CONFIG_DIR` (the older `OPENCODE_CFG_DIR` still works for the `zenith-*` CLIs).
+- **Ollama using VRAM after closing OpenCode?** `opencode-stack-watch.service` automatically sends `keep_alive: 0` for the active embedding model after 45 seconds and stops `ollama.service` when `opencode-stack` started it (set `OPENCODE_STOP_OLLAMA_ON_IDLE=1` if you also want it to stop an externally started `ollama.service`). You can also stop it immediately with `opencode-stack down`.
+
+---
+
+## 9. Installing, Updating & Provider Auto-Detection
+
+### What the Installer Keeps (and What It Updates)
+Re-running `./install.sh` (Linux) or `windows\install.bat` (Windows) is the supported way to update. It first backs up `~/.config/opencode` to `~/.config/opencode.bak.<timestamp>` (Windows: `.backup-<timestamp>`), then copies the bundle with `config/deploy_bundle.py`, which **never copies or overwrites**:
+- `free-models.env` and any `*.env*`, `*.key`, `*.pem`, `*.token` file
+- `zenith-config.json`, `opencode.json`, `paths.json`
+- `memory-vault/`, `l2_memory.db` and any `*.db*` / `*.sqlite*`, `state/`, logs, caches (`__pycache__`, `node_modules`)
+
+`opencode.json` is re-rendered from `opencode.json.template` and then merged with your previous file: your default `model` / `small_model` (for example `google-ai-plan/gemini-4-neon`), theme, keybinds, `plugins`, MCP servers, title/compaction agents and your own providers and models are kept. Retired models (`nemotron-3-ultra-550b-a55b`, `ddgw/*`) are dropped from the merge. Scripts in `bin/` and `scripts/` are made executable.
+
+### Provider Auto-Detection in `zenith-config.json`
+`providers` in `zenith-config.json` gates which providers automation may use (failover, background fact extraction, races). The installers fill it in for you, without touching a file you edited:
+
+| Detected | Enabled provider |
+| :--- | :--- |
+| `OMNIROUTE_API_KEY` in the environment / `free-models.env`, or a local `~/.omniroute` folder | `omniroute` |
+| `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `EXPLABS_API_KEY` | `openrouter`, `nvidia`, `explabs` |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `GROQ_API_KEY`, `XAI_API_KEY` | `openai`, `anthropic`, `google`, `groq`, `xai` |
+| A custom provider block or default model in `opencode.json` (e.g. `google-ai-plan/…`), an entry in `auth.json`, or an active credential in `opencode.db` | that provider ID |
+
+- **Fresh install or untouched file** (still equal to `zenith-config.example.json`): every detected provider is added.
+- **Customized file** (you changed `routingProfile`, `providers`, models, or added `goModels`): nothing is rewritten; only a provider whose key you typed during that install run is appended.
+- Placeholder keys such as `sk-your-…` are ignored.
+
+### Ollama on Demand
+`opencode-stack` (run by `opencode-stack-watch.service`) starts `ollama.service` when OpenCode opens and Ollama is down, and remembers that it did. When OpenCode has been closed for 45 seconds it unloads the active embedding model (`OPENCODE_EMBED_MODEL`, else `_active` in `memory-calibration.json`, else `embeddinggemma`; `OLLAMA_HOST` is honored) and stops only an `ollama.service` it started. Set `OPENCODE_STOP_OLLAMA_ON_IDLE=1` in `free-models.env` to also stop an Ollama you started yourself; `OPENCODE_NO_OLLAMA_START=1` stops it from starting Ollama at all. `opencode-stack status` shows `ollama active (managed:…)` or `(external:…)`.
+
+### Windows Notes
+- Shims live in `%USERPROFILE%\.config\opencode\bin` (added to your user PATH): `opencode.cmd`, `zenith-dream|loop|race|evolve|swarm.cmd`, and one `.cmd` per `config/bin` tool (Python tools run with your Python; bash tools through Git Bash).
+- Scheduled tasks replace the Linux timers: **OpenCode Model Lab** (daily 04:00), **OpenCode Dream** (every 6 h), **OpenCode Evolve** (Sunday 05:00).
+- `uninstall.bat -y` (or `ZENITH_YES=1`) answers yes to every prompt and also removes the `bin` folder from your PATH.

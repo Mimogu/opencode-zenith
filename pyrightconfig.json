@@ -5,7 +5,8 @@
     "config/scripts/*.py",
     "config/tools/*.py",
     "config/tests/*.py",
-    "config/vendor/*.py"
+    "config/vendor/*.py",
+    "scripts/*.py"
   ],
   "extraPaths": ["config", "config/lib", "config/scripts", "config/tools"]
 }

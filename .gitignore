@@ -12,8 +12,16 @@ free-models.fish
 *.db-shm
 *.db-wal
 *.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
 storage/
+upgraded_memory/
 upgraded_memory/*.db
+memory-vault/
+config/memory-vault/
 state/reviewer-ranking.json
 
 # Logs & temp files
@@ -48,6 +56,12 @@ docs/audit-report.md
 /config/opencode.json
 *.log.*
 *.bak*
+*.tmp.*
+paths.json
+/config/paths.json
+.zenith-loop/
+.zenith-swarm/
+graphify-out/
 config/node_modules/
 **/__pycache__/
 .pytest_cache/

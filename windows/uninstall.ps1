@@ -3,13 +3,32 @@ if ($PSVersionTable.PSVersion.Major -lt 5 -or ($PSVersionTable.PSVersion.Major -
     return
 }
 <#
-  Removes what install.ps1 set up: the login launcher, the daily benchmark task,
+  Removes what install.ps1 set up: the login launcher, the scheduled tasks,
   the running sentinel/OmniRoute processes, and (after confirmation) the OpenCode
   config folder and the saved API keys. Programs installed with winget/npm
   (Git, Node.js, Python, OpenCode, OmniRoute) are left installed.
 #>
 $ErrorActionPreference = 'Continue'
-function Ask-YesNo([string]$q) { (Read-Host "    $q [y/N]").Trim().ToLower() -in @('y', 'yes') }
+$AutoYes = ($env:ZENITH_YES -eq '1')
+if ($args) {
+    foreach ($arg in $args) {
+        if ($arg -match '^[-/]?(y|yes)$') { $AutoYes = $true }
+    }
+}
+function Ask-YesNo([string]$q, [bool]$default = $false) {
+    if ($AutoYes) { return $true }
+    if (-not [Environment]::UserInteractive -or $env:ZENITH_NON_INTERACTIVE -eq '1') { return $default }
+    $hint = if ($default) { '[Y/n]' } else { '[y/N]' }
+    try {
+        $raw = Read-Host "    $q $hint"
+    } catch {
+        return $default
+    }
+    if ($null -eq $raw) { return $default }
+    $a = $raw.Trim().ToLower()
+    if ($a -eq '') { return $default }
+    return ($a -in @('y', 'yes'))
+}
 
 Write-Host '==> Stopping background parts' -ForegroundColor Cyan
 $launcher = Join-Path ([Environment]::GetFolderPath('Startup')) 'OpenCode-background.vbs'
@@ -31,6 +50,12 @@ if (-not $configDir) { $configDir = Join-Path $env:USERPROFILE '.config\opencode
 
 Write-Host ''
 if ((Test-Path $configDir) -and (Ask-YesNo "Delete the OpenCode config folder $configDir ?")) {
+    $binDir = Join-Path $configDir 'bin'
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if ($userPath) {
+        $cleaned = @($userPath -split ';' | Where-Object { $_ -and ($_.TrimEnd('\') -ne $binDir.TrimEnd('\')) })
+        [Environment]::SetEnvironmentVariable('Path', ($cleaned -join ';'), 'User')
+    }
     Remove-Item $configDir -Recurse -Force
     Write-Host '    deleted'
 }
@@ -41,7 +66,7 @@ if (Ask-YesNo 'Remove the saved OPENROUTER_API_KEY, NVIDIA_API_KEY, and OMNIROUT
         $envLines = @(Get-Content $envFile)
         for ($i = 0; $i -lt $envLines.Count; $i++) {
             foreach ($k in @('OPENROUTER_API_KEY', 'NVIDIA_API_KEY', 'OMNIROUTE_API_KEY')) {
-                if ($envLines[$i] -match "^$k=") { $envLines[$i] = "$k=" }
+                if ($envLines[$i] -match "^\s*(?:export\s+)?$k\s*=") { $envLines[$i] = "$k=" }
             }
         }
         [IO.File]::WriteAllText($envFile, ($envLines -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))

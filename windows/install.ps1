@@ -459,7 +459,8 @@ try {
     & $Python (Join-Path $ConfigDir 'vault_sync.py') $ConfigDir (Join-Path $ConfigSrc 'skills') (Join-Path $env:USERPROFILE '.agent-vault')
     if ($LASTEXITCODE -ne 0) { throw 'Zenith vault deployment failed' }
     $routingFile = Join-Path $ConfigDir 'zenith-config.json'
-    if (-not (Test-Path -LiteralPath $routingFile)) {
+    $freshZenithCfg = -not (Test-Path -LiteralPath $routingFile)
+    if ($freshZenithCfg) {
         Copy-Item -LiteralPath (Join-Path $ConfigDir 'zenith-config.example.json') -Destination $routingFile -ErrorAction Stop
     }
     $pycache = Join-Path $ConfigDir '__pycache__'
@@ -506,7 +507,9 @@ Set shell = CreateObject("WScript.Shell")
 cmd = ""
 For i = 0 To WScript.Arguments.Count - 1
     arg = WScript.Arguments(i)
-    If InStr(arg, " ") > 0 Then arg = Chr(34) & arg & Chr(34)
+    If Len(arg) = 0 Or InStr(arg, " ") > 0 Or InStr(arg, Chr(9)) > 0 Or InStr(arg, Chr(34)) > 0 Then
+        arg = Chr(34) & Replace(arg, Chr(34), Chr(34) & Chr(34)) & Chr(34)
+    End If
     cmd = cmd & arg & " "
 Next
 shell.Run Trim(cmd), 0, False
@@ -535,91 +538,31 @@ shell.Run Trim(cmd), 0, False
         $targetJson = Join-Path $ConfigDir 'opencode.json'
         $backupJson = if ($backup) { Join-Path $backup 'opencode.json' } else { '' }
 
-        $pyCode = @'
-import json, os, shutil, sys
-
-p, tpl, backup_p, posix_cfg = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-with open(tpl, 'r', encoding='utf-8') as f:
-    escaped_cfg = json.dumps(posix_cfg)[1:-1]
-    text = f.read().replace('{{CONFIG_DIR}}', escaped_cfg).replace('"python3"', '"python"')
-    data = json.loads(text)
-
-def servers(cfg):
-    m = cfg.get('mcp')
-    if not isinstance(m, dict):
-        return {}
-    inner = m.get('servers')
-    return inner if isinstance(inner, dict) else m
-
-mcp = servers(data)
-if 'servers' in data.get('mcp', {}) or not mcp:
-    data.setdefault('mcp', {}).setdefault('servers', mcp)
-if 'browse' not in mcp:
-    mcp['browse'] = {'type': 'local', 'command': ['browse', 'mcp'], 'enabled': True, 'timeout': 60000}
-
-# Settings the user chooses; their value survives an update even though the template ships one.
-PREFS = ('model', 'small_model', 'theme', 'share', 'autoupdate', 'update', 'username', 'default_agent', 'keybinds', 'tui', 'layout', 'instructions_extra')
-
-def merge_settings(data, old):
-    for k, v in old.items():
-        if k in ('mcp', 'permission', 'permissions'):
-            continue
-        if k in ('provider', 'providers') and isinstance(v, dict) and isinstance(data.get(k), dict):
-            for pid, pcfg in v.items():
-                if pid not in data[k]:
-                    data[k][pid] = pcfg
-                elif isinstance(pcfg, dict) and isinstance(pcfg.get('models'), dict):
-                    models = data[k][pid].setdefault('models', {})
-                    for mid, mcfg in pcfg['models'].items():
-                        models.setdefault(mid, mcfg)
-            continue
-        if k in PREFS or k not in data:
-            data[k] = v
-    return data
-
-# On update keep the user's MCP servers, preferences and own providers/models; template settings update
-old_src = p if os.path.isfile(p) else (backup_p if backup_p and os.path.isfile(backup_p) else '')
-if old_src:
-    try:
-        with open(old_src, 'r', encoding='utf-8') as ef:
-            old_data = json.load(ef)
-        user_mcp = servers(old_data)
-        merge_settings(data, old_data)
-        print('    OK   kept your own settings (default model, theme, your providers and models)')
-        for name, cfg in user_mcp.items():
-            if isinstance(cfg, dict):
-                mcp[name] = cfg
-        if user_mcp:
-            print('    OK   kept your MCP servers: ' + ', '.join(sorted(user_mcp)))
-    except Exception as e:
-        print('    WARN could not read your previous opencode.json (' + str(e) + '); using the template')
-
-def runnable(cfg):
-    cmd = cfg.get('command')
-    if cfg.get('type') != 'local' or not cmd:
-        return True
-    exe = cmd[0] if isinstance(cmd, list) else str(cmd).split()[0]
-    return os.path.isfile(exe) if os.path.isabs(exe) else shutil.which(exe) is not None
-
-for name, cfg in mcp.items():
-    if isinstance(cfg, dict) and cfg.get('enabled', True) and not runnable(cfg):
-        cfg['enabled'] = False
-        print('    INFO MCP ' + name + ': command not found, disabled (enable it after installing it)')
-
-with open(p, 'w', encoding='utf-8') as f:
-    json.dump(data, f, indent=2)
-'@
-        try {
-            & $Python -c $pyCode $targetJson $tpl $backupJson $posixConfig
-        } catch {}
+        $mergeArgs = @((Join-Path $ConfigDir 'deploy_bundle.py'), '--merge-opencode', $ConfigDir, '--windows')
+        if ($backupJson) { $mergeArgs += @('--backup-json', $backupJson) }
+        & $Python @mergeArgs
+        if ($LASTEXITCODE -ne 0) {
+            Warn "could not merge your previous opencode.json; backup is in $backup"
+        }
 
         $targetConfig = Join-Path $ConfigDir 'opencode.json'
         if (-not (Test-Path $targetConfig)) {
+            $escapedPosix = ($posixConfig | ConvertTo-Json)
+            if ($escapedPosix.Length -ge 2) { $escapedPosix = $escapedPosix.Substring(1, $escapedPosix.Length - 2) }
             $content = Get-Content $tpl -Raw
-            $content = $content.Replace('{{CONFIG_DIR}}', $posixConfig).Replace('"python3"', '"python"')
+            $content = $content.Replace('{{CONFIG_DIR}}', $escapedPosix).Replace('"python3"', '"python"')
             [IO.File]::WriteAllText($targetConfig, $content, (New-Object System.Text.UTF8Encoding $false))
         }
     }
+    foreach ($uKey in @('NVIDIA_API_KEY', 'OPENROUTER_API_KEY', 'OMNIROUTE_API_KEY', 'EXPLABS_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY')) {
+        $uVal = [Environment]::GetEnvironmentVariable($uKey, 'User')
+        if ($uVal -and -not (Get-Item "Env:$uKey" -ErrorAction SilentlyContinue)) {
+            Set-Item -Path "Env:$uKey" -Value $uVal
+        }
+    }
+    $initSyncArgs = @((Join-Path $ConfigDir 'deploy_bundle.py'), '--sync-providers', $ConfigDir, '--align-models')
+    if ($freshZenithCfg) { $initSyncArgs += '--fresh-zenith-config' }
+    & $Python @initSyncArgs
 } catch { Fail "could not copy the config into ${ConfigDir}: $($_.Exception.Message)" }
 $pathsJson = @{
     config = $ConfigDir; data = $DataDir; log = $LogDir
@@ -628,7 +571,7 @@ $pathsJson = @{
 # Windows PowerShell's -Encoding UTF8 adds a BOM; write plain UTF-8 instead
 [IO.File]::WriteAllText((Join-Path $ConfigDir 'paths.json'), $pathsJson, (New-Object System.Text.UTF8Encoding $false))
 
-# Install opencode, opencode2, and zenith-* command shims in $ConfigDir\bin
+# Install opencode, opencode2, config/bin/*, and zenith-* command shims in $ConfigDir\bin
 $binDir = Join-Path $ConfigDir 'bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $shimContent = "@echo off`r`n`"$OpenCodeExe`" %*`r`n"
@@ -645,6 +588,28 @@ foreach ($shimName in $zenithShims.Keys) {
     $scriptPath = Join-Path $ConfigDir "scripts\$($zenithShims[$shimName])"
     $pyShim = "@echo off`r`n`"$Python`" `"$scriptPath`" %*`r`n"
     [IO.File]::WriteAllText((Join-Path $binDir $shimName), $pyShim, [System.Text.Encoding]::ASCII)
+}
+$GitBashExe = $null
+if (Have 'git') {
+    try {
+        $gitRoot = Split-Path (Split-Path (Get-Command git -ErrorAction SilentlyContinue | Select-Object -First 1).Source)
+        foreach ($candBash in @((Join-Path $gitRoot 'bin\bash.exe'), (Join-Path $gitRoot 'usr\bin\bash.exe'))) {
+            if (Test-Path $candBash) { $GitBashExe = $candBash; break }
+        }
+    } catch {}
+}
+if (-not $GitBashExe -and (Test-Path "$env:ProgramFiles\Git\bin\bash.exe")) {
+    $GitBashExe = "$env:ProgramFiles\Git\bin\bash.exe"
+}
+foreach ($toolFile in @(Get-ChildItem -Path $binDir -File -ErrorAction SilentlyContinue)) {
+    if ($toolFile.Extension -ne '') { continue }
+    $firstLine = (Get-Content -LiteralPath $toolFile.FullName -TotalCount 1 -ErrorAction SilentlyContinue | Out-String).Trim()
+    $toolCmdPath = Join-Path $binDir "$($toolFile.Name).cmd"
+    if ($firstLine -match '^#!.*python') {
+        [IO.File]::WriteAllText($toolCmdPath, "@echo off`r`n`"$Python`" `"$($toolFile.FullName)`" %*`r`n", [System.Text.Encoding]::ASCII)
+    } elseif ($GitBashExe -and ($firstLine -match '^#!.*\b(ba)?sh\b')) {
+        [IO.File]::WriteAllText($toolCmdPath, "@echo off`r`n`"$GitBashExe`" `"$($toolFile.FullName)`" %*`r`n", [System.Text.Encoding]::ASCII)
+    }
 }
 Add-UserPath $binDir -Prepend
 $env:Path = "$binDir;" + $env:Path
@@ -737,17 +702,25 @@ if (-not $NoOmniRoute) {
 
     # Detect existing keys from free-models.env or user environment
     $envFile = Join-Path $ConfigDir 'free-models.env'
+    $envExample = Join-Path (Split-Path $ConfigSrc) '.env.example'
+    if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {
+        Copy-Item -LiteralPath $envExample -Destination $envFile -ErrorAction SilentlyContinue
+    }
     $envMap = @{}
     if (Test-Path $envFile) {
         foreach ($line in (Get-Content $envFile)) {
-            if ($line -match '^\s*([A-Za-z0-9_]+)=(.*)$') {
+            if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
                 $val = $Matches[2].Trim()
-                if ($val -and -not $val.StartsWith('sk-your-') -and -not $val.StartsWith('nvapi-your-') -and -not $val.StartsWith('omni-your-')) {
+                if ($val -match '^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$') { $val = $Matches[1] }
+                elseif ($val -match "^'([^']*)'(?:\s+#.*)?$") { $val = $Matches[1] }
+                else { $val = ($val -replace '\s+#.*$', '').Trim() }
+                if ($val -and -not $val.StartsWith('sk-your-') -and -not $val.StartsWith('nvapi-your-') -and -not $val.StartsWith('omni-your-') -and -not $val.StartsWith('your-') -and -not $val.StartsWith('<')) {
                     $envMap[$Matches[1]] = $val
                 }
             }
         }
     }
+    $addedProviders = @()
 
     function Mask-Key($k) {
         if (-not $k -or $k.Length -le 8) { return '***' }
@@ -768,8 +741,8 @@ if (-not $NoOmniRoute) {
             $existingNv = $nvKey
             Set-UserEnv 'NVIDIA_API_KEY' $nvKey
             $env:NVIDIA_API_KEY = $nvKey
+            $addedProviders += 'nvidia'
             Ok 'NVIDIA_API_KEY updated for OpenCode'
-            Omni setup --non-interactive --add-provider --provider nvidia --provider-name 'NVIDIA NIM' --api-key $nvKey 2>$null | Out-Null
         } else {
             Ok 'Current NVIDIA_API_KEY preserved'
         }
@@ -782,10 +755,13 @@ if (-not $NoOmniRoute) {
             $existingNv = $nvKey
             Set-UserEnv 'NVIDIA_API_KEY' $nvKey
             $env:NVIDIA_API_KEY = $nvKey
+            $addedProviders += 'nvidia'
             Ok 'NVIDIA_API_KEY saved for OpenCode'
-            Omni setup --non-interactive --add-provider --provider nvidia --provider-name 'NVIDIA NIM' --api-key $nvKey 2>$null | Out-Null
         } else { Info 'skipped NVIDIA (existing settings preserved)' }
         $nvKey = $null
+    }
+    if ($existingNv) {
+        Omni setup --non-interactive --add-provider --provider nvidia --provider-name 'NVIDIA NIM' --api-key $existingNv 2>$null | Out-Null
     }
 
     $existingOr = [Environment]::GetEnvironmentVariable('OPENROUTER_API_KEY', 'User')
@@ -802,9 +778,8 @@ if (-not $NoOmniRoute) {
             $existingOr = $orKey
             Set-UserEnv 'OPENROUTER_API_KEY' $orKey
             $env:OPENROUTER_API_KEY = $orKey
+            $addedProviders += 'openrouter'
             Ok 'OPENROUTER_API_KEY updated for OpenCode'
-            Omni setup --non-interactive --add-provider --provider openrouter --provider-name OpenRouter --api-key $orKey --test-provider
-            if ($LASTEXITCODE -eq 0) { Ok 'OpenRouter connected to OmniRoute' } else { Warn 'could not add OpenRouter to OmniRoute; add it in the dashboard' }
         } else {
             Ok 'Current OPENROUTER_API_KEY preserved'
         }
@@ -817,11 +792,14 @@ if (-not $NoOmniRoute) {
             $existingOr = $orKey
             Set-UserEnv 'OPENROUTER_API_KEY' $orKey
             $env:OPENROUTER_API_KEY = $orKey
+            $addedProviders += 'openrouter'
             Ok 'OPENROUTER_API_KEY saved for OpenCode'
-            Omni setup --non-interactive --add-provider --provider openrouter --provider-name OpenRouter --api-key $orKey --test-provider
-            if ($LASTEXITCODE -eq 0) { Ok 'OpenRouter connected to OmniRoute' } else { Warn 'could not add OpenRouter to OmniRoute; add it in the dashboard' }
         } else { Info 'skipped OpenRouter (existing settings preserved)' }
         $orKey = $null
+    }
+    if ($existingOr) {
+        Omni setup --non-interactive --add-provider --provider openrouter --provider-name OpenRouter --api-key $existingOr --test-provider
+        if ($LASTEXITCODE -eq 0) { Ok 'OpenRouter connected to OmniRoute' } else { Warn 'could not add OpenRouter to OmniRoute; add it in the dashboard' }
     }
 
     $existingOmni = [Environment]::GetEnvironmentVariable('OMNIROUTE_API_KEY', 'User')
@@ -838,6 +816,7 @@ if (-not $NoOmniRoute) {
             $existingOmni = $omniKey
             Set-UserEnv 'OMNIROUTE_API_KEY' $omniKey
             $env:OMNIROUTE_API_KEY = $omniKey
+            $addedProviders += 'omniroute'
             Ok 'OMNIROUTE_API_KEY updated for OpenCode'
         } else {
             Ok 'Current OMNIROUTE_API_KEY preserved'
@@ -855,6 +834,7 @@ if (-not $NoOmniRoute) {
             $existingOmni = $omniKey
             Set-UserEnv 'OMNIROUTE_API_KEY' $omniKey
             $env:OMNIROUTE_API_KEY = $omniKey
+            $addedProviders += 'omniroute'
             Ok 'OMNIROUTE_API_KEY saved for OpenCode'
         } else { Warn 'no OmniRoute key: OpenCode can only use OmniRoute after you set OMNIROUTE_API_KEY' }
         $omniKey = $null
@@ -895,9 +875,11 @@ if (-not $NoOmniRoute) {
         @{ K = 'OMNIROUTE_API_KEY'; V = $existingOmni }
     )) {
         if ($pair.V) {
+            $env:Path = $env:Path
+            Set-Item -Path "Env:$($pair.K)" -Value $pair.V
             $found = $false
             for ($i = 0; $i -lt $envLines.Count; $i++) {
-                if ($envLines[$i] -match "^$($pair.K)=") {
+                if ($envLines[$i] -match "^\s*(?:export\s+)?$($pair.K)\s*=") {
                     $envLines[$i] = "$($pair.K)=$($pair.V)"
                     $found = $true
                     break
@@ -911,6 +893,10 @@ if (-not $NoOmniRoute) {
     if ($envLines.Count -gt 0) {
         [IO.File]::WriteAllText($envFile, ($envLines -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
     }
+    $finalSyncArgs = @((Join-Path $ConfigDir 'deploy_bundle.py'), '--sync-providers', $ConfigDir, '--align-models')
+    if ($freshZenithCfg) { $finalSyncArgs += '--fresh-zenith-config' }
+    if ($addedProviders.Count -gt 0) { $finalSyncArgs += @('--added-providers', ($addedProviders -join ',')) }
+    & $Python @finalSyncArgs
 }
 
 # ----------------------------------------------------------------- local embedding

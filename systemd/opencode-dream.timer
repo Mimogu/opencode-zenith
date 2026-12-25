@@ -5,6 +5,7 @@ RefuseManualStop=no
 
 [Timer]
 OnBootSec=10min
+OnStartupSec=10min
 OnUnitActiveSec=6h
 RandomizedDelaySec=15min
 Persistent=true

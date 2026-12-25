@@ -254,14 +254,6 @@
             "output": 32768
           }
         },
-        "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": {
-          "name": "Nemotron 3 Ultra 550B (OpenRouter Free - 1M Context)",
-          "limit": {
-            "context": 1000000,
-            "input": 1000000,
-            "output": 32768
-          }
-        },
         "openrouter/recursive/flint-v1.1:free": {
           "name": "Recursive Flint v1.1 (OpenRouter Free - 262K Context)",
           "limit": {

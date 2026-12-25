@@ -19,7 +19,9 @@ What this installs
     the self-evolution report.
   A small background helper moves back to the better model when it recovers.
 - Zenith CLI commands on your PATH: zenith-dream, zenith-loop, zenith-race,
-  zenith-evolve, and zenith-swarm (installed alongside opencode / opencode2).
+  zenith-evolve, and zenith-swarm (installed alongside opencode / opencode2),
+  plus .cmd shims for every bundled tool (see, zenith-doctor, oc-skills,
+  undo-list, ...; bash tools run through Git Bash).
 - OmniRoute, a local AI gateway on http://localhost:20128, used as a
   fallback when the free OpenCode models run out.
 
@@ -42,6 +44,10 @@ Upgrading
 ---------
 Run install.bat again from the latest extracted release. Setup backs up
 the existing configuration and checks for OpenCode 2.6.7 or newer.
+Your keys (free-models.env), zenith-config.json, memory-vault and memory
+database are never overwritten; your own opencode.json providers, models,
+MCP servers and default model are kept. Providers whose keys are set are
+enabled in zenith-config.json automatically, unless you customized it.
 Use /img and /video for native media generation and /loop and /stop for
 native automation. These commands require the corresponding tools in
 your OpenCode session. Domain skills are synced into the shared skill vault
@@ -67,5 +73,6 @@ Removing it
 -----------
 Double-click uninstall.bat. It removes the background parts and, if you
 confirm, the OpenCode config folder, the saved keys, and the local
-embedding model (embeddinggemma). The installed programs stay; remove
+embedding model (embeddinggemma). Run "uninstall.bat -y" to answer yes to
+every question. The installed programs stay; remove
 them from Settings > Apps if you want.

@@ -1,21 +1,52 @@
 #!/usr/bin/env bash
 # opencode-stack — run the OpenCode background stack only while OpenCode is open.
 #
-#   opencode-stack up       start omniroute, sentinel (and camofox if installed)
-#   opencode-stack down     stop them, the OpenCode background server, and unload Ollama embed model
+#   opencode-stack up       start omniroute, sentinel (and camofox/ollama on demand)
+#   opencode-stack down     stop them, the OpenCode background server, and unload/stop managed Ollama
 #   opencode-stack watch    loop (opencode-stack-watch.service): stop the stack
 #                           GRACE seconds after the last OpenCode client closes,
 #                           start it automatically when a client appears
 #   opencode-stack status
 set -uo pipefail
 
-export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${HOME}/.bun/bin:${HOME}/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${HOME}/.bun/bin:${HOME}/.opencode/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+CONFIG_DIR="${OPENCODE_CONFIG_DIR:-${HOME}/.config/opencode}"
+
+load_env_defaults() {
+    local env_file="${CONFIG_DIR}/free-models.env" line k v
+    [ -r "$env_file" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        [ -z "$line" ] || [ "${line#\#}" != "$line" ] && continue
+        case "$line" in
+            "export "*) line="${line#export }" ; line="${line#"${line%%[![:space:]]*}"}" ;;
+        esac
+        case "$line" in
+            OLLAMA_HOST=*|OPENCODE_EMBED_MODEL=*|OPENCODE_NO_OLLAMA_START=*|OPENCODE_STOP_OLLAMA_ON_IDLE=*|OPENCODE_STACK_GRACE=*|OPENCODE_STACK_SIDEBAR_LEASE=*)
+                k="${line%%=*}"
+                [ -n "${!k:-}" ] && continue
+                v="${line#*=}"
+                v="${v#"${v%%[![:space:]]*}"}"
+                if [[ "$v" =~ ^\"([^\"]*)\"([[:space:]]+#.*)?$ ]]; then
+                    v="${BASH_REMATCH[1]}"
+                elif [[ "$v" =~ ^\'([^\']*)\'([[:space:]]+#.*)?$ ]]; then
+                    v="${BASH_REMATCH[1]}"
+                else
+                    v="${v%%[[:space:]]#*}"
+                    v="${v%"${v##*[![:space:]]}"}"
+                fi
+                [ -n "$v" ] && export "$k=$v"
+                ;;
+        esac
+    done < "$env_file"
+}
+load_env_defaults
 
 CANDIDATE_UNITS=(omniroute.service opencode-sentinel.service camofox-browser.service)
 UNITS=()
 USER_UNIT_DIR="${HOME}/.config/systemd/user"
 for u in "${CANDIDATE_UNITS[@]}"; do
-    if [ -f "${USER_UNIT_DIR}/${u}" ] || systemctl --user list-unit-files "$u" 2>/dev/null | grep -q "^${u}"; then
+    if [ -f "${USER_UNIT_DIR}/${u}" ] || systemctl --user list-unit-files "$u" 2>/dev/null | awk -v u="$u" '$1 == u { found=1 } END { exit !found }'; then
         UNITS+=("$u")
     fi
 done
@@ -42,11 +73,153 @@ resolve_cli() {
 CLI="$(resolve_cli)"
 GRACE=${OPENCODE_STACK_GRACE:-45}
 INTERVAL=5
-OWN_CGROUPS='/(omniroute|opencode-sentinel|camofox-browser|opencode-benchmark|opencode-stack-watch)\.service$'
-SIDEBAR_LEASE_FILE="/run/user/$(id -u)/omniroute-sidebar.lease"
+OWN_CGROUPS='/(omniroute|opencode-sentinel|camofox-browser|opencode-benchmark|opencode-dream|opencode-evolve|opencode-stack-watch)\.service$'
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [ ! -d "$RUNTIME_DIR" ] || [ ! -w "$RUNTIME_DIR" ]; then
+    RUNTIME_DIR="/tmp/opencode-stack-$(id -u)"
+    mkdir -p -m 700 "$RUNTIME_DIR" 2>/dev/null || true
+fi
+SIDEBAR_LEASE_FILE="${RUNTIME_DIR}/omniroute-sidebar.lease"
+LEGACY_SIDEBAR_LEASE_FILE="/run/user/$(id -u)/omniroute-sidebar.lease"
 SIDEBAR_LEASE=${OPENCODE_STACK_SIDEBAR_LEASE:-600}
+OLLAMA_STATE_FILE="${RUNTIME_DIR}/opencode-stack-ollama.state"
 
 log() { printf '%s\n' "$*"; }
+
+ollama_base_url() {
+    local host="${OLLAMA_HOST:-127.0.0.1:11434}"
+    host="${host%/}"
+    case "$host" in
+        http://*|https://*) ;;
+        :*) host="http://127.0.0.1${host}" ;;
+        *)  host="http://${host}" ;;
+    esac
+    host="${host/http:\/\/0.0.0.0:/http:\/\/127.0.0.1:}"
+    host="${host/http:\/\/\[::\]:/http:\/\/127.0.0.1:}"
+    printf '%s\n' "$host"
+}
+
+ollama_embed_model() {
+    if [ -n "${OPENCODE_EMBED_MODEL:-}" ]; then
+        printf '%s\n' "$OPENCODE_EMBED_MODEL"
+        return
+    fi
+    local cal_file="${CONFIG_DIR}/memory-calibration.json" active=""
+    if [ -r "$cal_file" ] && command -v python3 >/dev/null 2>&1; then
+        active=$(python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+    v = d.get("_active") if isinstance(d, dict) else ""
+    if isinstance(v, str) and v.strip():
+        print(v.strip())
+except Exception:
+    pass' "$cal_file" 2>/dev/null || true)
+    fi
+    printf '%s\n' "${active:-embeddinggemma}"
+}
+
+ollama_service_state() {
+    if command -v systemctl >/dev/null 2>&1; then
+        if systemctl is-active --quiet ollama.service >/dev/null 2>&1; then
+            printf 'system\n'
+            return 0
+        fi
+        if systemctl --user is-active --quiet ollama.service >/dev/null 2>&1; then
+            printf 'user\n'
+            return 0
+        fi
+    fi
+    if command -v curl >/dev/null 2>&1 && curl -s -m 1 "$(ollama_base_url)/api/version" >/dev/null 2>&1; then
+        printf 'external\n'
+        return 0
+    fi
+    return 1
+}
+
+ollama_managed_and_up() {
+    if [ -f "$OLLAMA_STATE_FILE" ] || [ "${OPENCODE_STOP_OLLAMA_ON_IDLE:-0}" = "1" ]; then
+        ollama_service_state >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+start_ollama_if_needed() {
+    local was_idle_down="${1:-0}" st=""
+    st="$(ollama_service_state || true)"
+    if [ -n "$st" ]; then
+        # If cmd_watch confirmed Ollama was down while idle right before OpenCode opened,
+        # OpenCode's embed warmup started this unit for the session — track it for idle stop.
+        if [ ! -f "$OLLAMA_STATE_FILE" ] && [ "$was_idle_down" = "1" ] && { [ "$st" = "system" ] || [ "$st" = "user" ]; }; then
+            printf '%s\n' "$st" > "$OLLAMA_STATE_FILE" 2>/dev/null || true
+        fi
+        return 0
+    fi
+    # Clean any stale marker from an earlier stopped session before attempting a fresh start.
+    rm -f "$OLLAMA_STATE_FILE" 2>/dev/null || true
+    [ "${OPENCODE_NO_OLLAMA_START:-0}" = "1" ] && return 0
+    command -v ollama >/dev/null 2>&1 || return 0
+    command -v systemctl >/dev/null 2>&1 || return 0
+
+    if systemctl --no-ask-password start ollama.service >/dev/null 2>&1 && systemctl is-active --quiet ollama.service 2>/dev/null; then
+        printf 'system\n' > "$OLLAMA_STATE_FILE" 2>/dev/null || true
+        return 0
+    fi
+    if { [ -f "${USER_UNIT_DIR}/ollama.service" ] || systemctl --user list-unit-files ollama.service 2>/dev/null | awk '$1 == "ollama.service" { found=1 } END { exit !found }'; } \
+        && systemctl --user start ollama.service >/dev/null 2>&1 \
+        && systemctl --user is-active --quiet ollama.service 2>/dev/null; then
+        printf 'user\n' > "$OLLAMA_STATE_FILE" 2>/dev/null || true
+        return 0
+    fi
+    return 0
+}
+
+unload_ollama_embed() {
+    # Immediately free Ollama's loaded embedding model from RAM/VRAM without needing sudo.
+    local base model payload
+    base="$(ollama_base_url)"
+    if command -v curl >/dev/null 2>&1 && curl -s -m 1 "${base}/api/tags" >/dev/null 2>&1; then
+        model="$(ollama_embed_model)"
+        payload=$(printf '{"model":"%s","keep_alive":0}' "${model//\"/\\\"}")
+        curl -s -m 2 "${base}/api/embed" \
+            -H 'Content-Type: application/json' \
+            -d "$payload" >/dev/null 2>&1 || true
+        if [ "$model" != "embeddinggemma" ]; then
+            curl -s -m 2 "${base}/api/embed" \
+                -H 'Content-Type: application/json' \
+                -d '{"model":"embeddinggemma","keep_alive":0}' >/dev/null 2>&1 || true
+        fi
+    fi
+}
+
+stop_ollama_if_owned() {
+    unload_ollama_embed
+    local should_stop=0 scope=""
+    if [ -f "$OLLAMA_STATE_FILE" ]; then
+        should_stop=1
+        scope="$(cat "$OLLAMA_STATE_FILE" 2>/dev/null || true)"
+    elif [ "${OPENCODE_STOP_OLLAMA_ON_IDLE:-0}" = "1" ]; then
+        should_stop=1
+        scope="any"
+    fi
+    [ "$should_stop" -eq 1 ] || return 0
+
+    if command -v systemctl >/dev/null 2>&1; then
+        case "$scope" in
+            user)
+                systemctl --user stop ollama.service >/dev/null 2>&1 || true
+                ;;
+            system)
+                systemctl --no-ask-password stop ollama.service >/dev/null 2>&1 || true
+                ;;
+            *)
+                systemctl --user stop ollama.service >/dev/null 2>&1 || true
+                systemctl --no-ask-password stop ollama.service >/dev/null 2>&1 || true
+                ;;
+        esac
+    fi
+    rm -f "$OLLAMA_STATE_FILE" 2>/dev/null || true
+}
 
 clients() { # prints pids of active OpenCode clients (CLI or desktop app)
     local d pid exe args cg self_pid=$$
@@ -81,6 +254,20 @@ clients() { # prints pids of active OpenCode clients (CLI or desktop app)
     done
 }
 
+scheduled_job_running() {
+    command -v systemctl >/dev/null 2>&1 || return 1
+    local u st
+    # Type=oneshot timer services report ActiveState=activating while ExecStart runs
+    # (systemctl is-active --quiet returns exit 3 for activating!).
+    for u in opencode-benchmark.service opencode-dream.service opencode-evolve.service; do
+        st=$(systemctl --user show -p ActiveState --value "$u" 2>/dev/null || systemctl --user is-active "$u" 2>/dev/null || true)
+        case "$st" in
+            active|activating|reloading) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 service_running() {
     pgrep -u "$(id -u)" -f "opencode(-cli)? serve --service" >/dev/null 2>&1
 }
@@ -91,6 +278,7 @@ any_up() {
         systemctl --user is-active --quiet "$u" 2>/dev/null && return 0
     done
     service_running && return 0
+    ollama_managed_and_up && return 0
     return 1
 }
 
@@ -103,22 +291,13 @@ all_up() {
     return 0
 }
 
-unload_ollama_embed() {
-    # Immediately free Ollama's loaded embedding model from RAM/VRAM without needing sudo.
-    if command -v curl >/dev/null 2>&1 && curl -s -m 1 http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
-        curl -s -m 2 http://127.0.0.1:11434/api/embed \
-            -H 'Content-Type: application/json' \
-            -d '{"model":"embeddinggemma","keep_alive":0}' >/dev/null 2>&1 || true
-    fi
-}
-
 # camofox needs the Camoufox browser in ~/.cache/camoufox; a cache cleanup removes it and every camofox
 # tab then fails with HTTP 500 (2026-11-18: an agent spent 10 min and re-downloaded 663 MB mid-task).
 # Tell the user once per boot instead of downloading on our own.
 camoufox_check() {
     [[ " ${UNITS[*]} " == *" camofox-browser.service "* ]] || return 0
     [ -f "$HOME/.cache/camoufox/version.json" ] && return 0
-    local flag="/run/user/$(id -u)/opencode-camoufox-missing.told"
+    local flag="${RUNTIME_DIR}/opencode-camoufox-missing.told"
     [ -e "$flag" ] && return 0
     touch "$flag" 2>/dev/null || true
     command -v notify-send >/dev/null 2>&1 && notify-send -a OpenCode "camofox browser missing" \
@@ -126,7 +305,9 @@ camoufox_check() {
 }
 
 cmd_up() {
+    local was_idle_down="${1:-0}"
     camoufox_check
+    start_ollama_if_needed "$was_idle_down"
     [ "${#UNITS[@]}" -eq 0 ] && return 0
     if ! all_up; then
         systemctl --user start "${UNITS[@]}" 2>/dev/null || true
@@ -145,12 +326,18 @@ cmd_down() {
     [ -n "$CLI" ] && "$CLI" service stop >/dev/null 2>&1 || true
     [ "${#UNITS[@]}" -gt 0 ] && systemctl --user stop "${UNITS[@]}" 2>/dev/null || true
     pkill -u "$(id -u)" -f "opencode(-cli)? serve --service" 2>/dev/null || true
-    unload_ollama_embed
+    stop_ollama_if_owned
     return 0
 }
 
 sidebar_lease_fresh() {
-    [ -f "$SIDEBAR_LEASE_FILE" ] && (( $(date +%s) - $(stat -c %Y "$SIDEBAR_LEASE_FILE") < SIDEBAR_LEASE ))
+    local f
+    for f in "$SIDEBAR_LEASE_FILE" "$LEGACY_SIDEBAR_LEASE_FILE"; do
+        if [ -f "$f" ] && (( $(date +%s) - $(stat -c %Y "$f") < SIDEBAR_LEASE )); then
+            return 0
+        fi
+    done
+    return 1
 }
 
 others_up() {
@@ -160,6 +347,7 @@ others_up() {
         systemctl --user is-active --quiet "$u" 2>/dev/null && return 0
     done
     service_running && return 0
+    ollama_managed_and_up && return 0
     return 1
 }
 
@@ -173,17 +361,26 @@ cmd_down_keep_omniroute() {
         systemctl --user stop "$u" 2>/dev/null || true
     done
     pkill -u "$(id -u)" -f "opencode(-cli)? serve --service" 2>/dev/null || true
-    unload_ollama_embed
+    stop_ollama_if_owned
     return 0
 }
 
 cmd_watch() {
-    local idle_since=0 now
+    local idle_since=0 now idle_ollama_down=0
+    if ! ollama_service_state >/dev/null 2>&1; then
+        idle_ollama_down=1
+    fi
     while :; do
         now=$(date +%s)
-        if [ -n "$(clients)" ] || systemctl --user is-active --quiet opencode-benchmark.service 2>/dev/null; then
+        if [ -n "$(clients)" ] || scheduled_job_running; then
             idle_since=0
-            all_up || { log "client open, starting stack"; cmd_up; }
+            if ! all_up; then
+                log "client open, starting stack"
+                cmd_up "$idle_ollama_down"
+            elif [ "$idle_ollama_down" = "1" ]; then
+                start_ollama_if_needed 1
+            fi
+            idle_ollama_down=0
         elif any_up; then
             (( idle_since == 0 )) && idle_since=$now
             if (( now - idle_since >= GRACE )); then
@@ -195,21 +392,41 @@ cmd_watch() {
                     cmd_down
                 fi
                 idle_since=0
+                if ! ollama_service_state >/dev/null 2>&1; then
+                    idle_ollama_down=1
+                else
+                    idle_ollama_down=0
+                fi
             fi
         else
             idle_since=0
+            if ! ollama_service_state >/dev/null 2>&1; then
+                idle_ollama_down=1
+                rm -f "$OLLAMA_STATE_FILE" 2>/dev/null || true
+            else
+                idle_ollama_down=0
+            fi
         fi
         sleep "$INTERVAL"
     done
 }
 
 cmd_status() {
-    local u st
+    local u st ol_st ol_label
     for u in "${UNITS[@]}"; do
         st=$(systemctl --user is-active "$u" 2>/dev/null || true)
         printf '%-28s %s\n' "$u" "${st:-inactive}"
     done
     printf '%-28s %s\n' "opencode-service" "$(service_running && echo active || echo inactive)"
+    ol_st="$(ollama_service_state || true)"
+    if [ -z "$ol_st" ]; then
+        ol_label="inactive"
+    elif [ -f "$OLLAMA_STATE_FILE" ]; then
+        ol_label="active (managed:${ol_st})"
+    else
+        ol_label="active (external:${ol_st})"
+    fi
+    printf '%-28s %s\n' "ollama" "$ol_label"
     printf '%-28s %s\n' "clients" "$(clients | tr '\n' ' ' | sed 's/ $//')"
 }
 

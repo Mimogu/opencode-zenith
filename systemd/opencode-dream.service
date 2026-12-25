@@ -7,7 +7,8 @@ Type=oneshot
 ExecStart=%h/.local/bin/zenith-dream --consolidate
 StandardOutput=journal
 StandardError=journal
-Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=-%h/.config/opencode/free-models.env
+Environment="PATH=%h/.local/bin:%h/.npm-global/bin:%h/.bun/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin"
 UMask=0077
 TimeoutStartSec=600
 Nice=15

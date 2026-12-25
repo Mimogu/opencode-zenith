@@ -2,9 +2,18 @@
 # Run from a checkout. A private PID/network namespace keeps this away from live services.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-cli=${ZENITH_TEST_CLI:-/usr/share/opencode/opencode-cli}
-[[ -x "$cli" ]] || { echo "Set ZENITH_TEST_CLI to the CLI binary, not a wrapper." >&2; exit 1; }
+if [[ -n "${ZENITH_TEST_CLI:-}" ]]; then
+  cli="$ZENITH_TEST_CLI"
+elif [[ -x /usr/share/opencode/opencode-cli ]]; then
+  cli=/usr/share/opencode/opencode-cli
+elif [[ -x /usr/lib/opencode-desktop/opencode-cli ]]; then
+  cli=/usr/lib/opencode-desktop/opencode-cli
+else
+  cli="$(command -v opencode 2>/dev/null || true)"
+fi
+[[ -n "$cli" && -x "$cli" ]] || { echo "Set ZENITH_TEST_CLI to the CLI binary, not a wrapper." >&2; exit 1; }
 home=$(mktemp -d "${TMPDIR:-/var/tmp}/zenith-test-XXXXXXXX")
+trap 'rm -rf "$home"' EXIT
 echo "Disposable HOME: $home"
 env -i HOME="$home" PATH=/usr/bin:/bin ZENITH_OFFLINE=1 ZENITH_NON_INTERACTIVE=1 \
   bwrap --ro-bind / / --tmpfs /tmp --bind "$home" "$home" --proc /proc --dev /dev \
