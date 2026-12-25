@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
 # zenith-cache - display cache statistics (read-only, local DB)
-# Usage: zenith-cache [DAYS]
+# Usage: zenith-cache [--days] [DAYS]
 set -euo pipefail
-if [[ "${1:-}" == --days ]]; then shift; fi
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  echo "Usage: zenith-cache [--days] [DAYS]"
+  exit 0
+fi
+if [[ "${1:-}" == "--days" ]]; then
+  shift
+  [[ $# -ge 1 ]] || { echo "--days requires a number of days" >&2; exit 2; }
+fi
 DAYS="${1:-7}"
-DB="${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}"
+DB="${OPENCODE_DB:-${OPENCODE_DB_PATH:-$HOME/.local/share/opencode/opencode.db}}"
 [[ -f "$DB" ]] || { echo "DB not found: $DB" >&2; exit 1; }
 python3 - "$DB" "$DAYS" << 'PYEOF'
 import sqlite3, sys
 from datetime import datetime, timezone
+from pathlib import Path
 db_path, days = sys.argv[1], int(sys.argv[2])
 now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 from_ms = now_ms - days * 86400 * 1000
-con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+con = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
 cur = con.cursor()
 cur.execute(f"""
   SELECT

@@ -10,15 +10,22 @@ on each side make this an indicator, not a controlled experiment.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import sqlite3
 import statistics
 import subprocess
 import sys
 import time
+from pathlib import Path
 
-DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
+DB = os.path.expanduser(
+    os.environ.get("OPENCODE_DB")
+    or os.environ.get("OPENCODE_DB_PATH")
+    or "~/.local/share/opencode/opencode.db"
+)
 DEFAULT_SINCE = "2026-11-03 10:15"
 
 
@@ -45,27 +52,43 @@ def summary(rows) -> str:
 
 
 def main() -> int:
-    since = sys.argv[sys.argv.index("--since") + 1] if "--since" in sys.argv else DEFAULT_SINCE
+    if "--since" in sys.argv:
+        idx = sys.argv.index("--since")
+        if idx + 1 >= len(sys.argv):
+            sys.exit("--since requires a date (YYYY-MM-DD [HH:MM])")
+        since = sys.argv[idx + 1]
+    else:
+        since = DEFAULT_SINCE
     since_ms = int(time.mktime(time.strptime(since, "%Y-%m-%d %H:%M" if ":" in since else "%Y-%m-%d")) * 1000)
-    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
-    before, after = steps(con, since_ms)
+    uri = f"{Path(DB).resolve().as_uri()}?mode=ro"
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as con:
+        before, after = steps(con, since_ms)
     print(f"before {since}: {summary(before)}")
     print(f"after  {since}: {summary(after)}")
     if before and after:
         b, a = statistics.median(r[1] for r in before), statistics.median(r[1] for r in after)
         print(f"median prompt change: {a - b:+,.0f} tokens/step ({(a - b) / b * 100:+.0f}%)")
-    log = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "context-engine.log")
+    cfg_dir = os.path.expanduser(
+        os.environ.get("OPENCODE_CONFIG_DIR")
+        or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    )
+    log = os.path.join(cfg_dir, "context-engine.log")
     if os.path.exists(log):
-        import re
-        txt = open(log, encoding="utf-8", errors="replace").read()
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            txt = fh.read()
         pruned = [int(x) for x in re.findall(r"pruned ~(\d+) tok", txt)]
         print(f"pruning: ~{sum(pruned):,} tokens removed over {len(pruned)} turns (log)")
-    try:
-        out = subprocess.run(["rtk", "gain"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        out = subprocess.run(
+            ["rtk", "gain"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        ).stdout
         line = next((ln for ln in out.splitlines() if "Tokens saved" in ln), "")
         print(f"rtk: {line.strip() or 'no data'}")
-    except Exception:
-        pass
     return 0
 
 

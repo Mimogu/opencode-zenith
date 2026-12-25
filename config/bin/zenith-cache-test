@@ -4,18 +4,22 @@ import argparse
 import os
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 TARGET = ("openai", "gpt-6.3-astra")
 FLOOR = 2944
 DAY = 86400000
 STATE = Path.home() / ".local/state/zenith-cache-test/start-ms"
-DB = Path(os.environ.get("OPENCODE_DB", Path.home() / ".local/share/opencode/opencode.db"))
+DB = Path(
+    os.environ.get("OPENCODE_DB")
+    or os.environ.get("OPENCODE_DB_PATH")
+    or (Path.home() / ".local/share/opencode/opencode.db")
+).expanduser()
 
 
 def utc(ms):
-    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return datetime.fromtimestamp(ms / 1000, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 def samples(db, since):

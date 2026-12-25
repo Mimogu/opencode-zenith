@@ -23,7 +23,10 @@ Zero mandatory third-party dependencies (Python stdlib + local `lib/`).
 from __future__ import annotations
 
 import argparse
+import contextlib
+import csv
 import hashlib
+import io
 import json
 import os
 import re
@@ -73,18 +76,53 @@ _ARCH_RE = re.compile(
 )
 _ENTITY_RE = re.compile(r"\b(?:[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+|[a-z]+[_-][a-z0-9_-]{2,}|[A-Z]{3,}[0-9]*)\b")
 _FACT_ID_STEM_RE = re.compile(r"^fact-(\d+)\b")
+_NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+_WINDOWS_RESERVED_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", re.IGNORECASE)
+_WINDOWS_ILLEGAL_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 
 # ----------------------------------------------------------------- helpers
 
 
 def _slugify(text: str, max_len: int = 48) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
-    return (slug[:max_len].rstrip("-")) or "untitled"
+    cleaned = _WINDOWS_ILLEGAL_CHARS_RE.sub("-", text or "")
+    slug = re.sub(r"[^a-z0-9]+", "-", cleaned.lower()).strip("-. ")
+    slug = (slug[:max_len].rstrip("-. ")) or "untitled"
+    if _WINDOWS_RESERVED_RE.fullmatch(slug):
+        slug = f"note-{slug}"
+    return slug
+
+
+def _sanitize_filename_stem(stem: str) -> str:
+    cleaned = _WINDOWS_ILLEGAL_CHARS_RE.sub("-", (stem or "").strip()).strip("-. ")
+    cleaned = re.sub(r"\s+", " ", cleaned) or "untitled"
+    if _WINDOWS_RESERVED_RE.fullmatch(cleaned):
+        cleaned = f"note-{cleaned}"
+    return cleaned
+
+
+def _sanitize_wikilink_target(target: str) -> str:
+    cleaned = re.sub(r"[\[\]|#\r\n\x00-\x1f]+", " ", (target or "").replace("\\", "/"))
+    cleaned = re.sub(r'[<>:"|?*]+', "-", cleaned)
+    parts = [_sanitize_filename_stem(p) for p in cleaned.split("/") if p.strip()]
+    return "/".join(parts) if parts else "untitled"
+
+
+def _sanitize_wikilink_alias(alias: str) -> str:
+    cleaned = " ".join((alias or "").splitlines()).strip()
+    cleaned = cleaned.replace("[", "(").replace("]", ")").replace("|", "-")
+    return cleaned or "Untitled"
+
+
+def _normalize_note_title(title: str, fallback: str = "Untitled") -> str:
+    cleaned = " ".join((title or "").splitlines()).strip()
+    return cleaned or fallback
 
 
 def _body_hash(title: str, content: str) -> str:
-    return hashlib.sha256(f"{title.strip()}\n{content.strip()}".encode()).hexdigest()
+    norm_title = _normalize_note_title(title, fallback="")
+    norm_content = (content or "").replace("\r\n", "\n").strip()
+    return hashlib.sha256(f"{norm_title}\n{norm_content}".encode()).hexdigest()
 
 
 def _fact_folder(row: dict[str, Any]) -> str:
@@ -119,8 +157,15 @@ def _yaml_scalar(val: Any) -> str:
     if isinstance(val, (int, float)):
         return str(val)
     s = str(val)
-    if s == "" or any(c in s for c in ":#[]{}&*!|>'\"%@`\n") or s.lower() in ("true", "false", "null", "yes", "no"):
-        return json.dumps(s)
+    if (
+        s == ""
+        or s != s.strip()
+        or s.startswith(("-", "~"))
+        or any(c in s for c in ":#[]{}&*!|>'\"%@`\\,\r\n\t?")
+        or s.lower() in ("true", "false", "null", "yes", "no", "on", "off", "~")
+        or bool(_NUMERIC_STR_RE.fullmatch(s))
+    ):
+        return json.dumps(s, ensure_ascii=False)
     return s
 
 
@@ -144,20 +189,34 @@ def _parse_yaml_scalar(raw: str) -> Any:
     s = raw.strip()
     if s in ("null", "~", ""):
         return None
+    if s.startswith('"') and s.endswith('"') and len(s) >= 2:
+        try:
+            return json.loads(s)
+        except ValueError:
+            return s[1:-1]
+    if s.startswith("'") and s.endswith("'") and len(s) >= 2:
+        return s[1:-1].replace("''", "'")
+    if s.startswith("[") and s.endswith("]"):
+        with contextlib.suppress(ValueError):
+            parsed_arr = json.loads(s)
+            if isinstance(parsed_arr, list):
+                return parsed_arr
+        inner = s[1:-1].strip()
+        if not inner:
+            return []
+        try:
+            row = next(csv.reader(io.StringIO(inner), skipinitialspace=True))
+            return [_parse_yaml_scalar(part) for part in row]
+        except csv.Error:
+            return [_parse_yaml_scalar(part) for part in inner.split(",")]
+    # Strip trailing YAML comment on unquoted scalars
+    s = re.sub(r"\s+#.*$", "", s).strip()
+    if s in ("null", "~", ""):
+        return None
     if s == "true":
         return True
     if s == "false":
         return False
-    if (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'")):
-        try:
-            return json.loads(s) if s.startswith('"') else s[1:-1]
-        except ValueError:
-            return s[1:-1]
-    if s.startswith("[") and s.endswith("]"):
-        inner = s[1:-1].strip()
-        if not inner:
-            return []
-        return [_parse_yaml_scalar(part) for part in inner.split(",")]
     if re.fullmatch(r"-?\d+", s):
         return int(s)
     if re.fullmatch(r"-?\d+\.\d+", s):
@@ -168,9 +227,9 @@ def _parse_yaml_scalar(raw: str) -> Any:
 def parse_markdown_note(text: str) -> tuple[dict[str, Any], str, str]:
     """Parse YAML frontmatter, title, and body content (excluding auto-generated ## Links section)."""
     meta: dict[str, Any] = {}
-    body = text
-    if text.startswith(("---\n", "---\r\n")):
-        lines = text.splitlines()
+    body = text.replace("\r\n", "\n")
+    if body.startswith("---\n"):
+        lines = body.splitlines()
         end_idx = None
         for i in range(1, len(lines)):
             if lines[i].strip() == "---":
@@ -179,23 +238,54 @@ def parse_markdown_note(text: str) -> tuple[dict[str, Any], str, str]:
         if end_idx is not None:
             fm_lines = lines[1:end_idx]
             current_list_key: str | None = None
-            for line in fm_lines:
+            idx = 0
+            while idx < len(fm_lines):
+                line = fm_lines[idx]
                 if not line.strip() or line.lstrip().startswith("#"):
+                    idx += 1
                     continue
-                if current_list_key is not None and re.match(r"^\s+-\s+", line):
-                    item = re.sub(r"^\s+-\s+", "", line, count=1)
+                if current_list_key is not None and re.match(r"^\s+-\s*", line):
+                    item = re.sub(r"^\s+-\s*", "", line, count=1)
                     meta[current_list_key].append(_parse_yaml_scalar(item))
+                    idx += 1
+                    continue
+                # Ignore unexpected indented subkeys (e.g. nested objects) so they never clobber top-level keys
+                if line.startswith((" ", "\t")):
+                    idx += 1
                     continue
                 current_list_key = None
                 if ":" in line:
                     k, v = line.split(":", 1)
                     key = k.strip()
                     val = v.strip()
+                    if re.fullmatch(r"[|>][-+]?", val):
+                        fold = val.startswith(">")
+                        keep_trailing = val.endswith("+")
+                        block_lines: list[str] = []
+                        block_indent: int | None = None
+                        idx += 1
+                        while idx < len(fm_lines):
+                            bline = fm_lines[idx]
+                            if not bline.strip():
+                                block_lines.append("")
+                                idx += 1
+                                continue
+                            lead = len(bline) - len(bline.lstrip(" "))
+                            if lead == 0:
+                                break
+                            if block_indent is None:
+                                block_indent = lead
+                            block_lines.append(bline[min(lead, block_indent) :])
+                            idx += 1
+                        joined = (" ".join(x.strip() for x in block_lines) if fold else "\n".join(block_lines))
+                        meta[key] = joined if keep_trailing else joined.rstrip("\n")
+                        continue
                     if val == "":
                         meta[key] = []
                         current_list_key = key
                     else:
                         meta[key] = _parse_yaml_scalar(val)
+                idx += 1
             body = "\n".join(lines[end_idx + 1 :]).lstrip("\n")
 
     # Strip only auto-generated link bullet lines (`- ... [[...]]`) inside ## Links
@@ -264,12 +354,15 @@ def _open_db(db_path: str) -> sqlite3.Connection:
     if os.path.abspath(db_path) != os.path.abspath(eng.db_path):
         conn = sqlite3.connect(db_path, timeout=15)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA busy_timeout = 15000;")
         ensure_bitemporal_schema(conn)
         conn.commit()
         return conn
     conn = sqlite3.connect(db_path, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 15000;")
     ensure_bitemporal_schema(conn)
     conn.commit()
     return conn
@@ -321,19 +414,25 @@ def _render_index(
         else:
             for f in sorted(items, key=lambda x: -int(x["id"]))[:50]:
                 _fld, stem = file_map[f["id"]]
-                lines.append(f"- [[{stem}|{f['title']}]] (`{f['domain']}`, `{f.get('memory_kind') or 'episodic'}`)")
+                safe_stem = _sanitize_wikilink_target(stem)
+                safe_alias = _sanitize_wikilink_alias(str(f["title"]))
+                lines.append(f"- [[{safe_stem}|{safe_alias}]] (`{f['domain']}`, `{f.get('memory_kind') or 'episodic'}`)")
             if folder == "episodes" and episode_links:
                 for ep_stem, ep_title in episode_links[:30]:
-                    lines.append(f"- [[{ep_stem}|{ep_title}]] (`episode`)")
+                    safe_ep_stem = _sanitize_wikilink_target(ep_stem)
+                    safe_ep_alias = _sanitize_wikilink_alias(ep_title)
+                    lines.append(f"- [[{safe_ep_stem}|{safe_ep_alias}]] (`episode`)")
         lines.append("")
 
     if historical:
         lines.append(f"## Historical / Superseded ({len(historical)})")
         for f in sorted(historical, key=lambda x: -int(x["id"]))[:30]:
             _fld, stem = file_map[f["id"]]
+            safe_stem = _sanitize_wikilink_target(stem)
+            safe_alias = _sanitize_wikilink_alias(str(f["title"]))
             sup = f.get("superseded_by")
             suffix = f" -> superseded by `fact-{sup}`" if sup else ""
-            lines.append(f"- [[{stem}|{f['title']}]] (until `{f.get('valid_until')}`{suffix})")
+            lines.append(f"- [[{safe_stem}|{safe_alias}]] (until `{f.get('valid_until')}`{suffix})")
         lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
@@ -421,9 +520,12 @@ def export_vault(db_path: str, vault_path: str, dry_run: bool = False) -> dict[s
     for f in facts:
         fid = int(f["id"])
         folder, stem = file_map[fid]
-        target_path = existing_by_fact_id.get(fid) or (vault_dir / folder / f"{stem}.md")
-        db_hash = f.get("content_hash") or _body_hash(f["title"], f["content"])
+        target_path = existing_by_fact_id.get(fid) or (vault_dir / folder / f"{_sanitize_filename_stem(stem)}.md")
+        clean_title = _normalize_note_title(str(f["title"] or ""), fallback=f"Fact {fid}")
+        clean_content = (f["content"] or "").replace("\r\n", "\n").strip()
+        rendered_hash = _body_hash(clean_title, clean_content)
 
+        cur_text: str | None = None
         # Preserve manual user edits: if file exists and its body differs from its own frontmatter content_hash
         if target_path.exists():
             try:
@@ -434,11 +536,8 @@ def export_vault(db_path: str, vault_path: str, dry_run: bool = False) -> dict[s
                 if recorded_hash and cur_body_hash != recorded_hash:
                     stats["preserved_user_edits"] += 1
                     continue
-                if cur_body_hash == db_hash and cur_meta.get("valid_until") == f.get("valid_until") and cur_meta.get("kind") == (f.get("memory_kind") or "episodic"):
-                    stats["unchanged"] += 1
-                    continue
             except (OSError, UnicodeDecodeError):
-                pass
+                cur_text = None
 
         kind = f.get("memory_kind") or "episodic"
         scope = f.get("domain") or "general"
@@ -457,33 +556,43 @@ def export_vault(db_path: str, vault_path: str, dry_run: bool = False) -> dict[s
             "tags": tags,
             "confidence": confidence,
             "origin": f.get("origin") or "user-statement",
-            "content_hash": db_hash,
+            "content_hash": rendered_hash,
         }
 
         link_lines: list[str] = []
         for e in edges_by_src.get(str(fid), []):
+            rel_clean = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(e["rel_type"] or "related_to")).strip("_") or "related_to"
             dst = str(e["dst_id"])
             if dst.isdigit() and int(dst) in file_map:
                 _, dst_stem = file_map[int(dst)]
-                link_lines.append(f"- {e['rel_type']}:: [[{dst_stem}]]")
+                safe_dst = _sanitize_wikilink_target(dst_stem)
+                entry = f"- {rel_clean}:: [[{safe_dst}]]"
             else:
-                link_lines.append(f"- {e['rel_type']}:: [[{dst}]]")
+                safe_dst = _sanitize_wikilink_target(dst)
+                entry = f"- {rel_clean}:: [[{safe_dst}]]"
+            if entry not in link_lines:
+                link_lines.append(entry)
         if f.get("superseded_by") is not None and int(f["superseded_by"]) in file_map:
             _, sup_stem = file_map[int(f["superseded_by"])]
-            entry = f"- superseded_by:: [[{sup_stem}]]"
+            safe_sup = _sanitize_wikilink_target(sup_stem)
+            entry = f"- superseded_by:: [[{safe_sup}]]"
             if entry not in link_lines:
                 link_lines.append(entry)
 
         sections = [
             _render_frontmatter(meta),
             "",
-            f"# {f['title']}",
+            f"# {clean_title}",
             "",
-            (f["content"] or "").strip(),
+            clean_content,
         ]
         if link_lines:
             sections.extend(["", "## Links", *link_lines])
         rendered = "\n".join(sections).rstrip() + "\n"
+
+        if cur_text is not None and cur_text.replace("\r\n", "\n") == rendered:
+            stats["unchanged"] += 1
+            continue
 
         if not dry_run:
             target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -494,7 +603,7 @@ def export_vault(db_path: str, vault_path: str, dry_run: bool = False) -> dict[s
     episode_links: list[tuple[str, str]] = []
     for ep in episodes:
         sid = str(ep["session_id"])
-        ep_title = (ep.get("title") or f"Session {sid[:8]}").strip()
+        ep_title = _normalize_note_title(str(ep.get("title") or f"Session {sid[:8]}"), fallback=f"Session {sid[:8]}")
         ep_stem = f"ep-{_slugify(sid, 24)}-{_slugify(ep_title, 32)}"
         ep_path = vault_dir / "episodes" / f"{ep_stem}.md"
         episode_links.append((ep_stem, ep_title))
@@ -511,7 +620,8 @@ def export_vault(db_path: str, vault_path: str, dry_run: bool = False) -> dict[s
             "confidence": 0.6,
             "session_id": sid,
         }
-        rendered = f"{_render_frontmatter(meta)}\n\n# {ep_title}\n\n{(ep.get('gist') or '').strip()}\n"
+        ep_gist = (ep.get("gist") or "").replace("\r\n", "\n").strip()
+        rendered = f"{_render_frontmatter(meta)}\n\n# {ep_title}\n\n{ep_gist}\n"
         if not dry_run:
             ep_path.parent.mkdir(parents=True, exist_ok=True)
             ep_path.write_text(rendered, encoding="utf-8")
@@ -542,7 +652,7 @@ def _resolve_link_target(
     stem_to_id: dict[str, int],
     title_to_id: dict[str, int],
 ) -> str:
-    clean = target.strip().removesuffix(".md")
+    clean = _sanitize_wikilink_target(target.strip().removesuffix(".md"))
     base = clean.rsplit("/", 1)[-1]
     m = _FACT_ID_STEM_RE.match(base)
     if m:
@@ -917,9 +1027,10 @@ def consolidate(db_path: str, vault_path: str, dry_run: bool = False) -> dict[st
                 for item in cluster:
                     used_failures.add(int(item["id"]))
                 shared = sorted(set.intersection(*(set(tokenize(f"{x['title']} {x['content']}")) for x in cluster)))[:4]
-                topic = " ".join(shared) if shared else fi["domain"]
-                guardrail_title = f"Guardrail: {topic}"[:120]
-                if guardrail_title.lower() in existing_proc_titles:
+                topic = " ".join(shared).strip() if shared else str(fi["domain"]).strip()
+                guardrail_title = re.sub(r"\s+", " ", f"Guardrail: {topic}").strip()[:120].strip()
+                norm_gtitle = re.sub(r"\s+", " ", guardrail_title.lower()).strip()
+                if norm_gtitle in existing_proc_titles:
                     continue
                 bullets = "; ".join(f"{x['title']} — {x['content'][:160]}" for x in cluster[:4])
                 guardrail_content = f"Distilled procedural guardrail from {len(cluster)} recurring issues: {bullets}"
@@ -943,7 +1054,7 @@ def consolidate(db_path: str, vault_path: str, dry_run: bool = False) -> dict[st
                         _upsert_edge(str(new_gid), str(sid), "distilled_from", 1.0)
                 else:
                     new_gid = None
-                existing_proc_titles.add(guardrail_title.lower())
+                existing_proc_titles.add(norm_gtitle)
                 report["procedural_distilled"].append({
                     "id": new_gid,
                     "title": guardrail_title,
@@ -980,8 +1091,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not (args.export or args.do_import or args.consolidate):
-        parser.print_help()
-        return 0
+        if args.dry_run:
+            args.consolidate = True
+        else:
+            parser.print_help()
+            return 0
 
     results: list[dict[str, Any]] = []
     if args.do_import:

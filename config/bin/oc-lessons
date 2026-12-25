@@ -16,7 +16,11 @@ import os
 import sys
 import time
 
-FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "state", "lessons.json")
+_CFG_DIR = os.path.expanduser(
+    os.environ.get("OPENCODE_CONFIG_DIR")
+    or os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+)
+FILE = os.path.join(_CFG_DIR, "state", "lessons.json")
 
 
 def load():

@@ -9,11 +9,13 @@ OS sandboxing and deterministic verification gating.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import json
 import os
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -40,6 +42,146 @@ fi
 WorkerRunner = Callable[[list[str], Path, dict[str, str], int], subprocess.CompletedProcess[str]]
 
 
+def _get_config_dir(config_dir: Path | None = None) -> Path:
+    if config_dir is not None:
+        return config_dir.expanduser()
+    env_dir = os.environ.get("OPENCODE_CONFIG_DIR") or os.environ.get("OPENCODE_CFG_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return Path.home() / ".config" / "opencode"
+
+
+def _load_env_defaults(env: dict[str, str], config_dir: Path | None = None) -> None:
+    env_file = _get_config_dir(config_dir) / "free-models.env"
+    if not env_file.is_file():
+        return
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and val:
+                env.setdefault(key, val)
+
+
+def _prepare_exec_env(
+    cwd: Path,
+    base_env: dict[str, str] | None = None,
+    config_dir: Path | None = None,
+) -> dict[str, str]:
+    env = dict(base_env) if base_env is not None else os.environ.copy()
+    _load_env_defaults(env, config_dir=config_dir)
+    cwd_str = str(cwd.resolve())
+    env["PWD"] = cwd_str
+    env["OLDPWD"] = cwd_str
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        with contextlib.suppress(OSError):
+            proc.kill()
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        proc.wait(timeout=2)
+
+
+def _run_process_tree(
+    cmd: list[str] | str,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: int,
+    shell: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "env": env,
+        "shell": shell,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0
+        )
+        if flags:
+            popen_kwargs["creationflags"] = flags
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _terminate_process_tree(proc)
+        out, err = proc.communicate()
+        raise subprocess.TimeoutExpired(
+            cmd=cmd,
+            timeout=timeout,
+            output=out or exc.output,
+            stderr=err or exc.stderr,
+        ) from exc
+    except BaseException:
+        _terminate_process_tree(proc)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc.communicate(timeout=1)
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+_BWRAP_USABLE_CACHE: bool | None = None
+
+
+def _is_bwrap_usable() -> bool:
+    global _BWRAP_USABLE_CACHE
+    if _BWRAP_USABLE_CACHE is not None:
+        return _BWRAP_USABLE_CACHE
+    if os.name == "nt" or shutil.which("bwrap") is None:
+        _BWRAP_USABLE_CACHE = False
+        return False
+    try:
+        probe = subprocess.run(
+            ["bwrap", "--ro-bind", "/", "/", "--", "true"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        _BWRAP_USABLE_CACHE = probe.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        _BWRAP_USABLE_CACHE = False
+    return _BWRAP_USABLE_CACHE
+
+
 def utc_now_iso() -> str:
     return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -51,12 +193,17 @@ def atomic_write_json(path: Path, data: Any) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
-        os.replace(tmp_name, path)
-    except Exception:
-        try:
+        for attempt in range(4):
+            try:
+                os.replace(tmp_name, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 3:
+                    raise
+                time.sleep(0.025 * (attempt + 1))
+    except BaseException:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
         raise
 
 
@@ -150,7 +297,8 @@ def init_workspace(
     atomic_write_json(feature_list_path, payload)
 
     init_sh_path.write_text(DEFAULT_INIT_SH, encoding="utf-8")
-    init_sh_path.chmod(init_sh_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    with contextlib.suppress(OSError):
+        init_sh_path.chmod(init_sh_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
     progress_header = (
         f"# Zenith Loop Progress Log\n\n"
@@ -169,15 +317,34 @@ def build_bwrap_cmd(
     extra_rw_paths: list[Path] | None = None,
 ) -> list[str]:
     """Wrap command in a Bubblewrap sandbox restricting writes to repo + /tmp + OpenCode state/cache."""
-    repo_str = str(repo_dir.resolve())
+    repo_resolved = repo_dir.resolve()
+    repo_str = str(repo_resolved)
     home = Path.home()
+    cfg_dir = _get_config_dir()
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share")).expanduser()
+    xdg_state = Path(os.environ.get("XDG_STATE_HOME") or (home / ".local" / "state")).expanduser()
+    xdg_cache = Path(os.environ.get("XDG_CACHE_HOME") or (home / ".cache")).expanduser()
 
     default_rw = [
-        home / ".local" / "share" / "opencode",
-        home / ".local" / "state" / "opencode",
-        home / ".cache" / "opencode",
-        home / ".config" / "opencode" / "state",
+        xdg_data / "opencode",
+        xdg_state / "opencode",
+        xdg_cache / "opencode",
+        cfg_dir / "state",
+        cfg_dir / "context-engine.log",
+        cfg_dir / "failover.log",
+        cfg_dir / ".cooldown_state.json",
     ]
+    # If repo_dir is a git worktree, allow writes to its per-worktree gitdir metadata
+    dot_git = repo_resolved / ".git"
+    if dot_git.is_file():
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            first = dot_git.read_text(encoding="utf-8").splitlines()[0].strip()
+            if first.startswith("gitdir:"):
+                raw_gd = Path(first[7:].strip())
+                gd_path = (raw_gd if raw_gd.is_absolute() else (repo_resolved / raw_gd)).resolve()
+                if gd_path.is_dir():
+                    default_rw.append(gd_path)
+
     rw_candidates = list(default_rw) + (list(extra_rw_paths) if extra_rw_paths else [])
 
     bwrap_cmd: list[str] = [
@@ -192,15 +359,34 @@ def build_bwrap_cmd(
         "/proc",
         "--tmpfs",
         "/tmp",
-        "--bind",
-        repo_str,
-        repo_str,
     ]
+
+    # Mask sensitive user credential stores when they are not ancestors of repo_dir
+    for sens_name in (".ssh", ".gnupg", ".aws", ".kube"):
+        sens_dir = home / sens_name
+        with contextlib.suppress(OSError):
+            if sens_dir.is_dir() and not sens_dir.is_symlink():
+                sens_res = sens_dir.resolve()
+                if sens_res != repo_resolved and sens_res not in repo_resolved.parents:
+                    bwrap_cmd.extend(["--tmpfs", str(sens_res)])
+    for sens_file_name in (".netrc", ".git-credentials"):
+        sens_file = home / sens_file_name
+        with contextlib.suppress(OSError):
+            if sens_file.is_file() and not sens_file.is_symlink():
+                bwrap_cmd.extend(["--ro-bind", "/dev/null", str(sens_file.resolve())])
+
+    bwrap_cmd.extend(["--bind", repo_str, repo_str])
 
     seen: set[str] = {repo_str}
     for path in rw_candidates:
-        resolved = str(path.expanduser().resolve())
-        if resolved not in seen and path.expanduser().exists():
+        try:
+            expanded = path.expanduser()
+            if not expanded.exists():
+                continue
+            resolved = str(expanded.resolve())
+        except OSError:
+            continue
+        if resolved not in seen:
             bwrap_cmd.extend(["--bind", resolved, resolved])
             seen.add(resolved)
 
@@ -253,23 +439,42 @@ def build_worker_prompt(
 
 
 def _resolve_opencode_cmd(config_dir: Path | None = None) -> list[str]:
-    """Resolve the OpenCode CLI command across POSIX and Windows."""
-    if os.name != "nt":
-        return ["opencode"]
-    cfg_dir = config_dir or Path(os.environ.get("OPENCODE_CFG_DIR", "~/.config/opencode")).expanduser()
+    """Resolve the OpenCode CLI command across POSIX and Windows (aligned with oclib)."""
+    cfg_dir = _get_config_dir(config_dir)
+    paths_data: dict[str, Any] = {}
     paths_file = cfg_dir / "paths.json"
     if paths_file.exists():
-        try:
-            data = json.loads(paths_file.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                cmd_val = data.get("cmd")
-                if isinstance(cmd_val, str) and cmd_val.strip():
-                    return [cmd_val.strip()]
-                if isinstance(cmd_val, list) and cmd_val:
-                    return [str(x) for x in cmd_val]
-        except (OSError, json.JSONDecodeError):
-            pass
-    return [shutil.which("opencode") or "opencode"]
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            loaded = json.loads(paths_file.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                paths_data = loaded
+
+    if os.name == "nt":
+        cmd_val = paths_data.get("cmd")
+        if isinstance(cmd_val, str) and cmd_val.strip():
+            return [cmd_val.strip()]
+        if isinstance(cmd_val, list) and cmd_val:
+            return [str(x) for x in cmd_val]
+        return [shutil.which("opencode") or "opencode"]
+
+    for cand in ("/usr/share/opencode/opencode-cli", "/usr/lib/opencode-desktop/opencode-cli"):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return [cand]
+    which_bin = shutil.which("opencode")
+    if which_bin:
+        return [which_bin]
+    cmd_val = paths_data.get("cmd")
+    if isinstance(cmd_val, str) and cmd_val.strip():
+        return [cmd_val.strip()]
+    if isinstance(cmd_val, list) and cmd_val:
+        return [str(x) for x in cmd_val]
+    bin_val = paths_data.get("bin")
+    if isinstance(bin_val, str) and bin_val.strip():
+        return [bin_val.strip()]
+    local_bin = Path.home() / ".local" / "bin" / "opencode"
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return [str(local_bin)]
+    return ["opencode"]
 
 
 def _find_bash() -> str | None:
@@ -427,33 +632,18 @@ def append_progress(progress_path: Path, entry: str) -> None:
 def default_worker_runner(
     cmd: list[str], cwd: Path, env: dict[str, str], timeout: int
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
+    exec_env = _prepare_exec_env(cwd, base_env=env)
+    return _run_process_tree(cmd, cwd=cwd, env=exec_env, timeout=timeout)
 
 
 def run_verify_cmd(verify_cmd: str, repo_dir: Path, timeout: int) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    return subprocess.run(
+    env = _prepare_exec_env(repo_dir)
+    return _run_process_tree(
         verify_cmd,
-        shell=True,
-        cwd=str(repo_dir),
+        cwd=repo_dir,
         env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
         timeout=timeout,
-        check=False,
+        shell=True,
     )
 
 
@@ -531,22 +721,46 @@ def run_loop(
                 )
                 init_result = {"ran": False, "skipped": "bash not found", "exit_code": 0}
             else:
-                proc = subprocess.run(
-                    [bash_exe, str(init_sh_path)],
-                    cwd=str(repo_dir),
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=verify_timeout,
-                    check=False,
-                )
-                init_result = {
-                    "ran": True,
-                    "exit_code": proc.returncode,
-                    "stdout": proc.stdout[-1000:],
-                    "stderr": proc.stderr[-1000:],
-                }
+                init_env = _prepare_exec_env(repo_dir)
+                try:
+                    proc = _run_process_tree(
+                        [bash_exe, str(init_sh_path)],
+                        cwd=repo_dir,
+                        env=init_env,
+                        timeout=verify_timeout,
+                    )
+                    init_result = {
+                        "ran": True,
+                        "exit_code": proc.returncode,
+                        "stdout": proc.stdout[-1000:],
+                        "stderr": proc.stderr[-1000:],
+                    }
+                except subprocess.TimeoutExpired as exc:
+                    out_str = (
+                        exc.stdout.decode("utf-8", "replace")
+                        if isinstance(exc.stdout, bytes)
+                        else (exc.stdout or "")
+                    )
+                    err_str = (
+                        exc.stderr.decode("utf-8", "replace")
+                        if isinstance(exc.stderr, bytes)
+                        else (exc.stderr or "")
+                    )
+                    init_result = {
+                        "ran": True,
+                        "exit_code": 124,
+                        "stdout": out_str[-1000:],
+                        "stderr": (err_str + f"\ninit.sh timed out after {verify_timeout}s").strip()[-1000:],
+                    }
+                    return {
+                        "ok": False,
+                        "error": f"init.sh timed out after {verify_timeout}s",
+                        "init": init_result,
+                        "completed": [],
+                        "blocked": [],
+                        "pending": [f["id"] for f in features if not f["passes"]],
+                        "features": features,
+                    }
                 if proc.returncode != 0:
                     return {
                         "ok": False,
@@ -558,10 +772,10 @@ def run_loop(
                         "features": features,
                     }
 
-    has_bwrap = (shutil.which("bwrap") is not None) if bwrap_available is None else bwrap_available
+    has_bwrap = _is_bwrap_usable() if bwrap_available is None else bwrap_available
     if sandbox and not has_bwrap:
         print(
-            "[zenith-loop] Warning: --sandbox requested but `bwrap` not found in PATH; running unsandboxed.",
+            "[zenith-loop] Warning: --sandbox requested but `bwrap` is unavailable or restricted; running unsandboxed.",
             file=sys.stderr,
         )
 
@@ -600,10 +814,9 @@ def run_loop(
             if sandbox and has_bwrap:
                 cmd = build_bwrap_cmd(cmd, repo_dir)
 
-            env = os.environ.copy()
+            env = _prepare_exec_env(repo_dir)
             env["ZENITH_LOOP_FEATURE_ID"] = str(feature["id"])
             env["ZENITH_LOOP_ATTEMPT"] = str(attempt)
-            env["PYTHONDONTWRITEBYTECODE"] = "1"
 
             t0 = time.monotonic()
             try:
@@ -618,6 +831,9 @@ def run_loop(
             if worker_rc == 124 and not worker_summary:
                 worker_summary = "Worker timed out (exit 124); verified independently"
             worker_elapsed = round(time.monotonic() - t0, 2)
+
+            # Re-assert authoritative feature_list.json before verification in case worker tampered with it
+            atomic_write_json(feature_list_path, data)
 
             # Deterministic verification gate — NEVER trust agent self-report
             try:
@@ -649,24 +865,50 @@ def run_loop(
                 if commit_sha:
                     feature["commit"] = commit_sha
                     atomic_write_json(feature_list_path, data)
-                    subprocess.run(
+                    add_fl = subprocess.run(
                         ["git", "add", "--", str(feature_list_path.relative_to(repo_dir))],
                         cwd=str(repo_dir),
+                        stdin=subprocess.DEVNULL,
                         capture_output=True,
                         text=True,
                         encoding="utf-8",
                         errors="replace",
                         check=False,
                     )
-                    subprocess.run(
-                        ["git", "commit", "--amend", "--no-edit"],
+                    staged_fl = subprocess.run(
+                        ["git", "diff", "--cached", "--quiet"],
                         cwd=str(repo_dir),
+                        stdin=subprocess.DEVNULL,
                         capture_output=True,
                         text=True,
                         encoding="utf-8",
                         errors="replace",
                         check=False,
                     )
+                    if add_fl.returncode == 0 and staged_fl.returncode != 0:
+                        amend_proc = subprocess.run(
+                            ["git", "commit", "--amend", "--no-edit"],
+                            cwd=str(repo_dir),
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            check=False,
+                        )
+                        if amend_proc.returncode == 0:
+                            sha_proc = subprocess.run(
+                                ["git", "rev-parse", "--short", "HEAD"],
+                                cwd=str(repo_dir),
+                                stdin=subprocess.DEVNULL,
+                                capture_output=True,
+                                text=True,
+                                encoding="utf-8",
+                                errors="replace",
+                                check=False,
+                            )
+                            if sha_proc.returncode == 0 and sha_proc.stdout.strip():
+                                feature["commit"] = sha_proc.stdout.strip()
             else:
                 trace_parts = [f"verify_cmd exited {verify_rc}: {feature['verify_cmd']}"]
                 if verify_out.strip():
@@ -771,7 +1013,7 @@ def main(argv: list[str] | None = None) -> int:
                 worker_timeout=args.worker_timeout,
                 verify_timeout=args.verify_timeout,
             )
-        except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
             print(f"[zenith-loop] run error: {exc}", file=sys.stderr)
             return 1
 

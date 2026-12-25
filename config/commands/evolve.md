@@ -1,28 +1,31 @@
 ---
-description: Run the automated harness self-improvement and evolution loop (zenith-evolve)
+description: Run the offline GEPA harness self-improvement engine and mutation tester (zenith-evolve)
 agent: build
 ---
 
-# /evolve: Harness Self-Improvement Loop
+# /evolve: Offline GEPA Harness Self-Improvement & Mutation Testing
 
-Evaluate harness performance, propose targeted improvements, and verify regressions using `zenith-evolve`: $ARGUMENTS
+Mine recurring failure archetypes, evaluate the 20-task immutable personal benchmark, run Pareto-gated GEPA evolution, or run isolated mutation testing using `zenith-evolve`: $ARGUMENTS
 
 ## Usage
 
-Check available options or preview changes with `--dry-run`:
+Check available subcommands or preview an evolution cycle safely:
 
 ```bash
 zenith-evolve --help
-zenith-evolve --dry-run
+zenith-evolve mine
+zenith-evolve init-bench
+zenith-evolve run --dry-run
 ```
 
-Run an evolution cycle:
+Promote only Pareto-accepted safe guardrails/routes, or run isolated mutation testing on a target file:
 
 ```bash
-zenith-evolve $ARGUMENTS
+zenith-evolve run [--apply-safe]
+zenith-evolve mutate --file <target.py|target.ts> --test-cmd "<test_command>" [--json]
 ```
 
 ## Rules
 
-- Always inspect the diff and deterministic verification results before accepting any evolved harness changes.
-- Report the baseline vs candidate scores, accepted mutations, and any rejected regressions concisely.
+- Always run `zenith-evolve run --dry-run` (or inspect `state/evolution-report.md`) before passing `--apply-safe`.
+- Report baseline vs post-gate Pareto metrics (accuracy, token efficiency, latency), accepted vs rejected proposals, or mutation kill scores concisely.

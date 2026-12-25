@@ -13,12 +13,16 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import copy
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
+import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -32,15 +36,21 @@ from typing import Any
 # Default Paths
 # ---------------------------------------------------------------------------
 
+
+def _resolve_cfg_dir() -> Path:
+    raw = os.environ.get("OPENCODE_CONFIG_DIR") or os.environ.get("OPENCODE_CFG_DIR") or "~/.config/opencode"
+    return Path(raw).expanduser()
+
+
 def _resolve_db_path(cfg_dir: Path) -> Path:
     """Resolve OpenCode SQLite DB path from env -> paths.json['db'] -> default."""
-    env_db = os.environ.get("OPENCODE_DB_PATH")
+    env_db = os.environ.get("OPENCODE_DB_PATH") or os.environ.get("OPENCODE_DB")
     if env_db:
         return Path(env_db).expanduser()
     paths_file = cfg_dir / "paths.json"
     if paths_file.exists():
         try:
-            data = json.loads(paths_file.read_text(encoding="utf-8"))
+            data = json.loads(paths_file.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 db_val = data.get("db")
                 if isinstance(db_val, str) and db_val.strip():
@@ -50,7 +60,7 @@ def _resolve_db_path(cfg_dir: Path) -> Path:
     return Path("~/.local/share/opencode/opencode.db").expanduser()
 
 
-OPENCODE_CFG_DIR = Path(os.environ.get("OPENCODE_CFG_DIR", "~/.config/opencode")).expanduser()
+OPENCODE_CFG_DIR = _resolve_cfg_dir()
 OPENCODE_STATE_DIR = OPENCODE_CFG_DIR / "state"
 OPENCODE_DB_PATH = _resolve_db_path(OPENCODE_CFG_DIR)
 
@@ -998,9 +1008,9 @@ def compute_token_efficiency(lessons_data: dict[str, Any], skill_routes: dict[st
     routes = skill_routes.get("routes", {}) if isinstance(skill_routes, dict) else {}
     regex_count = sum(len(v) for v in routes.values() if isinstance(v, list))
 
-    # Target budget: <= 12,000 chars of active lessons (~3k tokens) and <= 200 route regexes
-    lesson_ratio = max(0.0, (active_chars - 6000) / 24000.0)
-    route_ratio = max(0.0, (regex_count - 120) / 400.0)
+    # Target budget: <= 12,000 chars of active lessons (~3k tokens) and <= 220 route regexes
+    lesson_ratio = max(0.0, (active_chars - 12000) / 24000.0)
+    route_ratio = max(0.0, (regex_count - 220) / 400.0)
     efficiency = 1.0 - min(0.75, 0.7 * lesson_ratio + 0.3 * route_ratio)
     return round(max(0.05, min(1.0, efficiency)), 4)
 
@@ -1048,10 +1058,23 @@ def passes_pareto_gate(
     """Strict GEPA Pareto gate.
 
     Accepts ONLY if candidate:
-      1. Strictly improves accuracy without regressing token efficiency; OR
+      1. Strictly improves accuracy without regressing token efficiency (or extreme latency blowup); OR
       2. Preserves accuracy (>= baseline) AND strictly improves token efficiency without latency blowup.
-    Rejects any accuracy regression or efficiency regression.
+    Rejects any accuracy regression, efficiency regression, or non-finite metric.
     """
+    metrics = (
+        baseline.accuracy,
+        baseline.token_efficiency,
+        baseline.latency_ms,
+        candidate.accuracy,
+        candidate.token_efficiency,
+        candidate.latency_ms,
+    )
+    if not all(math.isfinite(v) for v in metrics) or candidate.latency_ms < 0 or baseline.latency_ms < 0:
+        return False, "REJECTED: non-finite or negative Pareto metric"
+    if not (0.0 <= candidate.accuracy <= 1.0 and 0.0 <= candidate.token_efficiency <= 1.0):
+        return False, "REJECTED: candidate metric out of [0, 1] bounds"
+
     if candidate.accuracy < baseline.accuracy - 1e-9:
         return (
             False,
@@ -1063,6 +1086,12 @@ def passes_pareto_gate(
             f"REJECTED: token_efficiency regressed ({baseline.token_efficiency:.4f} -> {candidate.token_efficiency:.4f})",
         )
     if candidate.accuracy > baseline.accuracy + 1e-9:
+        max_acc_latency = max(baseline.latency_ms * 10.0 + 50.0, 250.0)
+        if candidate.latency_ms > max_acc_latency:
+            return (
+                False,
+                f"REJECTED: severe latency blowup ({baseline.latency_ms:.2f}ms -> {candidate.latency_ms:.2f}ms)",
+            )
         return (
             True,
             (
@@ -1097,7 +1126,10 @@ def _apply_proposal_in_memory(
 
     if proposal.kind == "lesson_guardrail":
         entries = new_lessons.setdefault("lessons", [])
-        entries.append(copy.deepcopy(proposal.payload["lesson"]))
+        lesson_copy = copy.deepcopy(proposal.payload["lesson"])
+        lid = lesson_copy.get("id")
+        if not any(isinstance(e, dict) and e.get("id") == lid for e in entries):
+            entries.append(lesson_copy)
     elif proposal.kind == "lesson_prune":
         retire_ids = set(proposal.payload.get("retire_ids", []))
         for ls in new_lessons.get("lessons", []):
@@ -1618,6 +1650,163 @@ def _purge_pycache_for(file_path: Path) -> int:
     return removed
 
 
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        with contextlib.suppress(OSError):
+            proc.kill()
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=0.3)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        proc.wait(timeout=2)
+
+
+def _run_test_subprocess(
+    test_cmd: str,
+    cwd: Path,
+    env: dict[str, str],
+    timeout_s: float,
+) -> subprocess.CompletedProcess[str]:
+    exec_env = dict(env)
+    cwd_str = str(cwd.resolve())
+    exec_env["PWD"] = cwd_str
+    exec_env["OLDPWD"] = cwd_str
+    exec_env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    popen_kwargs: dict[str, Any] = {
+        "cwd": cwd_str,
+        "env": exec_env,
+        "shell": True,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0
+        )
+        if flags:
+            popen_kwargs["creationflags"] = flags
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(test_cmd, **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired as exc:
+        _terminate_process_tree(proc)
+        out, err = proc.communicate()
+        raise subprocess.TimeoutExpired(
+            cmd=test_cmd,
+            timeout=timeout_s,
+            output=out or exc.output,
+            stderr=err or exc.stderr,
+        ) from exc
+    except BaseException:
+        _terminate_process_tree(proc)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc.communicate(timeout=1)
+        raise
+    return subprocess.CompletedProcess(test_cmd, proc.returncode, stdout, stderr)
+
+
+_HEAVY_SYMLINK_DIRS = frozenset({"node_modules", ".venv", "venv"})
+_SKIP_COPY_DIRS = frozenset({".git", "__pycache__", ".zenith-swarm", ".zenith-loop", ".mypy_cache", ".ruff_cache", ".pytest_cache"})
+
+
+def _determine_mutation_root(file_path: Path, orig_cwd: Path) -> Path:
+    try:
+        file_path.relative_to(orig_cwd)
+        return orig_cwd
+    except ValueError:
+        pass
+    try:
+        common = Path(os.path.commonpath([str(orig_cwd), str(file_path)])).resolve()
+        sys_tmp = Path(tempfile.gettempdir()).resolve()
+        home = Path.home().resolve()
+        if common not in (Path(common.anchor), sys_tmp, home) and len(common.parts) >= 2:
+            return common
+    except ValueError:
+        pass
+    return file_path.parent
+
+
+def _stage_isolated_workspace(base_root: Path, tmp_holder: Path) -> Path:
+    """Copy workspace into tmp_holder while O(1)-symlinking heavy dependency dirs (node_modules/.venv)."""
+    staged_root = tmp_holder / (base_root.name or "workspace")
+    staged_root.mkdir(parents=True, exist_ok=True)
+
+    for entry in base_root.iterdir():
+        name = entry.name
+        if name in _SKIP_COPY_DIRS or name.endswith(".pyc"):
+            continue
+        dst = staged_root / name
+        if name in _HEAVY_SYMLINK_DIRS and entry.is_dir():
+            try:
+                dst.symlink_to(entry, target_is_directory=True)
+                continue
+            except OSError:
+                pass
+        if entry.is_symlink():
+            try:
+                dst.symlink_to(os.readlink(entry))
+            except OSError:
+                if entry.is_file():
+                    shutil.copy2(entry, dst)
+        elif entry.is_dir():
+            shutil.copytree(
+                entry,
+                dst,
+                symlinks=True,
+                ignore=shutil.ignore_patterns(
+                    ".git",
+                    "__pycache__",
+                    "*.pyc",
+                    ".zenith-swarm",
+                    ".zenith-loop",
+                    ".mypy_cache",
+                    ".ruff_cache",
+                    ".pytest_cache",
+                ),
+            )
+        elif entry.is_file():
+            shutil.copy2(entry, dst)
+    return staged_root
+
+
+def _rewrite_cmd_for_sandbox(
+    test_cmd: str,
+    orig_file: Path,
+    staged_file: Path,
+    base_root: Path,
+    staged_root: Path,
+) -> str:
+    rewritten = test_cmd
+    for src_p, dst_p in ((str(orig_file), str(staged_file)), (str(base_root), str(staged_root))):
+        if src_p and src_p in rewritten:
+            pat = re.compile(rf"{re.escape(src_p)}(?=$|[\s'\"/\\:])")
+            rewritten = pat.sub(lambda _m, rep=dst_p: rep, rewritten)
+    return rewritten
+
+
 def run_mutation_test(
     file_path: Path,
     test_cmd: str,
@@ -1625,7 +1814,7 @@ def run_mutation_test(
     timeout_s: float = 15.0,
     cwd: Path | None = None,
 ) -> dict[str, Any]:
-    """Run reversible mutation testing against file_path using test_cmd."""
+    """Run mutation testing against an isolated temporary copy of file_path (never mutating live files)."""
     file_path = file_path.resolve()
     if not file_path.exists():
         raise FileNotFoundError(f"Target file not found: {file_path}")
@@ -1645,54 +1834,14 @@ def run_mutation_test(
         }
 
     original_source = file_path.read_text(encoding="utf-8")
-    run_cwd = str(cwd.resolve()) if cwd else str(file_path.parent)
+    orig_cwd = cwd.resolve() if cwd else file_path.parent.resolve()
     run_env = os.environ.copy()
     run_env["PYTHONDONTWRITEBYTECODE"] = "1"
 
-    # Purge any stale bytecode before running baseline
+    # Purge any stale bytecode for the target file before staging
     _purge_pycache_for(file_path)
 
-    # 1. Verify baseline passes before mutating
-    try:
-        base_proc = subprocess.run(
-            test_cmd,
-            shell=True,
-            check=False,
-            cwd=run_cwd,
-            env=run_env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-        )
-    except subprocess.TimeoutExpired:
-        return {
-            "file": str(file_path),
-            "baseline_passed": False,
-            "error": f"Baseline test command timed out after {timeout_s}s",
-            "kill_score": 0.0,
-            "quality": "BASELINE_FAILED",
-            "total_mutants": 0,
-            "killed": 0,
-            "survived": 0,
-            "survivors": [],
-        }
-
-    if base_proc.returncode != 0:
-        return {
-            "file": str(file_path),
-            "baseline_passed": False,
-            "error": (base_proc.stderr or base_proc.stdout)[-400:],
-            "kill_score": 0.0,
-            "quality": "BASELINE_FAILED",
-            "total_mutants": 0,
-            "killed": 0,
-            "survived": 0,
-            "survivors": [],
-        }
-
-    # 2. Generate mutants
+    # Validate file extension before staging workspace
     suffix = file_path.suffix.lower()
     if suffix == ".py":
         mutants = generate_python_mutants(original_source, max_mutants=max_mutants)
@@ -1701,26 +1850,69 @@ def run_mutation_test(
     else:
         raise ValueError(f"Unsupported file extension for mutation testing: {suffix}")
 
-    killed = 0
-    survivors: list[dict[str, Any]] = []
-    details: list[dict[str, Any]] = []
-
+    base_root = _determine_mutation_root(file_path, orig_cwd)
+    tmp_holder = Path(tempfile.mkdtemp(prefix="zenith-mutate-"))
     try:
+        staged_root = _stage_isolated_workspace(base_root, tmp_holder)
+        rel_target = file_path.relative_to(base_root)
+        staged_target = staged_root / rel_target
+        try:
+            rel_cwd = orig_cwd.relative_to(base_root)
+            staged_cwd = staged_root / rel_cwd
+        except ValueError:
+            staged_cwd = staged_root
+
+        sandbox_cmd = _rewrite_cmd_for_sandbox(test_cmd, file_path, staged_target, base_root, staged_root)
+        _purge_pycache_for(staged_target)
+
+        # 1. Verify baseline passes in isolated sandbox before mutating
+        try:
+            base_proc = _run_test_subprocess(
+                sandbox_cmd,
+                cwd=staged_cwd,
+                env=run_env,
+                timeout_s=timeout_s,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "file": str(file_path),
+                "baseline_passed": False,
+                "error": f"Baseline test command timed out after {timeout_s}s",
+                "kill_score": 0.0,
+                "quality": "BASELINE_FAILED",
+                "total_mutants": 0,
+                "killed": 0,
+                "survived": 0,
+                "survivors": [],
+            }
+
+        if base_proc.returncode != 0:
+            return {
+                "file": str(file_path),
+                "baseline_passed": False,
+                "error": (base_proc.stderr or base_proc.stdout)[-400:],
+                "kill_score": 0.0,
+                "quality": "BASELINE_FAILED",
+                "total_mutants": 0,
+                "killed": 0,
+                "survived": 0,
+                "survivors": [],
+            }
+
+        # 2. Evaluate each mutant strictly inside the isolated temporary workspace
+        killed = 0
+        survivors: list[dict[str, Any]] = []
+        details: list[dict[str, Any]] = []
+
         for mutant in mutants:
-            _purge_pycache_for(file_path)
-            file_path.write_text(mutant.mutated_source, encoding="utf-8")
+            _purge_pycache_for(staged_target)
+            atomic_write_text(staged_target, mutant.mutated_source)
             try:
-                proc = subprocess.run(
-                    test_cmd,
-                    shell=True,
-                    check=False,
-                    cwd=run_cwd,
+                proc = _run_test_subprocess(
+                    sandbox_cmd,
+                    cwd=staged_cwd,
                     env=run_env,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout_s,
+                    timeout_s=timeout_s,
                 )
                 is_killed = proc.returncode != 0
                 outcome = "KILLED" if is_killed else "SURVIVED"
@@ -1728,7 +1920,7 @@ def run_mutation_test(
                 is_killed = True
                 outcome = "KILLED_TIMEOUT"
             finally:
-                _purge_pycache_for(file_path)
+                _purge_pycache_for(staged_target)
 
             if is_killed:
                 killed += 1
@@ -1751,9 +1943,7 @@ def run_mutation_test(
                 }
             )
     finally:
-        # Always restore exact original source and purge any stale bytecode
-        file_path.write_text(original_source, encoding="utf-8")
-        _purge_pycache_for(file_path)
+        shutil.rmtree(tmp_holder, ignore_errors=True)
 
     total = len(mutants)
     if total == 0:

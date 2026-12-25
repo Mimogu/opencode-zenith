@@ -13,14 +13,18 @@ import re
 import sys
 import time
 
-P = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "state", "approvals.json")
+_CFG_DIR = os.path.expanduser(
+    os.environ.get("OPENCODE_CONFIG_DIR")
+    or os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+)
+P = os.path.join(_CFG_DIR, "state", "approvals.json")
 
 
 def load():
     try:
         with open(P, encoding="utf-8") as f:
             return {d: t for d, t in json.load(f).items() if t > time.time() * 1000}
-    except Exception:
+    except (OSError, ValueError, TypeError, AttributeError):
         return {}
 
 

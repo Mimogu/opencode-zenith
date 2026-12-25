@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import io
 import json
 import os
@@ -34,6 +35,7 @@ import string
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -54,7 +56,7 @@ if str(CFG) not in sys.path:
 _REPO_CFG = Path(__file__).resolve().parent.parent
 if str(_REPO_CFG) not in sys.path:
     sys.path.insert(1, str(_REPO_CFG))
-import oclib  # noqa: E402
+import oclib
 
 if not hasattr(oclib, "routing_policy") and (_REPO_CFG / "oclib.py").is_file():
     import importlib.util as _ilu
@@ -70,7 +72,14 @@ if not hasattr(oclib, "routing_policy") and (_REPO_CFG / "oclib.py").is_file():
 oclib.CONFIG_DIR = str(CFG)
 oclib.CONFIG_PATH = str(CFG / "opencode.json")
 
-GATEWAY = os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128/v1")
+def _gateway_url() -> str:
+    raw = os.environ.get("OMNIROUTE_URL", "http://127.0.0.1:20128/v1").strip().rstrip("/")
+    if not raw:
+        return "http://127.0.0.1:20128/v1"
+    return raw if raw.endswith("/v1") else f"{raw}/v1"
+
+
+GATEWAY = _gateway_url()
 RANKING = CFG / "state/vision-models.json"
 MODELS_DEV = CFG / "state/models-dev.json"
 VISION_AGENT = CFG / "agents/vision.md"
@@ -78,7 +87,7 @@ MAX_EDGE = 1568  # larger images are downscaled server-side anyway; do it here s
 STALE_DAYS = 7
 NOT_CHAT = re.compile(
     r"embed|rerank|whisper|tts|speech|image-gen|imagen|dall|flux|video|guard|moderation|omni-image|-image\b|flash-image",
-    re.I,
+    re.IGNORECASE,
 )
 
 SYSTEM = (
@@ -102,7 +111,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 def _gateway_id(model: str) -> str:
     m = str(model).split("#")[0].strip()
-    return m[len("omniroute/"):] if m.startswith("omniroute/") else m
+    return m.removeprefix("omniroute/")
 
 
 def _full_id(model: str) -> str:
@@ -165,7 +174,7 @@ def ask(model: str, key: str, b64: str, prompt: str, timeout: int,
         ],
     }
     req = urllib.request.Request(
-        GATEWAY + "/chat/completions",
+        _gateway_url() + "/chat/completions",
         data=json.dumps(body).encode(),
         headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
     )
@@ -180,7 +189,7 @@ def ask(model: str, key: str, b64: str, prompt: str, timeout: int,
 
 
 def gateway_models(key: str) -> list[str]:
-    req = urllib.request.Request(GATEWAY + "/models", headers={"Authorization": "Bearer " + key})
+    req = urllib.request.Request(_gateway_url() + "/models", headers={"Authorization": "Bearer " + key})
     with urllib.request.urlopen(req, timeout=15) as r:
         return [m["id"] for m in json.load(r).get("data", [])]
 
@@ -190,7 +199,7 @@ def gateway_models(key: str) -> list[str]:
 def load_ranking() -> dict:
     try:
         return json.loads(RANKING.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError, TypeError):
         return {"models": {}, "at": 0}
 
 
@@ -225,17 +234,20 @@ def model_order(key: str) -> list[str]:
     fallback = ["auto/best-vision"] if vision_allowed("auto/best-vision", calibrate=False, policy=pol) else []
     try:
         return [m for m, v in candidates(key, calibrate=False) if v == "vision"][:6] or fallback
-    except Exception:
+    except (OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError):
         return fallback
 
 
 def models_dev() -> dict:
-    try:
+    with contextlib.suppress(OSError, ValueError):
         if time.time() - MODELS_DEV.stat().st_mtime < 86400:
             return json.loads(MODELS_DEV.read_text(encoding="utf-8"))
-    except Exception:
-        pass
-    out = subprocess.run(["curl", "-sSL", "-m", "30", "https://models.dev/api.json"], capture_output=True, text=True)
+    out = subprocess.run(
+        ["curl", "-sSL", "-m", "30", "https://models.dev/api.json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if out.returncode != 0 or not out.stdout.strip():
         return {}
     try:
@@ -313,18 +325,16 @@ def grade(answer: str, truth: dict) -> float:
     hit = re.search(r"\{[\s\S]*\}", answer)
     try:
         j = json.loads(hit.group(0)) if hit else {}
-    except Exception:
+    except (ValueError, TypeError):
         j = {}
     s = 0.0
     s += 0.25 * (truth["invoice"] in str(j.get("invoice", "")))
     s += 0.25 * (truth["total"].lstrip("$") in str(j.get("total", "")).replace(" ", ""))
     s += 0.25 * (truth["build"] == str(j.get("build", "")).replace("build", "").strip())
-    try:
+    with contextlib.suppress(TypeError, ValueError, KeyError):
         x, y = (float(v) for v in j.get("button") or [])
         dist = ((x - truth["center"][0]) ** 2 + (y - truth["center"][1]) ** 2) ** 0.5
         s += 0.25 if dist <= 25 else 0.15 if dist <= 60 else 0.05 if dist <= 120 else 0
-    except Exception:
-        pass
     return round(s, 3)
 
 
@@ -348,7 +358,7 @@ def calibrate(key: str, budget: int, quiet: bool = False) -> None:
         t = time.time()
         try:
             score = grade(ask(m, key, b64, prompt, 60, max_tokens=600), truth)
-        except Exception as e:
+        except (OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as e:
             score = 0.0
             if not quiet:
                 print(f"  {m}: error {str(e)[:80]}")
@@ -437,7 +447,7 @@ def first_answer(a: argparse.Namespace, key: str, b64: str, prompt: str) -> tupl
         t = time.time()
         try:
             return ask(m, key, b64, prompt, a.timeout), m, time.time() - t
-        except Exception as e:
+        except (OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as e:
             errors.append(f"{m}: {str(e)[:120]}")
     sys.exit("see: every vision model failed:\n  " + "\n  ".join(errors))
 

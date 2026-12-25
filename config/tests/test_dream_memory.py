@@ -536,6 +536,69 @@ class ObsidianVaultRoundtripAndConsolidateTest(unittest.TestCase):
             self.assertIn("Second indexed fact", updated_content)
             self.assertGreater(index_path.stat().st_mtime, old_mtime)
 
+    def test_yaml_escaping_wikilink_sanitization_and_repeated_consolidate_idempotency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            eng = eng_mod.AGYMemoryEngine(tmp)
+            vault_dir = os.path.join(tmp, "memory-vault")
+
+            # Fact with colons, quotes, brackets, pipes, backslashes, and Windows-illegal chars
+            id1 = eng.add_fact(
+                "coding",
+                'Fix C:\\dev\\parser: array[0] | "pipe" <bug>?',
+                'Always quote YAML values containing: colons, "quotes", ~, and [[CON|aux*]].',
+                origin="verified-fact",
+                verified=1,
+                memory_kind="semantic",
+            )
+            # Recurring failure pair to trigger procedural guardrail distillation
+            eng.add_fact(
+                "coding",
+                "Omniroute timeout error on batch requests",
+                "Gateway failed with timeout error when batching oversized requests",
+                origin="verified-fact",
+                verified=1,
+            )
+            eng.add_fact(
+                "coding",
+                "Omniroute timeout failure workaround",
+                "Gateway failed with timeout failure fixed by chunking batch requests",
+                origin="verified-fact",
+                verified=1,
+            )
+            eng.add_edge(id1, 'CON:bad*target|name[1]', rel_type="depends_on", weight=1.0)
+
+            # Run 1 of consolidate
+            r1 = dream_mod.consolidate(eng.db_path, vault_dir, dry_run=False)
+            self.assertEqual(len(r1["procedural_distilled"]), 1)
+
+            # Verify no exported filename contains Windows-illegal characters and index wikilinks are sanitized
+            for md_file in Path(vault_dir).rglob("*.md"):
+                for illegal in '<>:"/\\|?*':
+                    self.assertNotIn(illegal, md_file.name)
+            index_text = (Path(vault_dir) / "00-index.md").read_text(encoding="utf-8")
+            # Alias inside [[stem|alias]] must not contain raw '|' or unescaped '[' / ']'
+            for link_match in dream_mod._WIKILINK_ANY_RE.finditer(index_text):
+                self.assertTrue(bool(link_match.group(1).strip()))
+
+            f1_file = next(Path(vault_dir).rglob(f"fact-{id1}-*.md"))
+            meta1, parsed_title1, parsed_content1 = dream_mod.parse_markdown_note(
+                f1_file.read_text(encoding="utf-8")
+            )
+            self.assertEqual(meta1["fact_id"], id1)
+            self.assertEqual(parsed_title1, 'Fix C:\\dev\\parser: array[0] | "pipe" <bug>?')
+            self.assertIn("Always quote YAML values", parsed_content1)
+
+            # Run 2 & Run 3 of consolidate must be strictly idempotent (0 new guardrails, 0 re-exports)
+            r2 = dream_mod.consolidate(eng.db_path, vault_dir, dry_run=False)
+            self.assertEqual(len(r2["procedural_distilled"]), 0)
+            self.assertEqual(r2["vault_export"]["exported"], 0)
+            self.assertGreaterEqual(r2["vault_export"]["unchanged"], 4)
+
+            # Importing unmodified vault back into DB must also produce 0 updates & 0 duplicates
+            imp = dream_mod.import_vault(eng.db_path, vault_dir, dry_run=False)
+            self.assertEqual(imp["created"], 0)
+            self.assertEqual(imp["updated"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

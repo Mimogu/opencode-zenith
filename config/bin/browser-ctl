@@ -26,13 +26,40 @@ can control that profile.
 """
 from __future__ import annotations
 
-import configparser, glob, json, os, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, time, urllib.request
+import configparser
+import contextlib
+import glob
+import io
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
+
+
+def _cfg_dir() -> Path:
+    env_dir = os.environ.get("OPENCODE_CONFIG_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser()
+    here = Path(__file__).resolve().parent.parent
+    if (here / "opencode.json").exists() or (here / "state").is_dir() or here.name == "opencode":
+        return here
+    return Path.home() / ".config/opencode"
+
 
 CDP_PORT = int(os.environ.get("BROWSER_CDP_PORT", "9222"))
 MARIONETTE_PORT = int(os.environ.get("BROWSER_MARIONETTE_PORT", "2828"))
 BIDI_PORT = int(os.environ.get("BROWSER_BIDI_PORT", "9223"))  # Firefox's default 9222 would collide with CDP
-CACHE = Path.home() / ".config/opencode/state/browsers.json"
+CACHE = _cfg_dir() / "state/browsers.json"
 _SCRATCH_TAG = f"opencode-{os.getuid()}" if hasattr(os, "getuid") else "opencode"
 _SCRATCH_DIR = Path(f"/var/tmp/pip-scratch/{_SCRATCH_TAG}") if os.path.isdir("/var/tmp/pip-scratch") else Path(tempfile.gettempdir()) / _SCRATCH_TAG
 LOG = _SCRATCH_DIR / "browser-ctl.log"
@@ -60,7 +87,7 @@ def read_desktop(path: Path) -> dict | None:
     try:
         cp.read(path, encoding="utf-8")
         e = cp["Desktop Entry"]
-    except Exception:
+    except (OSError, UnicodeDecodeError, configparser.Error, KeyError):
         return None
     if "WebBrowser" not in e.get("Categories", "").split(";"):
         return None
@@ -88,9 +115,16 @@ def parse_exec(exec_line: str) -> tuple[list[str], str | None]:
 
 def probe_version(argv: list[str]) -> str:
     try:
-        r = subprocess.run(argv + ["--version"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        r = subprocess.run(
+            argv + ["--version"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
         return (r.stdout + r.stderr).strip()[:400]
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError) as e:
         return f"probe failed: {e}"
 
 
@@ -114,10 +148,10 @@ def slug_words(name: str) -> list[str]:
 
 def discover() -> list[dict]:
     try:
-        cache = json.loads(CACHE.read_text())
+        cache = json.loads(CACHE.read_text(encoding="utf-8"))
         if not isinstance(cache, dict):
             cache = {}
-    except Exception:
+    except (OSError, ValueError):
         cache = {}
     previous = cache.copy()
     found: dict[str, dict] = {}
@@ -151,14 +185,12 @@ def discover() -> list[dict]:
     # drop cache entries for files that no longer exist
     live = {f"{b['desktop']}:{Path(b['desktop']).stat().st_mtime}" for b in found.values()}
     cache = {k: v for k, v in cache.items() if k in live}
-    try:
+    with contextlib.suppress(OSError, ValueError):
         if cache != previous and CACHE.parent.parent.is_dir():
             CACHE.parent.mkdir(exist_ok=True)
             tmp = CACHE.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(cache, indent=1))
+            tmp.write_text(json.dumps(cache, indent=1), encoding="utf-8")
             tmp.replace(CACHE)
-    except Exception:
-        pass
     return list(found.values())
 
 
@@ -173,13 +205,11 @@ def _proc_table() -> dict[int, tuple[int, str]]:
     """pid -> (ppid, cmdline) for every process."""
     t = {}
     for d in glob.glob("/proc/[0-9]*"):
-        try:
+        with contextlib.suppress(OSError, ValueError, IndexError):
             stat = Path(d, "stat").read_text()
             ppid = int(stat.rsplit(")", 1)[1].split()[1])
             cmd = Path(d, "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
             t[int(d.rsplit("/", 1)[1])] = (ppid, cmd)
-        except Exception:
-            continue
     return t
 
 
@@ -211,7 +241,7 @@ def real_names(prog: str) -> list[str]:
             return
         if head.startswith(b"#!"):
             # `exec /opt/brave-bin/brave …`, `exec "$HERE/helium" …`; not redirections (`exec < /dev/null`)
-            for m in re.finditer(rb'^\s*exec\s+(?:-a\s+\S+\s+)?"?(?:\$\{?\w+\}?/)?([\w.+-][\w./+-]*)', head, re.M):
+            for m in re.finditer(rb'^\s*exec\s+(?:-a\s+\S+\s+)?"?(?:\$\{?\w+\}?/)?([\w.+-][\w./+-]*)', head, re.MULTILINE):
                 tok = m.group(1).decode(errors="ignore")
                 if tok not in ("cat",) and not tok.isdigit():
                     names.append(os.path.basename(tok))
@@ -228,8 +258,14 @@ def pids_of(b: dict, main_only: bool = False) -> list[int]:
     table = _proc_table()
     if b["flatpak"]:
         try:
-            out = subprocess.run(["flatpak", "ps", "--columns=application,child-pid"], capture_output=True, text=True, timeout=10).stdout
-        except Exception:
+            out = subprocess.run(
+                ["flatpak", "ps", "--columns=application,child-pid"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
             return []
         roots = {
             int(p)
@@ -263,7 +299,7 @@ def cdp_info() -> dict | None:
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/version", timeout=1.5) as r:
             return json.load(r)
-    except Exception:
+    except (OSError, urllib.error.URLError, ValueError):
         return None
 
 
@@ -272,7 +308,7 @@ def marionette_up() -> bool:
         with socket.create_connection(("127.0.0.1", MARIONETTE_PORT), timeout=1.5) as s:
             s.settimeout(1.5)
             return b"marionette" in s.recv(200).lower()
-    except Exception:
+    except OSError:
         return False
 
 
@@ -280,18 +316,16 @@ def port_owner_pids(port: int) -> set[int]:
     """PIDs listening on 127.0.0.1:port (via /proc/net/tcp + fd links); empty if unknown."""
     inodes = set()
     for tbl in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            for line in open(tbl).read().splitlines()[1:]:
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            for line in Path(tbl).read_text(encoding="utf-8", errors="replace").splitlines()[1:]:
                 parts = line.split()
                 if parts[3] == "0A" and int(parts[1].split(":")[1], 16) == port:
                     inodes.add(parts[9])
-        except Exception:
-            pass
     pids = set()
     for fd in glob.glob("/proc/[0-9]*/fd/*"):
         try:
             link = os.readlink(fd)
-        except Exception:
+        except OSError:
             continue
         if link.startswith("socket:[") and link[8:-1] in inodes:
             pids.add(int(fd.split("/")[2]))
@@ -389,33 +423,45 @@ def _spawn_and_wait(b: dict, argv: list[str]) -> str:
         if port_ready(b):
             time.sleep(0.5)
             return "ok"
-        try:
-            with open(LOG, errors="replace") as f:
-                f.seek(start)
-                if "requires a non-default data directory" in f.read():
-                    return "refused-default-profile"
-        except Exception:
-            pass
+        with contextlib.suppress(OSError), open(LOG, errors="replace") as f:
+            f.seek(start)
+            if "requires a non-default data directory" in f.read():
+                return "refused-default-profile"
         time.sleep(0.5)
     return "timeout"
 
 
-RENDER_STATE = Path(__file__).resolve().parent.parent / "state" / "render-unfocused.json"
+RENDER_STATE = _cfg_dir() / "state" / "render-unfocused.json"
 
 
 def _hypr_clients() -> list:
-    import json as _json
     if not shutil_which("hyprctl"):
         return []
     try:
-        return _json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=5).stdout or "[]")
-    except Exception:
+        out = subprocess.run(
+            ["hyprctl", "clients", "-j"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout
+        return json.loads(out or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError):
         return []
 
 
 def _set_render(address: str, on: bool) -> bool:
-    r = subprocess.run(["hyprctl", "dispatch", f'hl.dsp.window.set_prop({{ window = "address:{address}", prop = "render_unfocused", value = "{str(on).lower()}" }})'],
-                       capture_output=True, text=True, timeout=5)
+    r = subprocess.run(
+        [
+            "hyprctl",
+            "dispatch",
+            f'hl.dsp.window.set_prop({{ window = "address:{address}", prop = "render_unfocused", value = "{str(on).lower()}" }})',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=False,
+    )
     return r.returncode == 0 and "error" not in (r.stdout + r.stderr).lower()
 
 
@@ -426,10 +472,9 @@ def keep_rendering(b: dict, wait: float = 0) -> int:
     Marks this browser's windows render_unfocused (drawn at misc.render_unfocused_fps) and records
     them; `release` (run by opencode-stack when OpenCode closes) clears them again, so the user's own
     windows do not keep rendering off-screen afterwards. `wait`: seconds to wait for a new window."""
-    import json as _json
     try:
-        marked = _json.loads(RENDER_STATE.read_text())
-    except Exception:
+        marked = json.loads(RENDER_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         marked = {}
     deadline = time.time() + wait
     while True:
@@ -448,7 +493,7 @@ def keep_rendering(b: dict, wait: float = 0) -> int:
     if n:
         RENDER_STATE.parent.mkdir(parents=True, exist_ok=True)
         tmp = RENDER_STATE.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(_json.dumps(marked), encoding="utf-8")
+        tmp.write_text(json.dumps(marked), encoding="utf-8")
         os.replace(tmp, RENDER_STATE)
         log(f"{b['id']}: {n} window(s) set render_unfocused (pages keep drawing on another workspace)")
     return n
@@ -456,12 +501,11 @@ def keep_rendering(b: dict, wait: float = 0) -> int:
 
 def clear_render_state(browser_id: str) -> None:
     """Remove render_unfocused entries recorded for `browser_id`."""
-    import json as _json
     try:
-        marked = _json.loads(RENDER_STATE.read_text(encoding="utf-8"))
+        marked = json.loads(RENDER_STATE.read_text(encoding="utf-8"))
         if not isinstance(marked, dict):
             return
-    except Exception:
+    except (OSError, ValueError):
         return
     live = {c["address"] for c in _hypr_clients()}
     kept = {}
@@ -473,7 +517,7 @@ def clear_render_state(browser_id: str) -> None:
             kept[addr] = bid
     if kept:
         tmp = RENDER_STATE.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(_json.dumps(kept), encoding="utf-8")
+        tmp.write_text(json.dumps(kept), encoding="utf-8")
         os.replace(tmp, RENDER_STATE)
     else:
         RENDER_STATE.unlink(missing_ok=True)
@@ -481,10 +525,9 @@ def clear_render_state(browser_id: str) -> None:
 
 def release_rendering() -> int:
     """Undo keep_rendering for every window it marked that still exists."""
-    import json as _json
     try:
-        marked = _json.loads(RENDER_STATE.read_text())
-    except Exception:
+        marked = json.loads(RENDER_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return 0
     live = {c["address"] for c in _hypr_clients()}
     n = sum(_set_render(a, False) for a in marked if a in live)
@@ -497,10 +540,9 @@ def release_rendering() -> int:
 
 def mcp_configured(name: str) -> bool:
     """Is MCP server `name` in opencode.json (either `mcp.servers` or the flat v1 layout)?"""
-    import json as _json
     try:
-        mcp = _json.loads((Path.home() / ".config/opencode/opencode.json").read_text()).get("mcp", {})
-    except Exception:
+        mcp = json.loads((_cfg_dir() / "opencode.json").read_text(encoding="utf-8")).get("mcp", {})
+    except (OSError, ValueError, AttributeError):
         return True  # unknown: do not block
     servers = mcp.get("servers", mcp) if isinstance(mcp, dict) else {}
     s = servers.get(name)
@@ -511,17 +553,22 @@ def mcp_configured(name: str) -> bool:
 
 def browse_connected(wait: float = 0.0) -> tuple[bool, str]:
     """(connected, next step) from `browse status --json`; polls up to `wait` seconds."""
-    import json as _json
     deadline = time.time() + wait
     note = "the OpenCode Browse extension is not connected"
     while True:
         try:
-            r = subprocess.run(["browse", "status", "--json"], capture_output=True, text=True, timeout=10)
-            j = _json.loads(r.stdout or "{}")
+            r = subprocess.run(
+                ["browse", "status", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            j = json.loads(r.stdout or "{}")
             if j.get("connected") or (j.get("extension") or {}).get("connected"):
                 return True, ""
             note = j.get("nextStep") or note
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError, ValueError) as e:
             note = f"`browse status` failed ({e})"
         if time.time() >= deadline:
             return False, note
@@ -555,7 +602,6 @@ def ready_or_not(b: dict, wait: float = 0.0) -> int:
 
 def launch_checked(b: dict, url: str | None) -> int:
     """launch(), then wait for the extension to connect (it does so a few seconds after the browser opens)."""
-    import contextlib, io
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         r = launch(b, url)
@@ -580,7 +626,7 @@ def chromium_profiles(pids: list[int]) -> set[Path]:
         for fd in glob.glob(f"/proc/{pid}/fd/*"):
             try:
                 link = os.readlink(fd)
-            except Exception:
+            except OSError:
                 continue
             m = re.match(r"(.+?/(?:Default|Profile \d+|Guest Profile))/", link)
             if m and Path(m.group(1), "Preferences").exists():
@@ -593,14 +639,14 @@ def mark_clean(profiles: set[Path]) -> None:
     for p in profiles:
         f = p / "Preferences"
         try:
-            d = json.loads(f.read_text())
+            d = json.loads(f.read_text(encoding="utf-8"))
             prof = d.setdefault("profile", {})
             if prof.get("exit_type") != "Normal" or not prof.get("exited_cleanly", True):
                 prof["exit_type"], prof["exited_cleanly"] = "Normal", True
                 tmp = f.with_suffix(".browser-ctl")
-                tmp.write_text(json.dumps(d, separators=(",", ":")))
+                tmp.write_text(json.dumps(d, separators=(",", ":")), encoding="utf-8")
                 os.replace(tmp, f)
-        except Exception as e:
+        except (OSError, ValueError, TypeError, AttributeError) as e:
             log(f"mark_clean {f}: {e}")
 
 
@@ -610,7 +656,11 @@ def cdp_close() -> bool:
         return False
     js = ('const w=new WebSocket(process.argv[1]);w.onopen=()=>w.send(JSON.stringify({id:1,method:"Browser.close"}));'
           'w.onmessage=w.onclose=()=>process.exit(0);setTimeout(()=>process.exit(1),5000)')
-    return subprocess.run(["node", "-e", js, info["webSocketDebuggerUrl"]], timeout=15).returncode == 0
+    return subprocess.run(
+        ["node", "-e", js, info["webSocketDebuggerUrl"]],
+        timeout=15,
+        check=False,
+    ).returncode == 0
 
 
 def stop(b: dict, quiet: bool = False) -> int:
@@ -622,10 +672,8 @@ def stop(b: dict, quiet: bool = False) -> int:
     profiles = chromium_profiles(pids) if b["engine"] == "chromium" else set()
     if not (b["engine"] == "chromium" and holds_port(b) and cdp_close()):
         for p in pids_of(b, main_only=True) or pids:
-            try:
+            with contextlib.suppress(OSError):
                 os.kill(p, signal.SIGTERM)  # graceful: session is saved
-            except Exception:
-                pass
     for _ in range(60):
         if not pids_of(b):
             time.sleep(0.5)

@@ -241,6 +241,20 @@ class TestGEPAParetoGate(unittest.TestCase):
         ok, _ = ze.passes_pareto_gate(base, base)
         self.assertFalse(ok)
 
+        # Non-finite / negative / out-of-range / catastrophic latency blowup -> REJECT
+        nan_vec = ze.ParetoVector(accuracy=float("nan"), token_efficiency=0.95, latency_ms=10.0)
+        self.assertFalse(ze.passes_pareto_gate(base, nan_vec)[0])
+        neg_lat = ze.ParetoVector(accuracy=0.90, token_efficiency=0.95, latency_ms=-1.0)
+        self.assertFalse(ze.passes_pareto_gate(base, neg_lat)[0])
+        blowup_lat = ze.ParetoVector(accuracy=0.95, token_efficiency=0.90, latency_ms=5000.0)
+        ok_lat, reason_lat = ze.passes_pareto_gate(base, blowup_lat)
+        self.assertFalse(ok_lat)
+        self.assertIn("latency blowup", reason_lat)
+
+        # Shipped ~190-regex skill-routes.json budget must remain at 1.0 efficiency so valid route fixes pass
+        routes_190 = {"routes": {f"skill_{i}": ["a", "b"] for i in range(95)}}
+        self.assertEqual(ze.compute_token_efficiency({"lessons": []}, routes_190), 1.0)
+
     def test_evolution_run_dry_run_vs_apply_safe(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -517,6 +531,61 @@ class TestMutationTester(unittest.TestCase):
                 self.assertEqual(parsed["quality"], "UNMUTABLE")
             finally:
                 os.chmod(target, 0o644)
+
+    def test_mutation_runs_in_isolated_sandbox_without_touching_live_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "live_mod.py"
+            original = (
+                "def step_down(n: int) -> int:\n"
+                "    while n > 0:\n"
+                "        n = n - 1\n"
+                "    return n\n"
+            )
+            target.write_text(original, encoding="utf-8")
+            test_file = root / "test_live_mod.py"
+            test_file.write_text(
+                "import unittest\n"
+                "import live_mod\n"
+                "class LiveModTest(unittest.TestCase):\n"
+                "    def test_step_down(self):\n"
+                "        self.assertEqual(live_mod.step_down(3), 0)\n",
+                encoding="utf-8",
+            )
+
+            before_stat = target.stat()
+            # Note: flipping `n - 1` -> `n + 1` creates an infinite loop that must be killed cleanly via timeout
+            res = ze.run_mutation_test(
+                file_path=target,
+                test_cmd=f"{sys.executable} -m unittest test_live_mod.py",
+                timeout_s=0.6,
+                cwd=root,
+            )
+            after_stat = target.stat()
+
+            self.assertTrue(res["baseline_passed"])
+            self.assertGreater(res["total_mutants"], 0)
+            self.assertTrue(any(d["outcome"] == "KILLED_TIMEOUT" for d in res["details"]))
+            # Live target file on disk was NEVER modified or replaced in-place (identical inode, mtime, and bytes)
+            self.assertEqual(before_stat.st_ino, after_stat.st_ino)
+            self.assertEqual(before_stat.st_mtime_ns, after_stat.st_mtime_ns)
+            self.assertEqual(target.read_text(encoding="utf-8"), original)
+
+            # Even if an unexpected exception occurs mid-mutation, live target file stays 100% untouched
+            from unittest import mock
+
+            with (
+                mock.patch.object(ze, "atomic_write_text", side_effect=RuntimeError("simulated crash")),
+                self.assertRaises(RuntimeError),
+            ):
+                ze.run_mutation_test(
+                    file_path=target,
+                    test_cmd=f"{sys.executable} -m unittest test_live_mod.py",
+                    timeout_s=1.0,
+                    cwd=root,
+                )
+            self.assertEqual(target.stat().st_ino, before_stat.st_ino)
+            self.assertEqual(target.read_text(encoding="utf-8"), original)
 
 
 if __name__ == "__main__":

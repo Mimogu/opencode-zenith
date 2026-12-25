@@ -6,32 +6,46 @@ set -euo pipefail
 DAYS=7
 MODEL=""
 AGENT=""
-DB="${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}"
+DB="${OPENCODE_DB:-${OPENCODE_DB_PATH:-$HOME/.local/share/opencode/opencode.db}}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --days) DAYS="$2"; shift 2 ;;
-    --model) MODEL="$2"; shift 2 ;;
-    --agent) AGENT="$2"; shift 2 ;;
+    -h|--help)
+      echo "Usage: zenith-usage [--days N] [--model PROVIDER/MODEL] [--agent AGENT]"
+      exit 0
+      ;;
+    --days)
+      [[ $# -ge 2 ]] || { echo "--days requires a numeric value" >&2; exit 2; }
+      DAYS="$2"; shift 2
+      ;;
+    --model)
+      [[ $# -ge 2 ]] || { echo "--model requires PROVIDER/MODEL" >&2; exit 2; }
+      MODEL="$2"; shift 2
+      ;;
+    --agent)
+      [[ $# -ge 2 ]] || { echo "--agent requires AGENT" >&2; exit 2; }
+      AGENT="$2"; shift 2
+      ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
 if [[ ! -f "$DB" ]]; then
   echo "Database not found: $DB" >&2
-  echo "Set OPENCODE_DB or ensure ~/.local/share/opencode/opencode.db exists" >&2
+  echo "Set OPENCODE_DB / OPENCODE_DB_PATH or ensure ~/.local/share/opencode/opencode.db exists" >&2
   exit 1
 fi
 
 python3 - "$DB" "$DAYS" "$MODEL" "$AGENT" << 'PYEOF'
 import sqlite3, json, sys
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
 
 db_path, days, model_filter, agent_filter = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
 from_ms = now_ms - days * 86400 * 1000
 
-con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+con = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
 cur = con.cursor()
 
 # Build WHERE clause

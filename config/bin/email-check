@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
-NOT_EMAIL = re.compile(r"\.(png|jpe?g|gif|svg|webp|js|css)$|@\dx\b|example\.|sentry|wixpress", re.I)
+NOT_EMAIL = re.compile(r"\.(png|jpe?g|gif|svg|webp|js|css)$|@\dx\b|example\.|sentry|wixpress", re.IGNORECASE)
 
 
 def cf_decode(hexstr: str) -> str:
@@ -33,10 +33,10 @@ def extract(text: str) -> list[str]:
     text = html.unescape(text)
     # " at " only for a written-out address: before an obfuscated dot ("info at acme [dot] com"), or after a
     # mailbox word ("info at acme.com"); prose like "read more at wikipedia.org" is not an address (2026-11-18 review)
-    text = re.sub(r"\s*(\[at\]|\(at\)|\{at\})\s*", "@", text, flags=re.I)
-    text = re.sub(r"\s+at\s+(?=[\w-]+\s*(\[dot\]|\(dot\)|\{dot\}))", "@", text, flags=re.I)
-    text = re.sub(r"\b(info|contact|hello|support|admin|office|mail|enquiries|inquiries|jobs|careers|hr|press|media|billing|webmaster|team)\s+at\s+(?=[\w-]+\.[a-z]{2,})", r"\1@", text, flags=re.I)
-    text = re.sub(r"\s*(\[dot\]|\(dot\)|\{dot\})\s*", ".", text, flags=re.I)
+    text = re.sub(r"\s*(\[at\]|\(at\)|\{at\})\s*", "@", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+at\s+(?=[\w-]+\s*(\[dot\]|\(dot\)|\{dot\}))", "@", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b(info|contact|hello|support|admin|office|mail|enquiries|inquiries|jobs|careers|hr|press|media|billing|webmaster|team)\s+at\s+(?=[\w-]+\.[a-z]{2,})", r"\1@", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s*(\[dot\]|\(dot\)|\{dot\})\s*", ".", text, flags=re.IGNORECASE)
     seen, out = set(), []
     for e in EMAIL.findall(text):
         e = e.rstrip(".").lower()
@@ -48,10 +48,15 @@ def extract(text: str) -> list[str]:
 
 def dig(name: str, rtype: str) -> list[str]:
     try:
-        r = subprocess.run(["dig", "+short", "+time=3", "+tries=2", rtype, name],
-                           capture_output=True, text=True, timeout=15)
+        r = subprocess.run(
+            ["dig", "+short", "+time=3", "+tries=2", rtype, name],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
         return [line for line in r.stdout.split() if line and not line.startswith(";")]
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return []
 
 

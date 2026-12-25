@@ -14,14 +14,17 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -31,11 +34,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-OPENCODE_CONFIG_DIR = (
-    Path(os.environ["OPENCODE_CFG_DIR"]).expanduser()
-    if os.environ.get("OPENCODE_CFG_DIR")
-    else Path.home() / ".config" / "opencode"
-)
+
+def _get_config_dir(config_dir: Path | None = None) -> Path:
+    if config_dir is not None:
+        return config_dir.expanduser()
+    env_dir = os.environ.get("OPENCODE_CONFIG_DIR") or os.environ.get("OPENCODE_CFG_DIR")
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return Path.home() / ".config" / "opencode"
+
+
+OPENCODE_CONFIG_DIR = _get_config_dir()
 
 DEFAULT_BOARD_DIRNAME = ".zenith-swarm"
 DEFAULT_BOARD_FILENAME = "board.db"
@@ -44,18 +53,55 @@ DEFAULT_WORKER_TIMEOUT = 240
 DEFAULT_MAX_WORKERS = 4
 
 _MENTION_RE = re.compile(r"@([a-zA-Z0-9][a-zA-Z0-9_-]*)")
+_NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+_WINDOWS_RESERVED_RE = re.compile(r"^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", re.IGNORECASE)
+_KNOWN_PAID_PROVIDERS = frozenset(
+    {
+        "google-ai-plan",
+        "anthropic",
+        "openai",
+        "google",
+        "opencode-go",
+        "claude-agent",
+        "github-copilot",
+        "vertex",
+        "google-vertex",
+        "bedrock",
+        "amazon-bedrock",
+        "azure",
+        "xai",
+    }
+)
+_PAID_PROVIDER_SUFFIX_RE = re.compile(
+    r"-(?:plan|pro|sub|subscription|copilot|enterprise)$",
+    re.IGNORECASE,
+)
+_NON_CHAT_RE = re.compile(
+    r"(?i)(?:^|/)(?:omni-image|.*(?:content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen|imagen|flux|veo|seedance).*)"
+)
+_RETIRED_MODEL_RE = re.compile(r"(?i)(?:^|/)(?:ddgw/|.*nemotron-3-ultra-550b-a55b)")
+_VENDOR_TAIL_PREFIXES = (
+    "meta-",
+    "google-",
+    "nvidia-",
+    "anthropic-",
+    "openai-",
+    "microsoft-",
+    "alibaba-",
+    "baidu-",
+    "tencent-",
+    "bytedance-",
+    "mistralai-",
+)
+_FREE_FALLBACK_MODELS = (
+    "opencode/muse-ember-1.1-free",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/nemotron-3.5-super-vl-free",
+    "opencode/flint-v1.1-free",
+)
 
 WorkerFn = Callable[[str | None, str, Path, dict[str, str], int, bool, list[Path] | None], subprocess.CompletedProcess[str]]
 SynthesizerFn = Callable[[str | None, str, Path, int], subprocess.CompletedProcess[str]]
-
-
-def _get_config_dir(config_dir: Path | None = None) -> Path:
-    if config_dir is not None:
-        return config_dir.expanduser()
-    env_dir = os.environ.get("OPENCODE_CFG_DIR")
-    if env_dir:
-        return Path(env_dir).expanduser()
-    return OPENCODE_CONFIG_DIR
 
 
 def _get_vault_observations_dir(config_dir: Path | None = None) -> Path:
@@ -70,8 +116,12 @@ def utc_now_iso() -> str:
 
 
 def _slugify(text: str, max_len: int = 48) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
-    return (slug[:max_len].rstrip("-")) or "untitled"
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "-", text or "")
+    slug = re.sub(r"[^a-z0-9]+", "-", cleaned.lower()).strip("-. ")
+    slug = (slug[:max_len].rstrip("-. ")) or "untitled"
+    if _WINDOWS_RESERVED_RE.fullmatch(slug):
+        slug = f"note-{slug}"
+    return slug
 
 
 def _yaml_scalar(val: Any) -> str:
@@ -84,10 +134,13 @@ def _yaml_scalar(val: Any) -> str:
     s = str(val)
     if (
         s == ""
-        or any(c in s for c in ":#[]{}&*!|>'\"%@`\n")
-        or s.lower() in ("true", "false", "null", "yes", "no")
+        or s != s.strip()
+        or s.startswith(("-", "~"))
+        or any(c in s for c in ":#[]{}&*!|>'\"%@`\\,\r\n\t?")
+        or s.lower() in ("true", "false", "null", "yes", "no", "on", "off", "~")
+        or bool(_NUMERIC_STR_RE.fullmatch(s))
     ):
-        return json.dumps(s)
+        return json.dumps(s, ensure_ascii=False)
     return s
 
 
@@ -107,78 +160,397 @@ def render_frontmatter(meta: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _load_env_defaults(env: dict[str, str], config_dir: Path | None = None) -> None:
+    env_file = _get_config_dir(config_dir) / "free-models.env"
+    if not env_file.is_file():
+        return
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            if "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and val:
+                env.setdefault(key, val)
+
+
+def _prepare_exec_env(
+    cwd: Path,
+    base_env: dict[str, str] | None = None,
+    config_dir: Path | None = None,
+) -> dict[str, str]:
+    env = dict(base_env) if base_env is not None else os.environ.copy()
+    _load_env_defaults(env, config_dir=config_dir)
+    cwd_str = str(cwd.resolve())
+    env["PWD"] = cwd_str
+    env["OLDPWD"] = cwd_str
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        with contextlib.suppress(OSError):
+            proc.kill()
+    else:
+        with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        proc.wait(timeout=2)
+
+
+def _run_process_tree(
+    cmd: list[str] | str,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: int,
+    shell: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "env": env,
+        "shell": shell,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+    }
+    if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(
+            subprocess, "CREATE_NO_WINDOW", 0
+        )
+        if flags:
+            popen_kwargs["creationflags"] = flags
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _terminate_process_tree(proc)
+        out, err = proc.communicate()
+        raise subprocess.TimeoutExpired(
+            cmd=cmd,
+            timeout=timeout,
+            output=out or exc.output,
+            stderr=err or exc.stderr,
+        ) from exc
+    except BaseException:
+        _terminate_process_tree(proc)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc.communicate(timeout=1)
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+
+
+_BWRAP_USABLE_CACHE: bool | None = None
+
+
+def _is_bwrap_usable() -> bool:
+    global _BWRAP_USABLE_CACHE
+    if _BWRAP_USABLE_CACHE is not None:
+        return _BWRAP_USABLE_CACHE
+    if os.name == "nt" or shutil.which("bwrap") is None:
+        _BWRAP_USABLE_CACHE = False
+        return False
+    try:
+        probe = subprocess.run(
+            ["bwrap", "--ro-bind", "/", "/", "--", "true"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        _BWRAP_USABLE_CACHE = probe.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        _BWRAP_USABLE_CACHE = False
+    return _BWRAP_USABLE_CACHE
+
+
 def _resolve_opencode_cmd(config_dir: Path | None = None) -> list[str]:
-    """Resolve the OpenCode CLI command across POSIX and Windows."""
-    if os.name != "nt":
-        return ["opencode"]
+    """Resolve the OpenCode CLI command across POSIX and Windows (aligned with oclib)."""
     if config_dir is not None:
         cfg_dir_str = os.path.expanduser(str(config_dir))
     else:
-        env_dir = os.environ.get("OPENCODE_CFG_DIR")
-        cfg_dir_str = os.path.expanduser(env_dir) if env_dir else str(OPENCODE_CONFIG_DIR)
+        env_dir = os.environ.get("OPENCODE_CONFIG_DIR") or os.environ.get("OPENCODE_CFG_DIR")
+        cfg_dir_str = os.path.expanduser(env_dir) if env_dir else str(_get_config_dir())
+    paths_data: dict[str, Any] = {}
     paths_file = os.path.join(cfg_dir_str, "paths.json")
     if os.path.exists(paths_file):
-        try:
-            with open(paths_file, encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                cmd_val = data.get("cmd")
-                if isinstance(cmd_val, str) and cmd_val.strip():
-                    return [cmd_val.strip()]
-                if isinstance(cmd_val, list) and cmd_val:
-                    return [str(x) for x in cmd_val]
-        except (OSError, json.JSONDecodeError):
-            pass
-    return [shutil.which("opencode") or "opencode"]
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            with open(paths_file, encoding="utf-8-sig") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                paths_data = loaded
+
+    if os.name == "nt":
+        cmd_val = paths_data.get("cmd")
+        if isinstance(cmd_val, str) and cmd_val.strip():
+            return [cmd_val.strip()]
+        if isinstance(cmd_val, list) and cmd_val:
+            return [str(x) for x in cmd_val]
+        return [shutil.which("opencode") or "opencode"]
+
+    for cand in ("/usr/share/opencode/opencode-cli", "/usr/lib/opencode-desktop/opencode-cli"):
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return [cand]
+    which_bin = shutil.which("opencode")
+    if which_bin:
+        return [which_bin]
+    cmd_val = paths_data.get("cmd")
+    if isinstance(cmd_val, str) and cmd_val.strip():
+        return [cmd_val.strip()]
+    if isinstance(cmd_val, list) and cmd_val:
+        return [str(x) for x in cmd_val]
+    bin_val = paths_data.get("bin")
+    if isinstance(bin_val, str) and bin_val.strip():
+        return [bin_val.strip()]
+    local_bin = os.path.expanduser("~/.local/bin/opencode")
+    if os.path.isfile(local_bin) and os.access(local_bin, os.X_OK):
+        return [local_bin]
+    return ["opencode"]
 
 
 def model_family(model_id: str) -> str:
-    tail = model_id.split("/")[-1].lower().split(":")[0]
-    for sep in ("-", "_", "."):
-        if sep in tail:
-            return tail.split(sep, 1)[0]
-    return tail
+    base = model_id.strip().split("#", 1)[0].lower()
+    parts = [p for p in base.split("/") if p]
+    if not parts:
+        return ""
+    if "auto" in parts[:-1]:
+        return "auto"
+    tail = parts[-1].split(":", 1)[0]
+    for prefix in _VENDOR_TAIL_PREFIXES:
+        if tail.startswith(prefix) and len(tail) > len(prefix):
+            tail = tail[len(prefix) :]
+            break
+    tok = re.split(r"[-_.]", tail, maxsplit=1)[0]
+    m = re.fullmatch(r"([a-z]{3,})\d+", tok)
+    if m:
+        return m.group(1)
+    return tok
+
+
+def _listed(model: str, entries: list[str] | set[str]) -> bool:
+    trimmed = model.strip()
+    base = trimmed.partition("#")[0]
+    for entry in entries:
+        if not isinstance(entry, str) or not entry:
+            continue
+        if entry in (trimmed, base):
+            return True
+        if entry.endswith("/*"):
+            prefix = entry[:-1]
+            if len(prefix) > 1 and base.startswith(prefix):
+                return True
+    return False
+
+
+def _is_paid_candidate(model: str, zcfg: dict[str, Any]) -> bool:
+    base = model.strip().partition("#")[0]
+    if "/" not in base:
+        return False
+    provider = base.partition("/")[0]
+    if (
+        _listed(model, zcfg.get("paidModels") or [])
+        or _listed(model, zcfg.get("goModels") or [])
+        or _listed(model, zcfg.get("nonFreeModels") or [])
+    ):
+        return True
+    if _listed(model, zcfg.get("localModels") or []):
+        return False
+    if provider in _KNOWN_PAID_PROVIDERS or _PAID_PROVIDER_SUFFIX_RE.search(provider):
+        return True
+    if provider == "openrouter":
+        return not base.endswith(":free")
+    if base == "opencode/big-pickle" or re.fullmatch(r"opencode/[^/]+-free", base):
+        return False
+    return provider == "opencode"
+
+
+def _is_model_permitted(model: str, zcfg: dict[str, Any]) -> bool:
+    if not isinstance(model, str):
+        return False
+    clean = model.strip()
+    base = clean.partition("#")[0]
+    if "/" not in base or _NON_CHAT_RE.search(base) or _RETIRED_MODEL_RE.search(base):
+        return False
+    provider, _, model_name = base.partition("/")
+    if not provider or not model_name:
+        return False
+
+    excluded = [str(m) for m in (zcfg.get("excludedModels") or [])]
+    if _listed(clean, excluded):
+        return False
+
+    has_providers = isinstance(zcfg.get("providers"), list)
+    providers = {str(p) for p in zcfg["providers"]} if has_providers else set()
+    profile = zcfg.get("routingProfile") if isinstance(zcfg.get("routingProfile"), str) else None
+    local_models = [str(m) for m in (zcfg.get("localModels") or [])]
+    paid_models = [str(m) for m in (zcfg.get("paidModels") or [])]
+    strong_models = [str(m) for m in (zcfg.get("strongModels") or [])]
+    go_models = [str(m) for m in (zcfg.get("goModels") or [])]
+    non_free = [str(m) for m in (zcfg.get("nonFreeModels") or [])]
+
+    if not _is_paid_candidate(clean, zcfg):
+        if not has_providers:
+            return True
+        if provider in providers or _listed(clean, local_models):
+            return True
+        return bool(
+            profile == "subscription-saver"
+            and "opencode" in providers
+            and provider == "openrouter"
+        )
+
+    if has_providers and provider not in providers:
+        return False
+    if profile is None:
+        if _listed(clean, non_free) and not (_listed(clean, paid_models) or _listed(clean, strong_models)):
+            return False
+        return not (
+            zcfg.get("goBalanceOff") is False and (provider == "opencode-go" or _listed(clean, go_models))
+        )
+    if profile in ("free-only", "subscription-saver"):
+        return False
+    if _listed(clean, non_free) and not (_listed(clean, paid_models) or _listed(clean, strong_models)):
+        return False
+
+    is_go = provider == "opencode-go" or _listed(clean, go_models)
+    if is_go:
+        if zcfg.get("goBalanceOff") is False:
+            return False
+        if profile == "balanced" and "goBalanceOff" in zcfg and zcfg.get("goBalanceOff") is not True:
+            return False
+
+    raw_paid_actions = zcfg.get("paidActions")
+    if isinstance(raw_paid_actions, list):
+        paid_actions = {str(a) for a in raw_paid_actions}
+        if not (paid_actions & {"subagent", "primary", "race"}):
+            return False
+
+    return bool(
+        _listed(clean, paid_models)
+        or _listed(clean, strong_models)
+        or (is_go and _listed(clean, go_models) and zcfg.get("goBalanceOff") is True)
+    )
 
 
 def resolve_default_models(
     config_dir: Path | None = None,
     count: int = 3,
 ) -> tuple[list[str], str]:
-    """Pick default worker models and a synthesizer model from live OpenCode config."""
+    """Pick default worker models and a synthesizer model respecting zenith-config.json & ladders.json."""
     cfg_dir = _get_config_dir(config_dir)
     zenith_cfg_path = cfg_dir / "zenith-config.json"
     opencode_cfg_path = cfg_dir / "opencode.json"
+    ladders_path = cfg_dir / "ladders.json"
 
-    excluded: set[str] = set()
-    pool: list[str] = []
-
+    zcfg: dict[str, Any] = {}
     if zenith_cfg_path.exists():
-        try:
-            zcfg = json.loads(zenith_cfg_path.read_text(encoding="utf-8"))
-            excluded.update(str(m) for m in zcfg.get("excludedModels", []))
-            for key in ("goModels", "paidModels"):
-                for m in zcfg.get(key, []):
-                    if isinstance(m, str) and m not in pool:
-                        pool.append(m)
-        except (OSError, json.JSONDecodeError):
-            pass
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            loaded = json.loads(zenith_cfg_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                zcfg = loaded
 
+    ocfg: dict[str, Any] = {}
     if opencode_cfg_path.exists():
-        try:
-            ocfg = json.loads(opencode_cfg_path.read_text(encoding="utf-8"))
-            default_model = ocfg.get("model")
-            if isinstance(default_model, str) and default_model not in pool:
-                pool.append(default_model)
-        except (OSError, json.JSONDecodeError):
-            pass
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            loaded = json.loads(opencode_cfg_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                ocfg = loaded
 
-    filtered = [m for m in pool if m not in excluded]
+    ladders: dict[str, Any] = {}
+    if ladders_path.exists():
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            loaded = json.loads(ladders_path.read_text(encoding="utf-8-sig"))
+            if isinstance(loaded, dict):
+                ladders = loaded
+
+    weak_models = [str(m) for m in (zcfg.get("weakModels") or [])]
+    go_economy = {str(m) for m in (zcfg.get("goEconomy") or [])}
+    pool: list[str] = []
+    synth_raw: list[str] = []
+
+    def _add(target: list[str], val: Any) -> None:
+        if isinstance(val, str):
+            m = val.strip()
+            if m and m not in target:
+                target.append(m)
+
+    for key in ("strongModels", "paidModels"):
+        for m in zcfg.get(key) or []:
+            _add(pool, m)
+            _add(synth_raw, m)
+    for m in zcfg.get("goModels") or []:
+        if isinstance(m, str) and m.strip() not in go_economy:
+            _add(pool, m)
+            _add(synth_raw, m)
+    for m in zcfg.get("goModels") or []:
+        _add(pool, m)
+        _add(synth_raw, m)
+
+    _add(pool, ocfg.get("model"))
+
+    raw_cats = ladders.get("categories")
+    categories: dict[str, Any] = raw_cats if isinstance(raw_cats, dict) else {}
+    for cat in ("build", "plan", "explore", "review", "quick"):
+        for m in categories.get(cat) or []:
+            _add(pool, m)
+    for cat in ("plan", "review", "build", "explore", "quick"):
+        for m in categories.get(cat) or []:
+            _add(synth_raw, m)
+    _add(synth_raw, ocfg.get("model"))
+
+    provs_obj = ocfg.get("providers") or ocfg.get("provider")
+    if isinstance(provs_obj, dict):
+        for prov, pdata in provs_obj.items():
+            if not isinstance(prov, str) or not isinstance(pdata, dict):
+                continue
+            models_map = pdata.get("models")
+            if isinstance(models_map, dict):
+                for mid in models_map:
+                    if isinstance(mid, str) and mid.strip():
+                        full_id = f"{prov.strip()}/{mid.strip()}"
+                        _add(pool, full_id)
+                        _add(synth_raw, full_id)
+
+    permitted = [m for m in pool if _is_model_permitted(m, zcfg)]
+    permitted_synth = [m for m in synth_raw if _is_model_permitted(m, zcfg)]
+    non_weak = [m for m in permitted if not _listed(m, weak_models)]
+    non_weak_synth = [m for m in permitted_synth if not _listed(m, weak_models)]
+    filtered = non_weak if non_weak else permitted
+    synth_candidates = non_weak_synth if non_weak_synth else permitted_synth
+
     selected: list[str] = []
     seen_families: set[str] = set()
 
     for m in filtered:
         fam = model_family(m)
-        if fam not in seen_families:
+        if fam and fam not in seen_families:
             selected.append(m)
             seen_families.add(fam)
         if len(selected) >= count:
@@ -191,10 +563,18 @@ def resolve_default_models(
             selected.append(m)
 
     if not selected:
-        selected = ["opencode-go/kimi-k3.1-pro"]
+        profile = zcfg.get("routingProfile")
+        free_fallbacks = [m for m in _FREE_FALLBACK_MODELS if _is_model_permitted(m, zcfg)]
+        if free_fallbacks:
+            selected = free_fallbacks[: max(1, count)]
+        elif profile in ("free-only", "subscription-saver"):
+            selected = list(_FREE_FALLBACK_MODELS[: max(1, count)])
+        else:
+            selected = ["opencode-go/kimi-k3.1-pro"]
+        seen_families = {model_family(m) for m in selected}
 
     synthesizer = selected[0]
-    for m in filtered:
+    for m in synth_candidates:
         if model_family(m) not in seen_families:
             synthesizer = m
             break
@@ -205,6 +585,7 @@ def git_run(args: list[str], cwd: Path, check: bool = False) -> subprocess.Compl
     return subprocess.run(
         ["git", *args],
         cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -213,8 +594,21 @@ def git_run(args: list[str], cwd: Path, check: bool = False) -> subprocess.Compl
     )
 
 
+def _normalize_include_pattern(raw_line: str) -> str | None:
+    line = raw_line.strip().replace("\\", "/")
+    if not line or line.startswith(("#", "!")):
+        return None
+    line = line.lstrip("/")
+    if not line or re.match(r"^[a-zA-Z]:", line):
+        return None
+    parts = [p for p in line.split("/") if p]
+    if not parts or ".." in parts or ".git" in parts:
+        return None
+    return "/".join(parts)
+
+
 def copy_worktree_includes(repo_dir: Path, worktree_dir: Path) -> list[str]:
-    """Copy .env and any patterns listed in .worktreeinclude into the worktree."""
+    """Copy .env and any safe relative patterns listed in .worktreeinclude into the worktree."""
     copied: list[str] = []
     repo_resolved = repo_dir.resolve()
 
@@ -222,14 +616,15 @@ def copy_worktree_includes(repo_dir: Path, worktree_dir: Path) -> list[str]:
     include_file = repo_resolved / ".worktreeinclude"
     if include_file.exists():
         for raw_line in include_file.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#"):
-                continue
-            if line not in patterns:
-                patterns.append(line)
+            norm_pat = _normalize_include_pattern(raw_line)
+            if norm_pat and norm_pat not in patterns:
+                patterns.append(norm_pat)
 
     for pattern in patterns:
-        matches = list(repo_resolved.glob(pattern))
+        try:
+            matches = list(repo_resolved.glob(pattern))
+        except (OSError, ValueError, NotImplementedError):
+            continue
         for src in matches:
             src_resolved = src.resolve()
             try:
@@ -268,15 +663,33 @@ def build_bwrap_cmd(
     extra_rw_paths: list[Path] | None = None,
 ) -> list[str]:
     """Wrap command in a Bubblewrap sandbox restricting writes to work_dir + /tmp + OpenCode state."""
-    work_str = str(work_dir.resolve())
+    work_resolved = work_dir.resolve()
+    work_str = str(work_resolved)
     home = Path.home()
+    cfg_dir = _get_config_dir()
+    xdg_data = Path(os.environ.get("XDG_DATA_HOME") or (home / ".local" / "share")).expanduser()
+    xdg_state = Path(os.environ.get("XDG_STATE_HOME") or (home / ".local" / "state")).expanduser()
+    xdg_cache = Path(os.environ.get("XDG_CACHE_HOME") or (home / ".cache")).expanduser()
 
     default_rw = [
-        home / ".local" / "share" / "opencode",
-        home / ".local" / "state" / "opencode",
-        home / ".cache" / "opencode",
-        home / ".config" / "opencode" / "state",
+        xdg_data / "opencode",
+        xdg_state / "opencode",
+        xdg_cache / "opencode",
+        cfg_dir / "state",
+        cfg_dir / "context-engine.log",
+        cfg_dir / "failover.log",
+        cfg_dir / ".cooldown_state.json",
     ]
+    dot_git = work_resolved / ".git"
+    if dot_git.is_file():
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            first = dot_git.read_text(encoding="utf-8").splitlines()[0].strip()
+            if first.startswith("gitdir:"):
+                raw_gd = Path(first[7:].strip())
+                gd_path = (raw_gd if raw_gd.is_absolute() else (work_resolved / raw_gd)).resolve()
+                if gd_path.is_dir():
+                    default_rw.append(gd_path)
+
     rw_candidates = list(default_rw) + (list(extra_rw_paths) if extra_rw_paths else [])
 
     bwrap_cmd: list[str] = [
@@ -291,17 +704,32 @@ def build_bwrap_cmd(
         "/proc",
         "--tmpfs",
         "/tmp",
-        "--bind",
-        work_str,
-        work_str,
     ]
+
+    for sens_name in (".ssh", ".gnupg", ".aws", ".kube"):
+        sens_dir = home / sens_name
+        with contextlib.suppress(OSError):
+            if sens_dir.is_dir() and not sens_dir.is_symlink():
+                sens_res = sens_dir.resolve()
+                if sens_res != work_resolved and sens_res not in work_resolved.parents:
+                    bwrap_cmd.extend(["--tmpfs", str(sens_res)])
+    for sens_file_name in (".netrc", ".git-credentials"):
+        sens_file = home / sens_file_name
+        with contextlib.suppress(OSError):
+            if sens_file.is_file() and not sens_file.is_symlink():
+                bwrap_cmd.extend(["--ro-bind", "/dev/null", str(sens_file.resolve())])
+
+    bwrap_cmd.extend(["--bind", work_str, work_str])
 
     seen: set[str] = {work_str}
     for path in rw_candidates:
-        expanded = path.expanduser()
-        if not expanded.exists():
+        try:
+            expanded = path.expanduser()
+            if not expanded.exists():
+                continue
+            resolved = str(expanded.resolve())
+        except OSError:
             continue
-        resolved = str(expanded.resolve())
         if resolved not in seen:
             bwrap_cmd.extend(["--bind", resolved, resolved])
             seen.add(resolved)
@@ -368,6 +796,7 @@ class SwarmBoard:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path.expanduser().resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._write_lock = threading.RLock()
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -377,14 +806,42 @@ class SwarmBoard:
             isolation_level=None,
         )
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute(f"PRAGMA busy_timeout={SQLITE_BUSY_TIMEOUT_MS};")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
+    def _run_write(self, op: Callable[[sqlite3.Connection], Any]) -> Any:
+        with self._write_lock:
+            last_err: sqlite3.OperationalError | None = None
+            for attempt in range(6):
+                with closing(self._connect()) as conn:
+                    try:
+                        conn.execute("BEGIN IMMEDIATE")
+                        result = op(conn)
+                        conn.execute("COMMIT")
+                        return result
+                    except sqlite3.OperationalError as exc:
+                        if conn.in_transaction:
+                            with contextlib.suppress(sqlite3.Error):
+                                conn.execute("ROLLBACK")
+                        msg = str(exc).lower()
+                        if ("locked" in msg or "busy" in msg) and attempt < 5:
+                            last_err = exc
+                            time.sleep(0.03 * (attempt + 1))
+                            continue
+                        raise
+                    except BaseException:
+                        if conn.in_transaction:
+                            with contextlib.suppress(sqlite3.Error):
+                                conn.execute("ROLLBACK")
+                        raise
+            assert last_err is not None
+            raise last_err
+
     def _init_schema(self) -> None:
-        with closing(self._connect()) as conn:
+        with self._write_lock, closing(self._connect()) as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS swarms (
@@ -442,20 +899,15 @@ class SwarmBoard:
         sid = swarm_id or f"swarm-{uuid.uuid4().hex[:8]}"
         now = utc_now_iso()
         repo_str = str(repo_dir.resolve()) if repo_dir is not None else None
-        with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO swarms (swarm_id, goal, mode, repo_dir, status, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (sid, goal.strip(), mode, repo_str, "initialized", now, now),
-                )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+        self._run_write(
+            lambda conn: conn.execute(
+                """
+                INSERT INTO swarms (swarm_id, goal, mode, repo_dir, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (sid, goal.strip(), mode, repo_str, "initialized", now, now),
+            )
+        )
         return {
             "swarm_id": sid,
             "goal": goal.strip(),
@@ -468,17 +920,12 @@ class SwarmBoard:
 
     def update_swarm_status(self, swarm_id: str, status: str) -> None:
         now = utc_now_iso()
-        with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.execute(
-                    "UPDATE swarms SET status = ?, updated_at = ? WHERE swarm_id = ?",
-                    (status, now, swarm_id),
-                )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+        self._run_write(
+            lambda conn: conn.execute(
+                "UPDATE swarms SET status = ?, updated_at = ? WHERE swarm_id = ?",
+                (status, now, swarm_id),
+            )
+        )
 
     def register_worker(
         self,
@@ -492,33 +939,28 @@ class SwarmBoard:
     ) -> str:
         worker_id = f"{swarm_id}:{name}"
         now = utc_now_iso()
-        with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO workers (
-                        worker_id, swarm_id, name, role, model, status,
-                        branch, worktree_path, started_at, finished_at,
-                        exit_code, summary, error
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)
-                    """,
-                    (
-                        worker_id,
-                        swarm_id,
-                        name,
-                        role,
-                        model,
-                        status,
-                        branch,
-                        worktree_path,
-                        now if status == "running" else None,
-                    ),
-                )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+        self._run_write(
+            lambda conn: conn.execute(
+                """
+                INSERT OR REPLACE INTO workers (
+                    worker_id, swarm_id, name, role, model, status,
+                    branch, worktree_path, started_at, finished_at,
+                    exit_code, summary, error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL)
+                """,
+                (
+                    worker_id,
+                    swarm_id,
+                    name,
+                    role,
+                    model,
+                    status,
+                    branch,
+                    worktree_path,
+                    now if status == "running" else None,
+                ),
+            )
+        )
         return worker_id
 
     def update_worker(
@@ -532,26 +974,21 @@ class SwarmBoard:
         now = utc_now_iso()
         started = now if status == "running" else None
         finished = now if status in ("done", "failed", "timeout") else None
-        with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                conn.execute(
-                    """
-                    UPDATE workers
-                    SET status = ?,
-                        started_at = COALESCE(started_at, ?),
-                        finished_at = COALESCE(?, finished_at),
-                        exit_code = COALESCE(?, exit_code),
-                        summary = COALESCE(?, summary),
-                        error = COALESCE(?, error)
-                    WHERE worker_id = ?
-                    """,
-                    (status, started, finished, exit_code, summary, error, worker_id),
-                )
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
+        self._run_write(
+            lambda conn: conn.execute(
+                """
+                UPDATE workers
+                SET status = ?,
+                    started_at = COALESCE(started_at, ?),
+                    finished_at = COALESCE(?, finished_at),
+                    exit_code = COALESCE(?, exit_code),
+                    summary = COALESCE(?, summary),
+                    error = COALESCE(?, error)
+                WHERE worker_id = ?
+                """,
+                (status, started, finished, exit_code, summary, error, worker_id),
+            )
+        )
 
     def post_message(
         self,
@@ -564,22 +1001,18 @@ class SwarmBoard:
         resolved_mentions = mentions if mentions is not None else extract_mentions(body)
         mentions_json = json.dumps(resolved_mentions)
         now = utc_now_iso()
-        with closing(self._connect()) as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                cur = conn.execute(
-                    """
-                    INSERT INTO messages (swarm_id, sender, mentions, kind, body, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (swarm_id, sender, mentions_json, kind, body, now),
-                )
-                seq = int(cur.lastrowid or 0)
-                conn.execute("COMMIT")
-            except Exception:
-                conn.execute("ROLLBACK")
-                raise
-        return seq
+
+        def _insert(conn: sqlite3.Connection) -> int:
+            cur = conn.execute(
+                """
+                INSERT INTO messages (swarm_id, sender, mentions, kind, body, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (swarm_id, sender, mentions_json, kind, body, now),
+            )
+            return int(cur.lastrowid or 0)
+
+        return int(self._run_write(_insert))
 
     def read_board(
         self,
@@ -588,54 +1021,68 @@ class SwarmBoard:
         limit: int = 200,
         seqs: list[int] | None = None,
     ) -> list[dict[str, Any]]:
+        safe_since = max(0, int(since))
         with closing(self._connect()) as conn:
             if seqs is not None:
                 clean_seqs = sorted({int(s) for s in seqs if int(s) > 0})
                 if not clean_seqs:
                     return []
-                placeholders = ",".join("?" for _ in clean_seqs)
+                rows: list[sqlite3.Row] = []
+                # Chunk IN (...) lists to stay well below SQLITE_MAX_VARIABLE_NUMBER
+                for offset in range(0, len(clean_seqs), 500):
+                    chunk = clean_seqs[offset : offset + 500]
+                    placeholders = ",".join("?" for _ in chunk)
+                    if swarm_id:
+                        rows.extend(
+                            conn.execute(
+                                f"""
+                                SELECT seq, swarm_id, sender, mentions, kind, body, created_at
+                                FROM messages
+                                WHERE swarm_id = ? AND seq IN ({placeholders})
+                                ORDER BY seq ASC
+                                """,
+                                (swarm_id, *chunk),
+                            ).fetchall()
+                        )
+                    else:
+                        rows.extend(
+                            conn.execute(
+                                f"""
+                                SELECT seq, swarm_id, sender, mentions, kind, body, created_at
+                                FROM messages
+                                WHERE seq IN ({placeholders})
+                                ORDER BY seq ASC
+                                """,
+                                tuple(chunk),
+                            ).fetchall()
+                        )
+                rows.sort(key=lambda r: int(r["seq"]))
+            else:
+                if int(limit) <= 0:
+                    return []
+                safe_limit = int(limit)
                 if swarm_id:
                     rows = conn.execute(
-                        f"""
+                        """
                         SELECT seq, swarm_id, sender, mentions, kind, body, created_at
                         FROM messages
-                        WHERE swarm_id = ? AND seq IN ({placeholders})
+                        WHERE swarm_id = ? AND seq > ?
                         ORDER BY seq ASC
+                        LIMIT ?
                         """,
-                        (swarm_id, *clean_seqs),
+                        (swarm_id, safe_since, safe_limit),
                     ).fetchall()
                 else:
                     rows = conn.execute(
-                        f"""
+                        """
                         SELECT seq, swarm_id, sender, mentions, kind, body, created_at
                         FROM messages
-                        WHERE seq IN ({placeholders})
+                        WHERE seq > ?
                         ORDER BY seq ASC
+                        LIMIT ?
                         """,
-                        tuple(clean_seqs),
+                        (safe_since, safe_limit),
                     ).fetchall()
-            elif swarm_id:
-                rows = conn.execute(
-                    """
-                    SELECT seq, swarm_id, sender, mentions, kind, body, created_at
-                    FROM messages
-                    WHERE swarm_id = ? AND seq > ?
-                    ORDER BY seq ASC
-                    LIMIT ?
-                    """,
-                    (swarm_id, since, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT seq, swarm_id, sender, mentions, kind, body, created_at
-                    FROM messages
-                    WHERE seq > ?
-                    ORDER BY seq ASC
-                    LIMIT ?
-                    """,
-                    (since, limit),
-                ).fetchall()
 
         messages: list[dict[str, Any]] = []
         for row in rows:
@@ -739,25 +1186,22 @@ def default_worker_fn(
     sandbox: bool = False,
     extra_rw_paths: list[Path] | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    exec_env = _prepare_exec_env(work_dir, base_env=env)
     cmd = [*_resolve_opencode_cmd(), "run", "--archived", "--format", "json", "--auto"]
     if model:
         cmd.extend(["--model", model])
     cmd.append(prompt)
 
-    if sandbox and os.name != "nt" and shutil.which("bwrap"):
-        cmd = build_bwrap_cmd(cmd, work_dir, extra_rw_paths=extra_rw_paths)
+    if sandbox:
+        if _is_bwrap_usable():
+            cmd = build_bwrap_cmd(cmd, work_dir, extra_rw_paths=extra_rw_paths)
+        else:
+            print(
+                "[zenith-swarm] Warning: --sandbox requested but `bwrap` is unavailable or restricted; running unsandboxed.",
+                file=sys.stderr,
+            )
 
-    return subprocess.run(
-        cmd,
-        cwd=str(work_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
+    return _run_process_tree(cmd, cwd=work_dir, env=exec_env, timeout=timeout)
 
 
 def default_synthesizer_fn(
@@ -771,19 +1215,8 @@ def default_synthesizer_fn(
         cmd.extend(["--model", model])
     cmd.append(prompt)
 
-    env = os.environ.copy()
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    return subprocess.run(
-        cmd,
-        cwd=str(work_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-        check=False,
-    )
+    env = _prepare_exec_env(work_dir)
+    return _run_process_tree(cmd, cwd=work_dir, env=env, timeout=timeout)
 
 
 def normalize_tasks(raw: Any, default_role: str = "worker") -> tuple[str, list[TaskSpec]]:
@@ -916,8 +1349,7 @@ def _execute_worker(
     )
     board.update_worker(worker_id, status="running")
 
-    env = os.environ.copy()
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env = _prepare_exec_env(work_dir)
     env["ZENITH_SWARM_ID"] = swarm_id
     env["ZENITH_WORKER_NAME"] = task.name
     env["ZENITH_PORT_OFFSET"] = str(port_offset)
@@ -954,17 +1386,12 @@ def _execute_worker(
     # Optional per-task deterministic verification
     if task.verify_cmd and res.status == "done":
         try:
-            vproc = subprocess.run(
+            vproc = _run_process_tree(
                 task.verify_cmd,
-                shell=True,
-                cwd=str(work_dir),
+                cwd=work_dir,
                 env=env,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=timeout,
-                check=False,
+                shell=True,
             )
             res.verify_exit_code = vproc.returncode
             combined = (vproc.stdout or "") + ("\n" + vproc.stderr if vproc.stderr else "")
@@ -981,9 +1408,27 @@ def _execute_worker(
 
     # Capture diff cleanly in isolated worktrees while strictly excluding copied .env / .worktreeinclude
     if branch is not None:
-        add_args = ["add", "-A", "--", "."]
+        add_args = [
+            "add",
+            "-A",
+            "--",
+            ".",
+            ":(exclude)__pycache__",
+            ":(exclude)**/__pycache__",
+            ":(exclude)*.pyc",
+            ":(exclude)**/*.pyc",
+        ]
+        exclude_set: set[str] = set()
         for rel in copied_includes or ():
             norm = Path(rel).as_posix()
+            if norm and norm not in exclude_set:
+                exclude_set.add(norm)
+        for secret_cand in (".env", ".env.local", ".worktreeinclude"):
+            if secret_cand not in exclude_set and git_run(
+                ["ls-files", "--error-unmatch", "--", secret_cand], cwd=work_dir
+            ).returncode != 0:
+                exclude_set.add(secret_cand)
+        for norm in sorted(exclude_set):
             add_args.append(f":(exclude){norm}")
         git_run(add_args, cwd=work_dir)
         diff_proc = git_run(["diff", "--cached", "HEAD"], cwd=work_dir)
@@ -1186,10 +1631,10 @@ def run_swarm(
             if worktrees and base_tmp is not None:
                 branch = f"zenith-swarm/{run_id}/{spec.name}"
                 wt_dir = base_tmp / spec.name
+                created_worktrees.append((wt_dir, branch))
                 add_proc = git_run(["worktree", "add", "-b", branch, str(wt_dir), "HEAD"], cwd=repo_dir)
                 if add_proc.returncode != 0:
                     raise RuntimeError(f"Failed to create worktree {wt_dir}: {add_proc.stderr.strip()}")
-                created_worktrees.append((wt_dir, branch))
                 copied = copy_worktree_includes(repo_dir, wt_dir)
                 work_dir = wt_dir
 
@@ -1212,7 +1657,8 @@ def run_swarm(
 
         pool_size = min(max(1, max_workers), len(exec_items))
         results: list[WorkerResult] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=pool_size) as pool:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=pool_size)
+        try:
             futs = [
                 pool.submit(
                     _execute_worker,
@@ -1234,6 +1680,11 @@ def run_swarm(
             ]
             for fut in futs:
                 results.append(fut.result())
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
 
         order = {spec.name: i for i, spec in enumerate(specs)}
         results.sort(key=lambda r: order.get(r.name, 999))
@@ -1629,11 +2080,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if result["ok"] else 1
 
         if args.command == "research":
-            angles_list = (
-                [a.strip() for a in args.angles.split(",") if a.strip()]
-                if args.angles
-                else None
-            )
+            angles_list: list[str] | None = None
+            if args.angles:
+                raw_angles = args.angles.strip()
+                if raw_angles.startswith("["):
+                    parsed_angles = json.loads(raw_angles)
+                    if isinstance(parsed_angles, list):
+                        angles_list = [str(a).strip() for a in parsed_angles if str(a).strip()]
+                if angles_list is None:
+                    angles_list = [a.strip() for a in raw_angles.split(",") if a.strip()]
             result = run_research(
                 topic=args.topic,
                 angles=angles_list,
@@ -1665,8 +2120,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "board":
             board = SwarmBoard(Path(args.db))
             seq_list: list[int] | None = None
-            if args.seqs:
-                seq_list = [int(tok.strip()) for tok in args.seqs.split(",") if tok.strip()]
+            if args.seqs is not None:
+                seq_list = []
+                for raw_tok in args.seqs.split(","):
+                    tok = raw_tok.strip()
+                    if not tok:
+                        continue
+                    if tok.startswith("#"):
+                        tok = tok[1:].strip()
+                    if not re.fullmatch(r"[+-]?\d+", tok):
+                        raise ValueError(f"Invalid sequence number in --seqs: {raw_tok!r}")
+                    seq_list.append(int(tok))
             messages = board.read_board(
                 since=args.since,
                 swarm_id=args.swarm_id,
@@ -1680,6 +2144,7 @@ def main(argv: list[str] | None = None) -> int:
                         "sender": m["sender"],
                         "kind": m["kind"],
                         "mentions": m["mentions"],
+                        "body_chars": len(str(m["body"])),
                         "excerpt": (
                             " ".join(str(m["body"]).split())[:97] + "..."
                             if len(" ".join(str(m["body"]).split())) > 100

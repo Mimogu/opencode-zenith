@@ -12,18 +12,25 @@ maximises F1 (precision on accepted top-1 results vs coverage), and latency.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sqlite3
 import statistics
 import sys
 import time
+import urllib.error
 import urllib.request
+from pathlib import Path
 
-DB = os.path.expanduser("~/.local/share/opencode/upgraded_memory/l2_memory.db")
+DB = os.path.expanduser(
+    os.environ.get("OPENCODE_MEMORY_DB", "~/.local/share/opencode/upgraded_memory/l2_memory.db")
+)
 OLLAMA = "http://" + os.environ.get("OLLAMA_HOST", "127.0.0.1:11434").replace("http://", "").replace("https://", "")
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
-import agy_recall as R  # noqa: E402  (PREFIXES lives there so eval and engine agree)
+_REPO_CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_CFG_DIR = os.path.expanduser(os.environ.get("OPENCODE_CONFIG_DIR") or _REPO_CFG)
+sys.path.insert(0, os.path.join(_REPO_CFG, "lib"))
+import agy_recall as R
 
 
 def _atomic_dump(path: str, data: object) -> None:
@@ -152,10 +159,11 @@ def embed(model: str, texts: list[str], kind: str, timeout: float = 300) -> list
 
 
 def corpus() -> list[tuple[str, str]]:
-    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
-    docs = [(f"F{i}", f"{t}\n{c}") for i, t, c in con.execute(
-        "SELECT id, title, content FROM facts WHERE superseded_by IS NULL AND deleted = 0")]
-    docs += [(sid[-8:], g) for sid, g in con.execute("SELECT session_id, gist FROM episodes")]
+    uri = f"{Path(DB).resolve().as_uri()}?mode=ro"
+    with contextlib.closing(sqlite3.connect(uri, uri=True)) as con:
+        docs = [(f"F{i}", f"{t}\n{c}") for i, t, c in con.execute(
+            "SELECT id, title, content FROM facts WHERE superseded_by IS NULL AND deleted = 0")]
+        docs += [(sid[-8:], g) for sid, g in con.execute("SELECT session_id, gist FROM episodes")]
     return docs
 
 
@@ -243,7 +251,7 @@ def evaluate_skills(model: str, docs) -> dict:
             per[sid] = max(per.get(sid, -1), R.dot(qv, v))
         return sorted(((c, s) for s, c in per.items()), reverse=True)
     # hubness correction, identical to skills.mjs: subtract each skill's mean similarity to neutral prompts
-    with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skill-neutral-prompts.json"), encoding="utf-8") as f:
+    with open(os.path.join(_CFG_DIR, "skill-neutral-prompts.json"), encoding="utf-8") as f:
         neutral = json.load(f)["prompts"]
     sums: dict = {}
     for q in neutral:
@@ -251,9 +259,12 @@ def evaluate_skills(model: str, docs) -> dict:
             sums[sid] = sums.get(sid, 0) + c
     bias = {sid: v / len(neutral) for sid, v in sums.items()}
     raw_best = best
-    best = lambda q: sorted(((c - bias.get(sid, 0), sid) for c, sid in raw_best(q)), reverse=True)  # noqa: E731
-    pos = [(tg, best(q)) for q, tg in SKILL_POSITIVE]
-    neg = [best(q) for q in SKILL_NEGATIVE]
+
+    def debiased_best(q):
+        return sorted(((c - bias.get(sid, 0), sid) for c, sid in raw_best(q)), reverse=True)
+
+    pos = [(tg, debiased_best(q)) for q, tg in SKILL_POSITIVE]
+    neg = [debiased_best(q) for q in SKILL_NEGATIVE]
     top1 = sum(1 for tg, r in pos if r[0][1] in tg) / len(pos)
     top3 = sum(1 for tg, r in pos if any(x[1] in tg for x in r[:3])) / len(pos)
     def prec_at(thr):
@@ -266,7 +277,7 @@ def evaluate_skills(model: str, docs) -> dict:
     return {"top1": top1, "top3": top3, "hint": hint, "hint_pr": prec_at(hint), "inject": inject,
             "inject_pr": prec_at(inject), "lead_median": statistics.median(leads) if leads else 0,
             "neg_max": max(r[0][0] for r in neg),
-            "misses": [(sorted(tg)[0], r[0][1]) for tg, r in pos if r[0][1] not in tg]}
+            "misses": [(min(tg), r[0][1]) for tg, r in pos if r[0][1] not in tg]}
 
 
 def calibration(r: dict, sk: dict | None) -> dict:
@@ -296,10 +307,18 @@ def dump_cases(path: str) -> None:
 
 def main() -> int:
     if "--dump-cases" in sys.argv:
-        dump_cases(sys.argv[sys.argv.index("--dump-cases") + 1])
+        idx = sys.argv.index("--dump-cases")
+        if idx + 1 >= len(sys.argv):
+            sys.exit("--dump-cases requires an output path")
+        dump_cases(sys.argv[idx + 1])
         return 0
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
-    out = sys.argv[sys.argv.index("--json") + 1] if "--json" in sys.argv else None
+    out = None
+    if "--json" in sys.argv:
+        j_idx = sys.argv.index("--json")
+        if j_idx + 1 >= len(sys.argv):
+            sys.exit("--json requires an output path")
+        out = sys.argv[j_idx + 1]
     if out in args:
         args.remove(out)
     models = args or [R.EMBED_MODEL]
@@ -308,7 +327,7 @@ def main() -> int:
     for m in models:
         try:
             r = evaluate(m, docs)
-        except Exception as e:  # model not pulled, Ollama down
+        except (OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as e:  # model not pulled, Ollama down
             print(f"{m}: {e}")
             continue
         results.append(r)

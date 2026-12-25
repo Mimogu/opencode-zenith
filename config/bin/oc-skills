@@ -17,6 +17,9 @@
 set -euo pipefail
 CFG="${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}"
 SKILLS_BIN="${SKILLS_BIN:-$HOME/.npm-global/bin/skills}" # pinned: npm i -g skills@<version ≥2 weeks old>
+if [ ! -x "$SKILLS_BIN" ] && command -v skills >/dev/null 2>&1; then
+	SKILLS_BIN="$(command -v skills)"
+fi
 AG="$HOME/.agents/skills"
 VAULT="${OPENCODE_VAULT_DIR:-$HOME/.agent-vault}"
 export DISABLE_TELEMETRY=1 DO_NOT_TRACK=1
@@ -63,8 +66,11 @@ scan() {
 cmd=${1:-}
 shift || true
 case "$cmd" in
-find) run find "$@" | grep -vE '^\s*$' | head -40 ;;
-list-remote) run add "$1" --list | grep -vE '^\s*[│└┌◇◆]?\s*$' | head -80 ;;
+find) { run find "$@" | grep -vE '^\s*$' || true; } | head -40 ;;
+list-remote)
+	repo=${1:?repo}
+	{ run add "$repo" --list | grep -vE '^\s*[│└┌◇◆]?\s*$' || true; } | head -80
+	;;
 add)
 	repo=${1:?repo}
 	shift
@@ -82,7 +88,7 @@ add)
 	done
 	if [ "${OC_SKILLS_AUTO:-0}" = 1 ]; then
 		# the skill is usable at once (injected this turn); routing examples follow in the background
-		setsid -f bash -c "cd '$CFG' && timeout 300 python3 tools/skill_examples.py >/dev/null 2>&1" </dev/null >/dev/null 2>&1
+		setsid -f bash -c 'cd "$1" && timeout 300 python3 tools/skill_examples.py >/dev/null 2>&1' _ "$CFG" </dev/null >/dev/null 2>&1
 	else
 		refresh_examples
 	fi
@@ -94,6 +100,6 @@ remove)
 	;;
 update) run update -g -y | tail -15; refresh_examples ;;
 check) run check | tail -20 ;;
-list) run list -g | grep -vE '^\s*$' ;;
+list) run list -g | grep -vE '^\s*$' || true ;;
 *) sed -n '2,17p' "$0"; exit 2 ;;
 esac

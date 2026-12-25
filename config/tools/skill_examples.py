@@ -16,9 +16,10 @@ import os
 import re
 import sys
 
-CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(CFG, "lib"))
-import agy_recall as R  # noqa: E402
+_REPO_CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CFG = os.path.expanduser(os.environ.get("OPENCODE_CONFIG_DIR") or _REPO_CFG)
+sys.path.insert(0, os.path.join(_REPO_CFG, "lib"))
+import agy_recall as R
 
 OUT = os.path.join(CFG, "skill-examples.json")
 DIRS = [os.path.join(CFG, "skills"), os.path.expanduser("~/.agents/skills")]
@@ -110,7 +111,7 @@ def main() -> int:
         try:
             assert m is not None
             ex = [str(x).strip() for x in json.loads(m.group(0))["examples"] if 8 <= len(str(x).strip()) <= 300][:6]
-        except Exception:  # truncated JSON: keep the complete quoted examples
+        except (AssertionError, KeyError, TypeError, ValueError):  # truncated JSON: keep the complete quoted examples
             ex = [x for x in re.findall(r'"((?:[^"\\]|\\.){8,300})"\s*[,\]]', reply or "") if x != "examples"][:6]
         if not ex:
             failed += 1

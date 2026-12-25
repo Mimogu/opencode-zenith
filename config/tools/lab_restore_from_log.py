@@ -16,25 +16,30 @@ import re
 import shutil
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, CFG)
-import oclib  # noqa: E402
-import model_lab  # noqa: E402
+_REPO_CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CFG = os.path.expanduser(os.environ.get("OPENCODE_CONFIG_DIR") or _REPO_CFG)
+for _p in (CFG, _REPO_CFG):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
+import model_lab
+import oclib
 
 LINE = re.compile(r"^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] \[model_lab\] (\S+) +(\S+) +(PASS|PART|FAIL) +(?:(\d+\.\d+) +)?(\d+(?:\.\d+)?)s +(.*)$")
 
 
 def parse(path: str) -> list[tuple]:
-    rows, now = [], datetime.now(timezone.utc)
+    if not os.path.exists(path):
+        return []
+    rows, now = [], datetime.now(UTC)
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             m = LINE.match(line.rstrip("\n"))
             if not m:
                 continue
             local, model, task, verdict, score, latency, detail = m.groups()
-            ts = datetime.strptime(local, "%Y-%m-%d %H:%M:%S").astimezone().astimezone(timezone.utc)
+            ts = datetime.strptime(local, "%Y-%m-%d %H:%M:%S").astimezone().astimezone(UTC)
             if ts > now:
                 continue
             passed = verdict == "PASS"

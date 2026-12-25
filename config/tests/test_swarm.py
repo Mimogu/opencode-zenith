@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import importlib.util
 import io
@@ -110,6 +111,48 @@ class TestSwarmBoard(unittest.TestCase):
             self.assertEqual([m["seq"] for m in payload["messages"]], [s1, s3])
             self.assertTrue(payload["messages"][0]["excerpt"].endswith("..."))
             self.assertLessEqual(len(payload["messages"][0]["excerpt"]), 100)
+
+    def test_concurrent_writers_and_progressive_read_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "concurrent.db"
+            board = zenith_swarm.SwarmBoard(db_path)
+            sid = board.create_swarm(goal="Concurrency stress", mode="code")["swarm_id"]
+
+            for idx in range(8):
+                board.register_worker(sid, name=f"w{idx}", role="coder")
+
+            def _writer(idx: int) -> list[int]:
+                wid = f"{sid}:w{idx}"
+                board.update_worker(wid, status="running")
+                seqs = [
+                    board.post_message(sid, sender=f"w{idx}", body=f"@coordinator step {k} from w{idx}")
+                    for k in range(6)
+                ]
+                board.update_worker(wid, status="done", exit_code=0, summary=f"w{idx} ok")
+                return seqs
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                batches = list(pool.map(_writer, range(8)))
+
+            all_seqs = sorted(s for b in batches for s in b)
+            self.assertEqual(all_seqs, list(range(1, 49)))
+
+            # Edge cases: limit <= 0 returns [] (never unbounded SQLite LIMIT -1),
+            # empty --seqs "" returns [], and #prefixed --seqs "#1,#48" works cleanly.
+            self.assertEqual(board.read_board(swarm_id=sid, limit=0), [])
+            self.assertEqual(board.read_board(swarm_id=sid, limit=-5), [])
+
+            buf_empty = io.StringIO()
+            with contextlib.redirect_stdout(buf_empty):
+                rc_empty = zenith_swarm.main(["board", "--db", str(db_path), "--seqs", "", "--json"])
+            self.assertEqual(rc_empty, 0)
+            self.assertEqual(json.loads(buf_empty.getvalue())["messages"], [])
+
+            buf_hash = io.StringIO()
+            with contextlib.redirect_stdout(buf_hash):
+                rc_hash = zenith_swarm.main(["board", "--db", str(db_path), "--seqs", "#1, #48", "--json"])
+            self.assertEqual(rc_hash, 0)
+            self.assertEqual([m["seq"] for m in json.loads(buf_hash.getvalue())["messages"]], [1, 48])
 
 
 class TestSwarmCodeModeWorktrees(unittest.TestCase):
@@ -325,6 +368,27 @@ class TestSwarmResearchMode(unittest.TestCase):
             self.assertIn("kind: observation", vault_text)
             self.assertIn("origin: deep-research", vault_text)
             self.assertIn("SQLite WAL Concurrency", vault_text)
+
+    def test_save_to_vault_sanitizes_windows_illegal_chars_and_reserved_stems(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_dir = Path(tmp) / "cfg"
+            cfg_dir.mkdir()
+            nasty_topic = 'C++20: <Templates> | "Pipes" / \\ ? * CON'
+            vpath = zenith_swarm.save_research_to_vault(
+                topic=nasty_topic,
+                angles=["Angle 1: colon & 'quotes'", "Angle 2: [brackets]"],
+                report_markdown="Findings body.",
+                swarm_id="swarm-test01",
+                config_dir=cfg_dir,
+            )
+            self.assertTrue(vpath.exists())
+            for illegal in '<>:"/\\|?*':
+                self.assertNotIn(illegal, vpath.name)
+            text = vpath.read_text(encoding="utf-8")
+            self.assertIn('"C++20: <Templates> | \\"Pipes\\" / \\\\ ? * CON"', text)
+
+            # Reserved stem alone ("CON") must not yield a bare reserved slug
+            self.assertEqual(zenith_swarm._slugify("CON"), "note-con")
 
 
 class TestCrossPlatformAndCLI(unittest.TestCase):

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # zenith-doctor - health check for OpenCode Zenith installation
 set -euo pipefail
-DB="${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}"
+DB="${OPENCODE_DB:-${OPENCODE_DB_PATH:-$HOME/.local/share/opencode/opencode.db}}"
 CFG="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
 echo "=== OpenCode Zenith Doctor ==="
 echo ""
@@ -10,7 +10,7 @@ echo "-- Config directory --"
 [[ -f "$CFG/opencode.json" ]] && echo "  opencode.json: exists" || echo "  opencode.json: MISSING (using template?)"
 [[ -f "$CFG/ladders.json" ]] && echo "  ladders.json: exists" || echo "  ladders.json: MISSING"
 if [[ -f "$CFG/zenith-config.json" && -f "$CFG/lib/zenith-config.mjs" ]]; then
-  bun -e 'const {loadZenithConfig}=await import(process.argv[1]); const cfg=loadZenithConfig(); if (!cfg.version) throw Error("Invalid routing policy"); console.log("  Routing profile:",cfg.routingProfile)' "$CFG/lib/zenith-config.mjs"
+  OPENCODE_CONFIG_DIR="$CFG" bun -e 'const {loadZenithConfig}=await import(process.argv[1]); const cfg=loadZenithConfig(); if (!cfg.version) throw Error("Invalid routing policy"); console.log("  Routing profile:",cfg.routingProfile)' "$CFG/lib/zenith-config.mjs"
 else
   echo "  Routing policy missing: automated model routes blocked" >&2
   exit 1
@@ -23,6 +23,7 @@ echo "-- Plugins --"
 PLUGINS="$CFG/plugins"
 if [[ -d "$PLUGINS" ]]; then
   for p in "$PLUGINS"/*/; do
+    [[ -d "$p" ]] || continue
     name=$(basename "$p")
     [[ -f "$p/index.js" || -f "$p/index.ts" || -f "$p/index.mjs" ]] && echo "  $name: entrypoint present" || echo "  $name: directory only"
   done

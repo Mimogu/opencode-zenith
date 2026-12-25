@@ -11,14 +11,31 @@ settings, scene contents, `godot --check-only` on every script and a headless im
 records whether the skill was loaded, tool calls, web fetches and minutes, from OpenCode's own database.
 Results: <out>/results.json and <out>/results.md (default out: ~/Videos/skill-tests/godot-bench/<time>).
 """
-import json, os, re, sqlite3, subprocess, sys, time
+import contextlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 HOME = Path.home()
 GODOT = os.environ.get("GODOT", "godot")
-DB = HOME / ".local/share/opencode/opencode.db"
-LOG = HOME / ".config/opencode/context-engine.log"
-OPENCODE = str(HOME / ".local/bin/opencode")
+DB = Path(
+    os.environ.get("OPENCODE_DB")
+    or os.environ.get("OPENCODE_DB_PATH")
+    or (HOME / ".local/share/opencode/opencode.db")
+).expanduser()
+_CFG_DIR = Path(os.environ.get("OPENCODE_CONFIG_DIR") or (HOME / ".config/opencode")).expanduser()
+LOG = _CFG_DIR / "context-engine.log"
+OPENCODE = (
+    "/usr/share/opencode/opencode-cli"
+    if os.path.isfile("/usr/share/opencode/opencode-cli") and os.access("/usr/share/opencode/opencode-cli", os.X_OK)
+    else (shutil.which("opencode") or str(HOME / ".local/bin/opencode"))
+)
 TIMEOUT = int(os.environ.get("BENCH_TIMEOUT", "1500"))
 
 PROJECT = """; Engine configuration file.
@@ -33,30 +50,50 @@ config/features=PackedStringArray("4.7")
 MAIN = '[gd_scene format=3]\n\n[node name="Main" type="Node3D"]\n'
 
 JOBS = {
-    "effekseer": ("godot-effekseer",
-        "@godot-effekseer This is a Godot 4.7 project. Install Effekseer into it and enable its plugin. Add res://vfx.gd "
-        "(extends Node) with func spawn_vfx(effect: EffekseerEffect, at: Vector3) that plays the effect once at that "
-        "position and frees the emitter when it finishes. Make sure the project loads without errors."),
-    "jolt": ("godot-jolt-physics",
-        "@godot-jolt-physics This is a Godot 4.7 project. Switch it to Jolt physics and add res://player.gd for a "
-        "CharacterBody3D player with gravity, jumping and floor snapping that works on slopes. Make sure the script has no errors."),
-    "navigation": ("godot-navigation-recast",
-        "@godot-navigation-recast This is a Godot 4.7 project. Add res://enemy.gd for a CharacterBody3D enemy that chases a "
-        "target Node3D using NavigationAgent3D, and res://nav_level.tscn with a NavigationRegion3D (with a NavigationMesh) "
-        "over a floor, the enemy and a target. Make sure the scripts have no errors and the scene loads."),
-    "terrain3d": ("godot-terrain3d",
-        "@godot-terrain3d This is a Godot 4.7 project. Install Terrain3D and enable its plugin. Create res://world.tscn with a "
-        "Terrain3D node whose data directory is res://terrain_data, and res://terrain_probe.gd that prints the terrain height "
-        "at x=0, z=0 when the scene starts. Make sure the project loads without errors."),
-    "voxel": ("godot-voxel-tools",
-        "@godot-voxel-tools This is a Godot 4.7 project. Install the Voxel Tools extension and create res://voxel_world.tscn "
-        "with a VoxelTerrain that uses a blocky mesher and a noise-based generator, plus a VoxelViewer, so a block world "
-        "appears around the viewer. Make sure the project loads without errors."),
+    "effekseer": (
+        "godot-effekseer",
+        (
+            "@godot-effekseer This is a Godot 4.7 project. Install Effekseer into it and enable its plugin. Add res://vfx.gd "
+            "(extends Node) with func spawn_vfx(effect: EffekseerEffect, at: Vector3) that plays the effect once at that "
+            "position and frees the emitter when it finishes. Make sure the project loads without errors."
+        ),
+    ),
+    "jolt": (
+        "godot-jolt-physics",
+        (
+            "@godot-jolt-physics This is a Godot 4.7 project. Switch it to Jolt physics and add res://player.gd for a "
+            "CharacterBody3D player with gravity, jumping and floor snapping that works on slopes. Make sure the script has no errors."
+        ),
+    ),
+    "navigation": (
+        "godot-navigation-recast",
+        (
+            "@godot-navigation-recast This is a Godot 4.7 project. Add res://enemy.gd for a CharacterBody3D enemy that chases a "
+            "target Node3D using NavigationAgent3D, and res://nav_level.tscn with a NavigationRegion3D (with a NavigationMesh) "
+            "over a floor, the enemy and a target. Make sure the scripts have no errors and the scene loads."
+        ),
+    ),
+    "terrain3d": (
+        "godot-terrain3d",
+        (
+            "@godot-terrain3d This is a Godot 4.7 project. Install Terrain3D and enable its plugin. Create res://world.tscn with a "
+            "Terrain3D node whose data directory is res://terrain_data, and res://terrain_probe.gd that prints the terrain height "
+            "at x=0, z=0 when the scene starts. Make sure the project loads without errors."
+        ),
+    ),
+    "voxel": (
+        "godot-voxel-tools",
+        (
+            "@godot-voxel-tools This is a Godot 4.7 project. Install the Voxel Tools extension and create res://voxel_world.tscn "
+            "with a VoxelTerrain that uses a blocky mesher and a noise-based generator, plus a VoxelViewer, so a block world "
+            "appears around the viewer. Make sure the project loads without errors."
+        ),
+    ),
 }
 
 def sh(cmd, cwd=None, timeout=300):
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
         return r.returncode, (r.stdout or "") + (r.stderr or "")
     except subprocess.TimeoutExpired:
         return 124, "timeout"
@@ -152,23 +189,23 @@ def session_stats(title: str, skill: str, since: float) -> dict:
     st = {"skill_loaded": False, "tools": 0, "webfetch": 0}
     if not DB.exists():
         return st
-    db = sqlite3.connect(str(DB))
-    row = db.execute("select id from session_v2 where title=? order by rowid desc limit 1", (title,)).fetchone()
-    if not row:
-        return st
-    sid = row[0]
-    for (d,) in db.execute("select data from session_part where session_id=?", (sid,)):
-        try:
-            p = json.loads(d)
-        except Exception:
-            continue
-        if p.get("type") == "tool":
-            n = p.get("tool") or p.get("name")
-            st["tools"] += 1
-            if n == "webfetch":
-                st["webfetch"] += 1
-            if n == "skill" and skill in json.dumps(p.get("state", {}).get("input", {})):
-                st["skill_loaded"] = True
+    with contextlib.closing(sqlite3.connect(f"{DB.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        row = db.execute("select id from session_v2 where title=? order by rowid desc limit 1", (title,)).fetchone()
+        if not row:
+            return st
+        sid = row[0]
+        for (d,) in db.execute("select data from session_part where session_id=?", (sid,)):
+            try:
+                p = json.loads(d)
+            except (TypeError, ValueError):
+                continue
+            if p.get("type") == "tool":
+                n = p.get("tool") or p.get("name")
+                st["tools"] += 1
+                if n == "webfetch":
+                    st["webfetch"] += 1
+                if n == "skill" and skill in json.dumps(p.get("state", {}).get("input", {})):
+                    st["skill_loaded"] = True
     try:
         for line in LOG.read_text(errors="replace").splitlines()[-4000:]:
             if sid in line and f"+{skill}(" in line:
@@ -184,10 +221,21 @@ def run_job(job: str, out: Path) -> dict:
     new_project(d)
     title = f"bench-{job}-{int(time.time())}"
     env = dict(os.environ)
+    d_str = str(d.resolve())
+    env["PWD"] = d_str
+    env["OLDPWD"] = d_str
     t0 = time.time()
     try:
-        r = subprocess.run([OPENCODE, "run", "--standalone", "--archived", "--title", title, prompt], cwd=d, env=env,
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TIMEOUT)
+        r = subprocess.run(
+            [OPENCODE, "run", "--standalone", "--archived", "--title", title, prompt],
+            cwd=d,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+            check=False,
+        )
         rc, reply = r.returncode, r.stdout + r.stderr
     except subprocess.TimeoutExpired as e:
         rc, reply = 124, (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")

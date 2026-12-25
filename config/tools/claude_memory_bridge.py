@@ -19,11 +19,18 @@ import os
 import re
 import sys
 
-CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(CFG, "lib"))
-from agy_memory_engine import AGYMemoryEngine, VOLATILE_RE, is_secret  # noqa: E402
+_REPO_CFG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CFG = os.path.expanduser(os.environ.get("OPENCODE_CONFIG_DIR") or _REPO_CFG)
+for _lib in (os.path.join(CFG, "lib"), os.path.join(_REPO_CFG, "lib")):
+    if os.path.isdir(_lib) and _lib not in sys.path:
+        sys.path.insert(0, _lib)
+from agy_memory_engine import VOLATILE_RE, AGYMemoryEngine, is_secret
 
-DATA_DIR = os.path.expanduser("~/.local/share/opencode/upgraded_memory")
+DATA_DIR = (
+    os.path.dirname(os.path.abspath(os.path.expanduser(os.environ["OPENCODE_MEMORY_DB"])))
+    if os.environ.get("OPENCODE_MEMORY_DB")
+    else os.path.expanduser("~/.local/share/opencode/upgraded_memory")
+)
 STATE = os.path.join(CFG, "state", "claude-memory-bridge.json")
 SOURCES = os.path.expanduser("~/.claude/projects/*/memory/*.md")
 MAX_CONTENT = 700
@@ -32,7 +39,7 @@ MAX_CONTENT = 700
 def parse(path: str) -> dict | None:
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?", text, re.S)
+    m = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n?", text, re.DOTALL)
     if not m:
         return None
     fm, body = m.group(1), text[m.end():]
@@ -78,7 +85,7 @@ def main() -> int:
     try:
         with open(STATE, encoding="utf-8") as f:
             state = json.load(f)
-    except Exception:
+    except (OSError, ValueError):
         state = {}
     eng = AGYMemoryEngine(DATA_DIR)
     seen, report = set(), []
