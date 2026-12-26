@@ -9,7 +9,7 @@ Welcome to the plain-English walkthrough for OpenCode Zenith's most powerful wor
 4. [Making OpenCode Learn From Itself with `zenith-evolve` (`/evolve`)](#4-making-opencode-learn-from-itself-with-zenith-evolve-evolve)
 5. [Interactive Swarms with `zenith-swarm` (`/swarm`)](#5-interactive-swarms-with-zenith-swarm-swarm)
 6. [Parallel Deep Research with `/deep-research` and Obsidian Vault](#6-parallel-deep-research-with-deep-research-and-obsidian-vault)
-7. [Dynamic Self-Healing Engine](#7-dynamic-self-healing-engine)
+7. [Dynamic Self-Healing, Context Lifecycle & Verification](#7-dynamic-self-healing-context-lifecycle--verification)
 8. [Troubleshooting & Kill-Switches](#8-troubleshooting--kill-switches)
 9. [Installing, Updating & Provider Auto-Detection](#9-installing-updating--provider-auto-detection)
 
@@ -118,14 +118,21 @@ zenith-loop run \
   --max-tasks 5 \
   --max-retries 3 \
   --sandbox
+
+# Optional: seed the first fresh iteration from a zenith.handoff.v2 YAML snapshot
+zenith-loop run \
+  --dir /path/to/your-repo \
+  --max-tasks 5 \
+  --handoff .zenith/handoffs/latest.yaml
 ```
 
-### How Deterministic Test Gating Works
+### How Deterministic Test Gating & Handoff Rollover Work
 1. `zenith-loop` picks the first feature where `"passes": false`.
-2. It launches a **brand-new `opencode run --archived --format json` session** (wrapped in Bubblewrap `bwrap` when `--sandbox` is set, isolating the worker to your repo and masking `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.netrc` and `~/.git-credentials`; if `bwrap` is missing or user namespaces are blocked, as on Windows, it runs unsandboxed and says so).
-3. After the worker finishes, `zenith-loop` runs your exact `verify_cmd` itself — it **never trusts the AI's claim that tests passed**.
-4. **Exit code `0`:** Marks `"passes": true`, records the commit, logs to `.zenith-loop/progress.md`, and moves to the next feature in a fresh session.
-5. **Non-zero exit:** Captures `last_error` and retries up to `--max-retries` (default `3`), feeding the exact failure output into the next fresh session.
+2. If `--handoff <path>` is passed (or `.zenith/handoffs/latest.yaml` exists from a prior iteration), it injects that `zenith.handoff.v2` YAML snapshot into the fresh worker prompt so invariants, git state, and dead-ends carry over cleanly.
+3. It launches a **brand-new `opencode run --archived --format json` session** (wrapped in Bubblewrap `bwrap` when `--sandbox` is set, isolating the worker to your repo and masking `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`, `~/.netrc` and `~/.git-credentials`; if `bwrap` is missing or user namespaces are blocked, as on Windows, it runs unsandboxed and says so).
+4. After the worker finishes, `zenith-loop` runs your exact `verify_cmd` itself — it **never trusts the AI's claim that tests passed**.
+5. **Exit code `0`:** Marks `"passes": true`, records the commit, writes a fresh `zenith.handoff.v2` snapshot to `.zenith/handoffs/latest.yaml`, logs to `.zenith-loop/progress.md`, and moves to the next feature in a fresh session.
+6. **Non-zero exit:** Captures `last_error`, writes an updated `zenith.handoff.v2` snapshot with the failure trace, and retries up to `--max-retries` (default `3`) in the next fresh session.
 
 ---
 
@@ -319,29 +326,45 @@ zenith-dream --import             # Import into l2_memory.db
 
 ---
 
-## 7. Dynamic Self-Healing Engine
+## 7. Dynamic Self-Healing, Context Lifecycle & Verification
 
-Different AI providers speak slightly different streaming protocols, accept different optional tuning parameters, and think at very different speeds. Zenith adapts to every model and future provider **dynamically at runtime** — without brittle hardcoded model lists or unnecessary downgrades:
+Different AI providers speak slightly different streaming protocols, expose different context windows (from 128k to 1M+ tokens), accept different optional tuning parameters, and think at very different speeds. Zenith adapts dynamically at runtime — protecting your context window, surviving mid-session model cliffs without losing state, and verifying work mechanically:
 
-### 1. Protocol-Agnostic SSE Progress & Adaptive Reasoning Stall Budgets
-- **Universal stream progress detection (`isStreamProgress` + `watchStream`):** Recognizes live token/thought/tool chunks across **OpenAI Chat**, **OpenAI Responses API** (`response.*`, `output_text`), **Anthropic** (`content_block_*`, `thinking_delta`, `input_json_delta`), **Google Gemini / Google AI Plan** (`candidates`, `parts`, `thought`, `functionCall`, `finishReason`, `usageMetadata`), **Ollama NDJSON**, and **unknown future JSON SSE payloads** (handling split multi-chunk UTF-8 boundaries cleanly) while rejecting dead `: keepalive` comments, empty delta frames, and `event: ping` / `keepalive` / `heartbeat` heartbeats.
-- **Adaptive stall budgets (`stallMsForModel`):** Paid, OAuth-plan, and frontier reasoning models (`google-ai-plan/*`, `anthropic/*`, `openai/*`, `opencode-go/*`) receive **`360s`**, free/gateway reasoning models receive **`240s`**, and fast non-reasoning models receive **`120s`** (overridable via `OPENCODE_STALL_MS`).
-- **Same-model blip retry & capped-free protection:** Transient stalls or network blips on strong/paid models retry the **same model once** before failing over, and capped `opencode/*-free` models are automatically skipped across all failover paths whenever OpenCode Go or the free-tier cap is active.
+### 1. 3-Tier Context Lifecycle (T0–T4) & Unified `zenith.handoff.v2` Bridge
+Zenith measures real provider-reported `input + cache_read` tokens (falling back to a code-safe `3.2 chars/token` heuristic) against **dual-ceiling thresholds** (percentage of context window `W` capped by an absolute ceiling) so long sessions stay crisp and KV-cache friendly:
 
-### 2. Automatic `Unknown parameter` Learning & Stripping
-- Whenever a provider rejects an optional request parameter (`Unknown parameter 'reasoningEffort'`, `Unrecognized request argument`, `Extra inputs are not permitted`, `Unsupported/Invalid parameter`), Zenith atomically records that parameter under both the provider and `provider/model` in **`~/.config/opencode/state/unsupported-params.json`**.
-- `auto-failover` immediately retries the **same model** (`0 ms` delay, zero cooldown, zero downgrade to a weaker model), strips the learned parameter (and camelCase/snake_case wire aliases) in flight, and `effort-router` omits it automatically on all future turns.
-- Core wire-envelope keys (`model`, `messages`, `contents`, `system`, `instructions`, `prompt`, `input`, `tools`, `stream`) are protected and can never be blacklisted by transient schema errors.
+| Tier | Trigger | What Zenith Does |
+| :--- | :--- | :--- |
+| **T0 (Disk Offload)** | Tool output `> 32 KB` (`tool-output.mjs`) | Writes full output to `.zenith/tool-outputs/<sha256>.log` and replaces inline text with `40` head lines + `40` tail lines + offload pointer (`read`/`grep` on demand). |
+| **T1 (Batch Mask)** | `min(45% W, 100k)` | Cache-aligned observation masking (`prune.mjs`) trims stale tool outputs and superseded notices in step chunks so prompt caches keep hitting. |
+| **T2 (Anchored Compaction)** | `min(68% W, 175k)` *(or `110k` in `failoverSafeMode`)* | Compacts with live `git` ground truth (`branch`, `HEAD`, `git status --short`, `git diff --stat`), dead-ends, loaded skills, and recalled facts (`buildCompactionAnchor`). |
+| **T3 (Clean-Boundary Rollover)** | `2` compactions **or** `min(80% W, 190k)` | Writes a secret-scrubbed **`≤ 3 KB` `zenith.handoff.v2` YAML** snapshot to `.zenith/handoffs/<sessionID>.yaml` and `.zenith/handoffs/latest.yaml`, then prompts you to start a fresh session with **`/handoff`**. |
+| **T4 (Emergency Valve)** | `min(90% W, 240k)` *(or `≥ 90%` utilization)* | Aggressive emergency pruning + rollover latch to prevent hard overflow loops. |
 
-### 3. Post-Compaction Active-Context `sessionTokens` Measurement
-- Long sessions can accumulate millions of historical tokens across multiple compactions while keeping only ~80k tokens in the active window.
-- `sessionTokens()` measures strictly the **post-compaction active context window** (the latest completed assistant step's `input + cache.read + cache.write + output` after the latest completed compaction boundary, or the compaction summary + trailing estimate) — preventing false pre-switch compaction cascades.
+- **Interactive rollover (`/handoff`):** Open a fresh OpenCode session and type `/handoff` (or `/handoff <session_id>`). Zenith reads `.zenith/handoffs/latest.yaml`, verifies live `git status` & `git diff --stat`, restores `invariants` (including `[downgrade_guard]` if the session downgraded) and `dead_ends`, and picks up immediately.
+- **Autonomous rollover (`zenith-loop --handoff`):** Pass `--handoff .zenith/handoffs/latest.yaml` to `zenith-loop run` to seed the first fresh worker from an interactive rollover snapshot; each loop iteration also writes an updated `zenith.handoff.v2` file for the next worker.
 
-### 4. Dynamic Capability-Aware Sentinel Latency Thresholds
-- Every 60 seconds, `sentinel.py` evaluates model latency with `slow_threshold_s()` instead of a flat cutoff:
-  - **Paid / OAuth-plan / Subscription primary models:** **Exempt from latency benching (`None`)** — deep thinking (`21s`, `47s`, `120s+` per step) never benches your chosen frontier model; failover triggers only on real errors or quota exhaustion, and passive ledger recovery clears expired cooldowns as soon as a real turn succeeds.
-  - **Free / Gateway reasoning models:** `max(90s, 2.5 × historical_baseline)`.
-  - **Fast non-reasoning free models:** `max(25s, 2.5 × historical_baseline)`.
+### 2. Window-Aware Failover & 1M→128k Cliff Waterfall
+When a 1M-context primary model hits a quota wall or error mid-session, dropping blindly into a 128k fallback would crash with immediate context overflow. `auto-failover` handles the cliff cleanly with **zero extra LLM calls**:
+- **Window-aware ladder selection:** Picks the first healthy candidate whose `contextWindow × 0.70 >= activeTokens` (falling back to the largest-window candidate when none fit).
+- **3-stage zero-LLM failover compression (`prepareFailoverPayload`):** Evaluated against `targetSafeBudget = max(4000, floor(0.75 × targetWindow) - maxOutputReserve)`:
+  - **Stage 0 (`dispatch`):** Fits inside `targetSafeBudget` — dispatched untouched.
+  - **Stage 1 (`masked`, `< 5 ms`):** Strips reasoning blocks and `thoughtSignature`/`thought_signature`/`providerMetadata`, and masks tool outputs older than the last 2 turns (`[omitted: <tool>(<target>) <bytes>B]`).
+  - **Stage 2 (`clean_room`, `< 6k` tokens):** Emergency zero-LLM clean-room reset emitting a `zenith.handoff.v2` header (`≤ 18,000` chars) with verified modified/inspected files, commands, dead-ends, git summary, and the last 2 exchanges.
+- **Same-provider + `thoughtSignature` reasoning sanitization:** `sanitizeForeignReasoning()` strips foreign `reasoning` blocks and provider-bound `thoughtSignature` / `thought_signature` / `providerMetadata` fields whenever `msgModel !== curModel` (even within the same provider), preventing `400 thought_signature` rejections.
+- **Anti-loop compaction circuit breaker (`mayCompact`):** Caps compactions at `2` per `10 min`, requires at least `5` turns or `25,000` new tokens between non-overflow compactions, and halts compaction loops automatically if a compaction still leaves `≥ 70%` of `targetWindow`.
+
+### 3. Protocol-Agnostic SSE Progress, Adaptive Stall Budgets & Param Self-Healing
+- **Universal stream progress detection (`isStreamProgress` + `watchStream`):** Recognizes live token/thought/tool chunks across **OpenAI Chat**, **OpenAI Responses API** (`response.*`, `output_text`), **Anthropic** (`content_block_*`, `thinking_delta`, `input_json_delta`), **Google Gemini / Google AI Plan** (`candidates`, `parts`, `thought`, `functionCall`, `finishReason`, `usageMetadata`), **Ollama NDJSON**, and **unknown future JSON SSE payloads** while rejecting dead `: keepalive` comments, empty deltas, and `ping`/`heartbeat` frames.
+- **Adaptive stall budgets (`stallMsForModel`):** Paid/OAuth-plan/frontier reasoning models receive **`360s`**, free/gateway reasoning models receive **`240s`**, and fast non-reasoning models receive **`120s`** (overridable via `OPENCODE_STALL_MS`). Transient blips on strong/paid models retry the **same model once** before failing over, and capped `opencode/*-free` models are skipped whenever OpenCode Go or the free cap is active.
+- **Automatic `Unknown parameter` learning & stripping:** Rejected optional parameters (`Unknown parameter`, `Unrecognized request argument`, `Extra inputs are not permitted`, `Unsupported/Invalid parameter`) are recorded atomically in **`~/.config/opencode/state/unsupported-params.json`**, stripped in flight and via `effort-router`, and retried immediately on the same model (`0 ms` delay, zero downgrade). Core wire-envelope keys (`model`, `messages`, `contents`, `system`, `instructions`, `prompt`, `input`, `tools`, `stream`) are protected.
+- **Post-compaction `sessionTokens` & dynamic `sentinel.py` latency thresholds:** `sessionTokens()` measures strictly the active post-compaction window, and `sentinel.py` exempts paid/OAuth-plan primary models from slow-step benching (`None`), using `max(90s, 2.5 × baseline)` for free/gateway reasoning models and `max(25s, 2.5 × baseline)` for fast non-reasoning free models.
+
+### 4. Evidence-First Verification & Guardrails
+- **Always verify `omniroute/*` combos & downgraded sessions:** `verify-claims` never blindly skips `omniroute/*` proxy/combo routes or any session that suffered a mid-session capability/window downgrade (which also receives a `[downgrade_guard]` invariant). Only truly frontier non-downgraded paid/strong models skip LLM outcome review automatically.
+- **Zero-cost deterministic stub detector (`detectIntroducedStubs`):** When the assistant claims completion (`done`, `completed`, `implemented`, `fixed`, `ready`, `finished`, `all set`), Zenith inspects newly added `git diff` lines (or untracked edited files, ignoring test/mock files and HTML `placeholder=` attributes) for `todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `raise NotImplementedError`, `throw new Error("not implemented")`, `// TODO: implement`, and `# TODO: implement` — catching incomplete work with zero LLM calls.
+- **Mandatory GUI visual verification (`[GUARDRAIL]`):** The `gui-visual-verify` playbook (and `change-code` checklist) requires launching the real app for any GUI/frontend change (GTK, egui, WebKit, QML, QuickShell, Tauri, Electron, ImGui, Qt, web UI), capturing a screenshot (`grim`/`hyprctl` or headless), and inspecting it with `bin/see` for clipping, overlap, and alignment before claiming done.
+- **Cross-family `verifier` & `code-reviewer` routing:** Both `verifier` and `code-reviewer` default to `omniroute/omni-review` with evidence-first rules (never trusting builder summaries, auditing diffs for stubs, and requiring GUI visual verification).
 
 ---
 
@@ -443,4 +466,4 @@ Re-running `./install.sh` (Linux) or `windows\install.bat` (Windows) is the supp
 ### Windows Notes
 - Shims live in `%USERPROFILE%\.config\opencode\bin` (added to your user PATH): `opencode.cmd`, `zenith-dream|loop|race|evolve|swarm.cmd`, and one `.cmd` per `config/bin` tool (Python tools run with your Python; bash tools through Git Bash).
 - Scheduled tasks replace the Linux timers: **OpenCode Model Lab** (daily 04:00), **OpenCode Dream** (every 6 h), **OpenCode Evolve** (Sunday 05:00).
-- `uninstall.bat -y` (or `ZENITH_YES=1`) answers yes to every prompt and also removes the `bin` folder from your PATH.
+- `windows\uninstall.bat -y` (or `ZENITH_YES=1`) answers yes to every prompt and also removes the `bin` folder from your PATH.

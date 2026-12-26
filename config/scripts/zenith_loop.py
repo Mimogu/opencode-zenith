@@ -13,6 +13,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -29,6 +30,23 @@ STATE_DIR_NAME = ".zenith-loop"
 FEATURE_LIST_NAME = "feature_list.json"
 INIT_SCRIPT_NAME = "init.sh"
 PROGRESS_LOG_NAME = "progress.md"
+
+HANDOFF_DIR_REL = Path(".zenith") / "handoffs"
+HANDOFF_LATEST_NAME = "latest.yaml"
+HANDOFF_SCHEMA = "zenith.handoff.v2"
+HANDOFF_PROMPT_MAX_CHARS = 3500
+HANDOFF_YAML_MAX_BYTES = 3072
+
+_HANDOFF_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"-----BEGIN[ A-Z]*PRIVATE KEY-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE KEY-----|$)"),
+    re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{16,}"),
+    re.compile(r"\b(?:fal_sk|hf|ghp|gho|ghs|github_pat|glpat|xox[abpr]|AIza|nvapi|gsk|xai)[_-][A-Za-z0-9_:\-]{16,}"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9_\-.=+/]{16,}"),
+)
+_HANDOFF_SECRET_ASSIGN = re.compile(
+    r"(?i)\b([A-Z0-9_]*(?:API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|AUTHORIZATION))(\s*[:=]\s*)([\"']?)[^\s\"']{8,}\3"
+)
 
 DEFAULT_INIT_SH = """#!/usr/bin/env bash
 set -euo pipefail
@@ -186,13 +204,12 @@ def utc_now_iso() -> str:
     return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def atomic_write_json(path: Path, data: Any) -> None:
+def atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-            f.write("\n")
+            f.write(text)
         for attempt in range(4):
             try:
                 os.replace(tmp_name, path)
@@ -205,6 +222,310 @@ def atomic_write_json(path: Path, data: Any) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp_name)
         raise
+
+
+def atomic_write_json(path: Path, data: Any) -> None:
+    atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+
+
+def scrub_handoff_secrets(text: str) -> str:
+    """Redact credentials, tokens, and private keys from handoff text."""
+    out = str(text or "")
+    for pat in _HANDOFF_SECRET_PATTERNS:
+        if pat.groups:
+            out = pat.sub(r"\1 [REDACTED]", out)
+        else:
+            out = pat.sub("[REDACTED]", out)
+    out = _HANDOFF_SECRET_ASSIGN.sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", out)
+    return out
+
+
+def _cap_text(text: str, max_chars: int, suffix: str = "\n... [truncated]") -> str:
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= len(suffix):
+        return text[:max_chars]
+    return text[: max_chars - len(suffix)].rstrip() + suffix
+
+
+def load_handoff_context(
+    repo_dir: Path,
+    handoff_path: Path | None = None,
+    max_chars: int = HANDOFF_PROMPT_MAX_CHARS,
+) -> str | None:
+    """Load, secret-scrub, and size-cap zenith.handoff.v2 context if present."""
+    if handoff_path is not None:
+        target = handoff_path if handoff_path.is_absolute() else (repo_dir / handoff_path)
+    else:
+        target = repo_dir / HANDOFF_DIR_REL / HANDOFF_LATEST_NAME
+    if not target.is_file():
+        return None
+    try:
+        raw = target.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    scrubbed = scrub_handoff_secrets(raw)
+    return _cap_text(scrubbed, max_chars)
+
+
+def capture_git_ground_truth(repo_dir: Path, timeout: int = 5) -> dict[str, str]:
+    """Capture concise live git ground truth without raising on non-git dirs or errors."""
+    empty = {"branch": "", "head": "", "status_short": "", "diff_stat": ""}
+    if not is_git_repo(repo_dir):
+        return empty
+
+    def _run_git(args: list[str], *, strip_leading: bool = True) -> str:
+        try:
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=str(repo_dir),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return ""
+            return proc.stdout.strip() if strip_leading else proc.stdout.rstrip("\r\n")
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    branch = _run_git(["rev-parse", "--abbrev-ref", "HEAD"])
+    if not branch or branch == "HEAD":
+        sym = _run_git(["symbolic-ref", "--short", "HEAD"])
+        if sym:
+            branch = sym
+    head = _run_git(["rev-parse", "--short", "HEAD"])
+    status_short = _run_git(["status", "--short"], strip_leading=False)
+    diff_stat = _run_git(["diff", "--stat"], strip_leading=False)
+    return {
+        "branch": branch,
+        "head": head,
+        "status_short": status_short,
+        "diff_stat": diff_stat,
+    }
+
+
+def _clean_yaml_text(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
+
+
+def _yaml_field(key: str, value: str | None, indent: int = 0) -> list[str]:
+    pad = " " * indent
+    if value is None:
+        return [f"{pad}{key}: null"]
+    cleaned = _clean_yaml_text(value)
+    if not cleaned:
+        return [f'{pad}{key}: ""']
+    if "\n" in cleaned:
+        lines = [f"{pad}{key}: |-2"]
+        lines.extend(f"{pad}  {ln}" for ln in cleaned.split("\n"))
+        return lines
+    return [f"{pad}{key}: {json.dumps(cleaned, ensure_ascii=False)}"]
+
+
+def _yaml_list(key: str, items: list[str], indent: int = 0) -> list[str]:
+    pad = " " * indent
+    if not items:
+        return [f"{pad}{key}: []"]
+    lines = [f"{pad}{key}:"]
+    for item in items:
+        cleaned = _clean_yaml_text(item).replace("\n", " ").strip()
+        lines.append(f"{pad}  - {json.dumps(cleaned, ensure_ascii=False)}")
+    return lines
+
+
+def render_handoff_v2_yaml(
+    *,
+    timestamp: str,
+    iteration: int,
+    git_info: dict[str, str],
+    completed_features: list[str],
+    next_feature: dict[str, Any] | None,
+    last_error: str | None,
+    invariants: list[str],
+    max_bytes: int = HANDOFF_YAML_MAX_BYTES,
+) -> str:
+    """Serialize a zenith.handoff.v2 YAML document using pure stdlib, capped at <= max_bytes."""
+    scrubbed_git = {k: scrub_handoff_secrets(str(git_info.get(k, ""))) for k in ("branch", "head", "status_short", "diff_stat")}
+    scrubbed_completed = [scrub_handoff_secrets(c)[:120] for c in completed_features]
+    scrubbed_invariants = [scrub_handoff_secrets(inv)[:200] for inv in invariants]
+    scrubbed_error = scrub_handoff_secrets(last_error) if last_error else None
+
+    def _build(
+        err_cap: int,
+        diff_cap: int,
+        status_cap: int,
+        max_completed: int,
+        max_invariants: int,
+    ) -> str:
+        lines: list[str] = [
+            f"schema: {HANDOFF_SCHEMA}",
+            *_yaml_field("timestamp", timestamp),
+            f"iteration: {int(iteration)}",
+            "git:",
+            *_yaml_field("branch", _cap_text(scrubbed_git["branch"], 120, "..."), indent=2),
+            *_yaml_field("head", _cap_text(scrubbed_git["head"], 40, ""), indent=2),
+            *_yaml_field(
+                "status_short",
+                _cap_text(scrubbed_git["status_short"], status_cap, "\n..."),
+                indent=2,
+            ),
+            *_yaml_field(
+                "diff_stat",
+                _cap_text(scrubbed_git["diff_stat"], diff_cap, "\n..."),
+                indent=2,
+            ),
+        ]
+
+        comp_slice = scrubbed_completed[-max_completed:] if max_completed > 0 else []
+        if len(scrubbed_completed) > len(comp_slice) and comp_slice:
+            omitted = len(scrubbed_completed) - len(comp_slice)
+            comp_slice = [f"... (+{omitted} earlier completed)", *comp_slice]
+        lines.extend(_yaml_list("completed_features", comp_slice))
+
+        if next_feature is None:
+            lines.append("next_feature: null")
+        else:
+            lines.append("next_feature:")
+            lines.extend(
+                _yaml_field("id", scrub_handoff_secrets(str(next_feature.get("id") or ""))[:40], indent=2)
+            )
+            lines.extend(
+                _yaml_field("title", scrub_handoff_secrets(str(next_feature.get("title") or ""))[:120], indent=2)
+            )
+            lines.extend(
+                _yaml_field(
+                    "verify_cmd",
+                    scrub_handoff_secrets(str(next_feature.get("verify_cmd") or ""))[:160],
+                    indent=2,
+                )
+            )
+            lines.append(f"  attempts: {int(next_feature.get('attempts', 0))}")
+
+        err_val = _cap_text(scrubbed_error, err_cap, "\n...") if scrubbed_error else None
+        lines.extend(_yaml_field("last_error", err_val))
+        lines.extend(_yaml_list("invariants", scrubbed_invariants[:max_invariants]))
+        return "\n".join(lines) + "\n"
+
+    budgets = (
+        (800, 500, 400, 20, 8),
+        (450, 300, 250, 12, 6),
+        (250, 180, 150, 6, 4),
+        (120, 80, 80, 3, 2),
+        (60, 0, 0, 1, 1),
+    )
+    rendered = ""
+    for budget in budgets:
+        rendered = _build(*budget)
+        if len(rendered.encode("utf-8")) <= max_bytes:
+            return rendered
+    if max_bytes <= 0:
+        return ""
+    encoded = rendered.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return rendered
+    if max_bytes == 1:
+        return "\n"
+    return encoded[: max_bytes - 1].decode("utf-8", errors="ignore") + "\n"
+
+
+def _ensure_handoff_git_excluded(repo_dir: Path) -> None:
+    """Ensure ephemeral .zenith/handoffs/ is locally excluded in git repos so handoff writes never dirty status."""
+    if not is_git_repo(repo_dir):
+        return
+    handoff_rel = (HANDOFF_DIR_REL / HANDOFF_LATEST_NAME).as_posix()
+    ign_chk = subprocess.run(
+        ["git", "check-ignore", "-q", handoff_rel],
+        cwd=str(repo_dir),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if ign_chk.returncode == 0:
+        return
+    tracked_chk = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", handoff_rel],
+        cwd=str(repo_dir),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if tracked_chk.returncode == 0:
+        return
+    exclude_proc = subprocess.run(
+        ["git", "rev-parse", "--git-path", "info/exclude"],
+        cwd=str(repo_dir),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if exclude_proc.returncode != 0 or not exclude_proc.stdout.strip():
+        return
+    raw_excl = Path(exclude_proc.stdout.strip())
+    excl_path = raw_excl if raw_excl.is_absolute() else (repo_dir / raw_excl)
+    pattern = f"{HANDOFF_DIR_REL.as_posix()}/"
+    with contextlib.suppress(OSError):
+        excl_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = excl_path.read_text(encoding="utf-8", errors="replace") if excl_path.is_file() else ""
+        if pattern not in existing.splitlines():
+            sep = "" if (not existing or existing.endswith("\n")) else "\n"
+            with excl_path.open("a", encoding="utf-8") as f:
+                f.write(f"{sep}{pattern}\n")
+
+
+def write_loop_handoff(
+    repo_dir: Path,
+    *,
+    goal: str,
+    iteration: int,
+    features: list[dict[str, Any]],
+    next_feature: dict[str, Any] | None,
+    last_error: str | None,
+    session_id: str | None = None,
+) -> Path:
+    """Emit/update .zenith/handoffs/latest.yaml (and optional <session_id>.yaml) with live git state."""
+    _ensure_handoff_git_excluded(repo_dir)
+    git_info = capture_git_ground_truth(repo_dir)
+    completed_features = [f"{f['id']}: {f['title']}" for f in features if f.get("passes")]
+    invariants = [
+        f"Goal: {goal.strip()}" if goal.strip() else "Goal: (unspecified)",
+        f"Do not set passes: true in {STATE_DIR_NAME}/{FEATURE_LIST_NAME}; outer harness verifies independently.",
+        f"State files: {STATE_DIR_NAME}/{FEATURE_LIST_NAME}, {STATE_DIR_NAME}/{PROGRESS_LOG_NAME}",
+    ]
+    yaml_text = render_handoff_v2_yaml(
+        timestamp=utc_now_iso(),
+        iteration=iteration,
+        git_info=git_info,
+        completed_features=completed_features,
+        next_feature=next_feature,
+        last_error=last_error,
+        invariants=invariants,
+    )
+    handoff_dir = repo_dir / HANDOFF_DIR_REL
+    latest_path = handoff_dir / HANDOFF_LATEST_NAME
+    atomic_write_text(latest_path, yaml_text)
+    if session_id:
+        safe_id = re.sub(r"[^A-Za-z0-9._-]+", "_", session_id).strip("._-")
+        if safe_id and safe_id != "latest":
+            atomic_write_text(handoff_dir / f"{safe_id}.yaml", yaml_text)
+    return latest_path
 
 
 def normalize_features(raw_tasks: Any) -> list[dict[str, Any]]:
@@ -400,6 +721,7 @@ def build_worker_prompt(
     feature: dict[str, Any],
     attempt: int,
     max_retries: int,
+    handoff_context: str | None = None,
 ) -> str:
     lines = [
         "You are an autonomous coding worker in a fresh-context outer loop (zenith-loop).",
@@ -425,6 +747,17 @@ def build_worker_prompt(
             "4. Keep changes minimal, clean, and well-tested.",
         ]
     )
+    if handoff_context and handoff_context.strip():
+        clean_handoff = _cap_text(scrub_handoff_secrets(handoff_context.strip()), HANDOFF_PROMPT_MAX_CHARS)
+        lines.extend(
+            [
+                "",
+                f"Handoff Context ({HANDOFF_SCHEMA}):",
+                "```yaml",
+                clean_handoff,
+                "```",
+            ]
+        )
     if feature.get("last_error"):
         lines.extend(
             [
@@ -679,6 +1012,7 @@ def run_loop(
     verify_timeout: int = 180,
     worker_runner: WorkerRunner = default_worker_runner,
     bwrap_available: bool | None = None,
+    handoff_path: Path | None = None,
 ) -> dict[str, Any]:
     repo_dir = repo_dir.resolve()
     state_dir = repo_dir / STATE_DIR_NAME
@@ -785,12 +1119,20 @@ def run_loop(
 
     dry_run_commands: list[dict[str, Any]] = []
     processed_ids: list[str] = []
+    iteration = 0
 
     for feature in pending_features:
         processed_ids.append(feature["id"])
         if dry_run:
             next_attempt = int(feature.get("attempts", 0)) + 1
-            prompt = build_worker_prompt(goal, feature, next_attempt, max_retries)
+            dry_handoff_ctx = load_handoff_context(repo_dir, handoff_path=handoff_path)
+            prompt = build_worker_prompt(
+                goal,
+                feature,
+                next_attempt,
+                max_retries,
+                handoff_context=dry_handoff_ctx,
+            )
             cmd = build_opencode_cmd(prompt, model=model)
             if sandbox and has_bwrap:
                 cmd = build_bwrap_cmd(cmd, repo_dir)
@@ -805,11 +1147,25 @@ def run_loop(
             continue
 
         while not feature["passes"] and int(feature.get("attempts", 0)) < max_retries:
+            iteration += 1
             feature["attempts"] = int(feature.get("attempts", 0)) + 1
             attempt = feature["attempts"]
             atomic_write_json(feature_list_path, data)
 
-            prompt = build_worker_prompt(goal, feature, attempt, max_retries)
+            if iteration == 1 and handoff_path is not None:
+                handoff_ctx = load_handoff_context(repo_dir, handoff_path=handoff_path)
+            else:
+                handoff_ctx = load_handoff_context(repo_dir)
+                if handoff_ctx is None and handoff_path is not None:
+                    handoff_ctx = load_handoff_context(repo_dir, handoff_path=handoff_path)
+
+            prompt = build_worker_prompt(
+                goal,
+                feature,
+                attempt,
+                max_retries,
+                handoff_context=handoff_ctx,
+            )
             cmd = build_opencode_cmd(prompt, model=model)
             if sandbox and has_bwrap:
                 cmd = build_bwrap_cmd(cmd, repo_dir)
@@ -866,7 +1222,7 @@ def run_loop(
                     feature["commit"] = commit_sha
                     atomic_write_json(feature_list_path, data)
                     add_fl = subprocess.run(
-                        ["git", "add", "--", str(feature_list_path.relative_to(repo_dir))],
+                        ["git", "add", "--", feature_list_path.relative_to(repo_dir).as_posix()],
                         cwd=str(repo_dir),
                         stdin=subprocess.DEVNULL,
                         capture_output=True,
@@ -909,6 +1265,19 @@ def run_loop(
                             )
                             if sha_proc.returncode == 0 and sha_proc.stdout.strip():
                                 feature["commit"] = sha_proc.stdout.strip()
+
+                next_feat = next(
+                    (f for f in features if not f.get("passes") and int(f.get("attempts", 0)) < max_retries),
+                    None,
+                )
+                write_loop_handoff(
+                    repo_dir,
+                    goal=goal,
+                    iteration=iteration,
+                    features=features,
+                    next_feature=next_feat,
+                    last_error=None,
+                )
             else:
                 trace_parts = [f"verify_cmd exited {verify_rc}: {feature['verify_cmd']}"]
                 if verify_out.strip():
@@ -933,6 +1302,19 @@ def run_loop(
                     log_entry += f"- **Summary**: {worker_summary}\n"
                 log_entry += f"```\n{failure_trace[:3000]}\n```\n"
                 append_progress(progress_path, log_entry)
+
+                next_feat = next(
+                    (f for f in features if not f.get("passes") and int(f.get("attempts", 0)) < max_retries),
+                    None,
+                )
+                write_loop_handoff(
+                    repo_dir,
+                    goal=goal,
+                    iteration=iteration,
+                    features=features,
+                    next_feature=next_feat,
+                    last_error=failure_trace,
+                )
 
     completed = [f["id"] for f in features if f.get("passes")]
     blocked = [f["id"] for f in features if not f.get("passes") and int(f.get("attempts", 0)) >= max_retries]
@@ -977,6 +1359,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--dry-run", action="store_true", help="Print commands without executing")
     p_run.add_argument("--worker-timeout", type=int, default=600, help="Worker timeout in seconds")
     p_run.add_argument("--verify-timeout", type=int, default=180, help="Verify command timeout in seconds")
+    p_run.add_argument(
+        "--handoff",
+        help="Optional path to a zenith.handoff.v2 YAML file to seed the first fresh iteration",
+    )
     p_run.add_argument("--json", action="store_true", help="Emit machine-readable JSON summary")
 
     return parser
@@ -1012,6 +1398,7 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 worker_timeout=args.worker_timeout,
                 verify_timeout=args.verify_timeout,
+                handoff_path=Path(args.handoff) if args.handoff else None,
             )
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
             print(f"[zenith-loop] run error: {exc}", file=sys.stderr)

@@ -227,14 +227,169 @@ function loadActivePolicy() {
   return fs.existsSync(cfgPath) ? loadZenithConfig(cfgPath) : loadZenithConfig();
 }
 
-/** Review only weak free models: strong or paid models skip verify-claims automatically. */
-export function shouldSkipReview(model, cfg = loadActivePolicy()) {
+const PROXY_COMBO_RE = /^omniroute\//i;
+
+/** Review weak free models, proxy/combo routes (omniroute/*), and any session that suffered a
+ *  mid-session downgrade. Only truly frontier paid/strong non-downgraded models skip automatically. */
+export function shouldSkipReview(model, sessionIDOrCfg = null, maybeCfg = undefined) {
   if (!model || typeof model !== "string") return false;
-  return isStrong(model, cfg, getDir()) || isPaidModel(model, cfg);
+  let sessionID = null;
+  let cfg = maybeCfg;
+  if (typeof sessionIDOrCfg === "string") {
+    sessionID = sessionIDOrCfg;
+  } else if (sessionIDOrCfg && typeof sessionIDOrCfg === "object") {
+    cfg = sessionIDOrCfg;
+  }
+  const id = model.split("#")[0];
+  if (PROXY_COMBO_RE.test(id)) return false;
+  if (sessionID && globalThis.__zenithDowngradedSessions?.has(sessionID)) return false;
+  const activeCfg = cfg ?? loadActivePolicy();
+  return isStrong(model, activeCfg, getDir()) || isPaidModel(model, activeCfg);
+}
+
+// ------------------------------------------------------------------ deterministic stub detector
+
+const COMPLETION_CLAIM_RE = /\b(done|complete[d]?|implemented|fixed|ready|finished|all set)\b/i;
+const NEGATED_COMPLETION_RE = /\b(?:not|n't|never|isn't|aren't|haven't|hasn't|still\s+not|yet\s+to\s+be)\s+(?:yet\s+)?(?:done|complete[d]?|implemented|fixed|ready|finished|all set)\b/gi;
+const STUB_TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec|specs|fixtures?|mocks?|__mocks__)\/|(?:^|\/)test_[^/]+$|\.(?:test|spec)\.[a-z0-9]+$/i;
+const STUB_META_LINE_RE = /\b(?:detectIntroducedStubs|STUB_MARKERS|stub[- ]detect(?:or|ion)|stub[- ]marker|no-stub-check)\b/i;
+const HTML_PLACEHOLDER_ATTR_RE = /\bplaceholder\s*=\s*["'{]/i;
+
+const STUB_MARKERS = [
+  { label: "not yet implemented", re: /\bnot\s+yet\s+implemented\b/i },
+  {
+    label: "placeholder",
+    re: /(?:\/\/|#)\s*.*\bplaceholder\b|\bplaceholder\s+(?:implementation|stub|only|body)\b|['"`]\s*placeholder\s*['"`]/i,
+    ignore: (line) => HTML_PLACEHOLDER_ATTR_RE.test(line),
+  },
+  { label: "todo!()", re: /\btodo!\s*\(/ },
+  { label: "unimplemented!()", re: /\bunimplemented!\s*\(/ },
+  { label: "raise NotImplementedError", re: /\braise\s+NotImplementedError\b/ },
+  { label: 'throw new Error("not implemented")', re: /\bthrow\s+new\s+Error\s*\(\s*['"`][^'"`]*not\s+(?:yet\s+)?implemented/i },
+  { label: "// TODO: implement", re: /\/\/\s*TODO\s*:?\s*implement\b/i },
+  { label: "# TODO: implement", re: /#\s*TODO\s*:?\s*implement\b/i },
+];
+
+const execFileAsync = (cmd, args, opts = {}) =>
+  new Promise((resolve) =>
+    execFile(cmd, args, { windowsHide: true, encoding: "utf-8", maxBuffer: 4 * 1048576, ...opts }, (error, stdout, stderr) =>
+      resolve({ ok: !error, stdout: String(stdout || ""), stderr: String(stderr || ""), error })
+    )
+  );
+
+async function isGitWorkTree(cwd) {
+  const r = await execFileAsync("git", ["rev-parse", "--is-inside-work-tree"], { cwd, timeout: 3000 });
+  return r.ok && r.stdout.trim() === "true";
+}
+
+function parseUnifiedAddedLines(diffText) {
+  const added = [];
+  let lineNo = 0;
+  for (const raw of String(diffText || "").split("\n")) {
+    const hunk = raw.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) {
+      lineNo = Number(hunk[1]);
+      continue;
+    }
+    if (raw.startsWith("+++ ") || raw.startsWith("--- ")) continue;
+    if (raw.startsWith("+")) {
+      added.push({ line: lineNo, text: raw.slice(1) });
+      lineNo++;
+    }
+  }
+  return added;
+}
+
+async function gitAddedLines(absPath, cwd) {
+  const rel = path.relative(cwd, absPath);
+  if (!rel || rel.startsWith("..")) return null;
+  const gitRel = rel.split(path.sep).join("/");
+  const tracked = await execFileAsync("git", ["ls-files", "--error-unmatch", "--", gitRel], { cwd, timeout: 3000 });
+  if (!tracked.ok) return null; // untracked new file -> fall back to full file scan
+  // Diff against HEAD so both staged and unstaged edits are inspected; fall back to working-tree diff on unborn HEAD
+  let diff = await execFileAsync("git", ["diff", "HEAD", "--unified=0", "--", gitRel], { cwd, timeout: 5000 });
+  if (!diff.ok) {
+    diff = await execFileAsync("git", ["diff", "--unified=0", "--", gitRel], { cwd, timeout: 5000 });
+    if (!diff.ok) return null;
+    if (!diff.stdout) return null; // unborn HEAD with staged-only content -> full file scan
+  }
+  if (!diff.stdout) return [];
+  return parseUnifiedAddedLines(diff.stdout);
+}
+
+function scanLinesForStubs(lines, displayFile) {
+  const hits = [];
+  for (const { line, text } of lines) {
+    if (!text || STUB_META_LINE_RE.test(text)) continue;
+    for (const m of STUB_MARKERS) {
+      if (m.re.test(text) && !(m.ignore && m.ignore(text))) {
+        hits.push({ file: displayFile, line, marker: m.label, snippet: text.trim().slice(0, 140) });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
+/** Zero-cost deterministic stub detector: when the assistant claims completion and edited files
+ *  exist, inspect added git-diff lines (or full file fallback) for newly introduced stub markers.
+ *  Returns [] when clean, or [{ file, line, marker, snippet }, ...] when stubs are found. */
+export async function detectIntroducedStubs(editedFiles, assistantText, cwd = process.cwd()) {
+  if (!Array.isArray(editedFiles) || !editedFiles.length) return [];
+  if (!assistantText || typeof assistantText !== "string") return [];
+  const stripped = assistantText.replace(NEGATED_COMPLETION_RE, "");
+  if (!COMPLETION_CLAIM_RE.test(stripped)) return [];
+
+  const baseDir = cwd && typeof cwd === "string" ? cwd : process.cwd();
+  const inGit = await isGitWorkTree(baseDir);
+  const seen = new Set();
+  const findings = [];
+
+  for (const rawFile of editedFiles) {
+    if (!rawFile || typeof rawFile !== "string") continue;
+    const expanded = expand(rawFile.trim());
+    const absPath = path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(baseDir, expanded);
+    if (seen.has(absPath)) continue;
+    seen.add(absPath);
+
+    const rel = path.relative(baseDir, absPath);
+    const displayFile = rel && !rel.startsWith("..") ? rel : rawFile;
+    const normCheckPath = displayFile.replace(/\\/g, "/");
+    if (STUB_TEST_FILE_RE.test(normCheckPath) || STUB_TEST_FILE_RE.test(absPath.replace(/\\/g, "/"))) continue;
+    if (!fs.existsSync(absPath)) continue;
+    try {
+      if (!fs.statSync(absPath).isFile()) continue;
+    } catch {
+      continue;
+    }
+
+    let lines = null;
+    if (inGit) lines = await gitAddedLines(absPath, baseDir);
+    if (lines === null) {
+      try {
+        const content = fs.readFileSync(absPath, "utf-8");
+        lines = content.split(/\r?\n/).map((text, idx) => ({ line: idx + 1, text }));
+      } catch {
+        continue;
+      }
+    }
+    findings.push(...scanLinesForStubs(lines, displayFile));
+  }
+  return findings;
+}
+
+export function stubNudge(stubs, round) {
+  return [
+    "<system-reminder>",
+    `Harness check of your last reply (from the harness, not the user; round ${round} of ${MAX_ROUNDS}). You claimed completion while introducing unimplemented stub marker(s) in edited file(s):`,
+    ...stubs.slice(0, 8).map((s) => `  - ${s.file}:${s.line} [${s.marker}]: ${s.snippet}`),
+    "Either finish implementing these stubs now and re-verify, or explicitly disclose to the user what is still missing/unimplemented instead of claiming completion.",
+    "</system-reminder>",
+  ].join("\n");
 }
 
 /** messages: session.context() list. Returns null (fine) or { claims, problems[] }. */
-export function check(messages, { stat = (p) => fs.statSync(p), slackMs = 3000 } = {}) {
+export function check(messages, { stat = (p) => fs.statSync(p), slackMs = 3000, sessionID = null } = {}) {
   if (!Array.isArray(messages) || !messages.length) return null;
   const start = messages.findLastIndex((m) => m?.type === "user");
   if (start < 0) return null;
@@ -250,7 +405,7 @@ export function check(messages, { stat = (p) => fs.statSync(p), slackMs = 3000 }
   // "what did you change?" is answered from earlier turns: judge against the whole session then
   const userText = String(turn[0]?.text || "");
   if (CANCEL_REQUEST.test(userText)) return null;
-  if (shouldSkipReview(currentModel(turn))) return null;
+  if (shouldSkipReview(currentModel(turn), sessionID)) return null;
   // A question asked nothing to be changed, and "Fixed: the minimum makespan is 10" names no action:
   // only a status word. 2026-11-24 that reply to a scheduling puzzle was sent back and the agent wrote
   // a pointless answer file to "comply". Claims with a change verb, a path or "I …" are still checked.
@@ -447,8 +602,9 @@ export async function auditDocs(messages, docs, { run = runAsync } = {}) {
   const tmp = path.join(os.tmpdir(), `doc-audit-${process.pid}-${Date.now()}.txt`);
   try { fs.writeFileSync(tmp, outs.join("\n")); } catch { return []; }
   const res = [];
+  const pyBin = process.platform === "win32" ? "python" : "python3";
   for (const d of docs.slice(0, 3)) {
-    const r = await run("python3", [docAuditBin(), expand(d), "--sources", ...sources, "--extra", tmp, "--json", "--max", "15"], { encoding: "utf-8", timeout: 90_000 });
+    const r = await run(pyBin, [docAuditBin(), expand(d), "--sources", ...sources, "--extra", tmp, "--json", "--max", "15"], { encoding: "utf-8", timeout: 90_000, windowsHide: true });
     try { res.push(JSON.parse(r.stdout)); } catch { log(`doc-audit ${d}: ${String(r.stderr || r.error?.message || "no output").slice(0, 200)}`); }
   }
   try { fs.unlinkSync(tmp); } catch {}
@@ -636,11 +792,11 @@ export function transcript(turn) {
   return clip(out.join("\n\n"), 60000);
 }
 
-export function needsReview(turn) {
+export function needsReview(turn, { sessionID = null } = {}) {
   if (!Array.isArray(turn)) return false;
   const req = turn.find((m) => m?.type === "user")?.text || "";
   if (CANCEL_REQUEST.test(req)) return false;
-  if (shouldSkipReview(currentModel(turn))) return false;
+  if (shouldSkipReview(currentModel(turn), sessionID)) return false;
   const last = turn.filter((m) => m?.type === "assistant").at(-1);
   if (!last || SKIP_AGENTS.has(last.agent)) return false;
   const text = (Array.isArray(last.content) ? last.content : []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
@@ -992,13 +1148,13 @@ export default {
             return;
           }
           const cur = currentModel(messages);
-          if (shouldSkipReview(cur)) {
+          if (shouldSkipReview(cur, ev.sessionID)) {
             if (escalated.has(key)) await switchBack(ev.sessionID, "turn done");
             await settled(ev.sessionID, startedAt, "none");
             log(`${ev.sessionID} ok: review skipped for strong/paid model (${cur})`);
             return;
           }
-          const r = check(messages);
+          const r = check(messages, { sessionID: ev.sessionID });
           const turn = messages.slice(userIdx);
           const bump = () => { rounds.set(key, n + 1); if (rounds.size > 500) rounds.delete(rounds.keys().next().value); };
           const restore = async () => { if (escalated.has(key)) await switchBack(ev.sessionID, "turn done"); };
@@ -1046,6 +1202,15 @@ export default {
             await another(nudgeText(r, n + 1), r.problems[0]);
             return;
           }
+          const turnEv = evidence(toolParts(turn));
+          const sessionCwd = ev?.directory || messages.find((m) => m?.cwd)?.cwd || turn.find((m) => m?.cwd)?.cwd || ev?.cwd || process.cwd();
+          const stubs = await detectIntroducedStubs(turnEv.touched, finalText(turn), sessionCwd);
+          if (stubs.length) {
+            const summary = stubs.slice(0, 6).map((s) => `${s.file}:${s.line} (${s.marker})`).join(", ");
+            log(`${ev.sessionID} round ${n + 1}: introduced stub(s) while claiming completion: ${summary}`);
+            await another(stubNudge(stubs, n + 1), `introduced stubs: ${summary}`);
+            return;
+          }
           const unseen = unseenMedia(turn);
           if (unseen) {
             log(`${ev.sessionID} round ${n + 1}: delivered ${unseen.join(", ").slice(0, 200)} without looking at it`);
@@ -1069,7 +1234,7 @@ export default {
               }
             }
           }
-          if (process.env.OPENCODE_NO_OUTCOME_REVIEW === "1" || (!needsReview(turn) && !audits.length) || finals.has(key)) {
+          if (process.env.OPENCODE_NO_OUTCOME_REVIEW === "1" || (!needsReview(turn, { sessionID: ev.sessionID }) && !audits.length) || finals.has(key)) {
             log(`${ev.sessionID} ok${n ? ` after ${n} round(s)` : ""}: ${findClaims((turn.filter((m) => m?.type === "assistant").at(-1)?.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n")).length} claim(s) backed by evidence${finals.has(key) ? " (honest report sent)" : ", no done-claim review needed"}`);
             await restore();
             await settled(ev.sessionID, startedAt, n ? "ok" : "none");

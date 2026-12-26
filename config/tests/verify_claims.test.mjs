@@ -363,13 +363,13 @@ test("strong and paid models skip verify-claims automatically while weak free mo
   expect(isStrong("openai/gpt-6.3-astra", policy)).toBe(true);
   expect(isStrong("anthropic/claude-opus-5.5", policy)).toBe(true);
   expect(isStrong("google/gemini-4-carbon", policy)).toBe(true);
-  expect(isStrong("omniroute/omni-code", policy)).toBe(true);
+  expect(isStrong("omniroute/omni-code", policy)).toBe(false);
   expect(isStrong("opencode/muse-ember-1.1-free", policy)).toBe(false);
   expect(isStrong("opencode/mimo-v2.6-flash-free", policy)).toBe(false);
 
   expect(shouldSkipReview("openai/gpt-6.3-astra", policy)).toBe(true);
   expect(shouldSkipReview("anthropic/claude-opus-5.5", policy)).toBe(true);
-  expect(shouldSkipReview("omniroute/omni-code", policy)).toBe(true);
+  expect(shouldSkipReview("omniroute/omni-code", policy)).toBe(false);
   expect(shouldSkipReview("opencode-go/kimi-k3.1-pro", policy)).toBe(true);
   expect(shouldSkipReview("other/some-paid-model", { ...policy, paidModels: ["other/some-paid-model"] })).toBe(true);
   expect(shouldSkipReview("opencode/muse-ember-1.1-free", policy)).toBe(false);

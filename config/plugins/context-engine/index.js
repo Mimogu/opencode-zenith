@@ -52,7 +52,14 @@ import {
 import { AnswerCheck } from "./answercheck.mjs";
 import { begin as gateBegin, tryClaim, markStart, markDone } from "./nudge-gate.mjs";
 import { strongModel, isStrong, isPinned, toModel, modelString } from "./strong-model.mjs";
-import { ModelHandoffTracker, sanitizeForeignReasoning, buildCompactionAnchor } from "./handoff.mjs";
+import {
+  ModelHandoffTracker,
+  sanitizeForeignReasoning,
+  buildCompactionAnchor,
+  captureGitGroundTruth,
+  buildHandoffV2,
+  writeHandoffFile,
+} from "./handoff.mjs";
 import { appsIn } from "./apps.mjs";
 import { Vision } from "./vision.mjs";
 import { Browsers, browserSheet, browserServers } from "./browsers.mjs";
@@ -208,6 +215,41 @@ function firstUserText(messages) {
   if (!m) return "";
   if (typeof m.content === "string") return m.content;
   return Array.isArray(m.content) ? m.content.filter((p) => p?.type === "text").map((p) => p.text).join("\n") : "";
+}
+
+function posNum(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function usageInputTokens(t) {
+  if (!t || typeof t !== "object") return 0;
+  const input = posNum(t.input ?? t.prompt_tokens ?? t.input_tokens);
+  const cacheRead = posNum(t.cache?.read ?? t.cache_read ?? t.cacheRead ?? t.cache_read_input_tokens);
+  return input + cacheRead;
+}
+
+export function extractMeasuredTokens(messages, contextInfo) {
+  if (contextInfo && !Array.isArray(contextInfo) && typeof contextInfo === "object") {
+    const direct = posNum(contextInfo.measuredTokens) || usageInputTokens(contextInfo.tokens || contextInfo.usage);
+    if (direct > 0) return direct;
+  }
+  const sources = [];
+  if (Array.isArray(contextInfo) && contextInfo.length) sources.push(contextInfo);
+  if (Array.isArray(messages) && messages.length) sources.push(messages);
+  for (const list of sources) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (m?.role !== "assistant" && m?.type !== "assistant") continue;
+      const base = usageInputTokens(m.tokens || m.usage || m.metadata?.tokens || m.metadata?.usage);
+      if (base > 0) {
+        const trailing = list.slice(i + 1);
+        const delta = trailing.length ? Math.ceil(JSON.stringify(trailing).length / 3.2) : 0;
+        return base + delta;
+      }
+    }
+  }
+  return null;
 }
 
 function toolCallsThisTurn(messages, userId) {
@@ -366,6 +408,9 @@ function getSharedResources(configDir, { doRecall, doSkills, doPlaybooks }) {
       toolPruneSeen: new Set(),
       breakerTurnTrips: new Map(),    // Map<sessionID, { turnId, count }>
       effortTelemetry: [],            // compact effortHint ring buffer (max 200)
+      compactionCounts: new Map(),    // Map<sessionID, number>
+      rolloverLatch: new Map(),       // Map<sessionID, { turnIndex, tokens, at }>
+      sessionTurnCounts: new Map(),   // Map<sessionID, { lastUserId, turns }>
     };
     sharedByConfigDir.set(configDir, shared);
   }
@@ -498,6 +543,9 @@ export default {
       toolPruneSeen,
       breakerTurnTrips,
       effortTelemetry,
+      compactionCounts,
+      rolloverLatch,
+      sessionTurnCounts,
     } = shared;
 
     const loadActiveZenithCfg = () => {
@@ -856,18 +904,98 @@ export default {
           if (sessionDecision.size > 200) sessionDecision.delete(sessionDecision.keys().next().value);
 
           const curModelStr = modelString(ev.model);
+          const workDir = ev.directory || ev.cwd || sessionDirs.get(ev.sessionID) || api?.location?.directory || "";
+          const activeSecrets = process.env.OPENCODE_NO_SECRET_GUARD === "1" ? [] : secretGuard.secrets();
+
+          let turnInfo = ev.sessionID ? sessionTurnCounts.get(ev.sessionID) : null;
+          if (ev.sessionID) {
+            if (!turnInfo) {
+              turnInfo = { lastUserId: id, turns: 1 };
+              sessionTurnCounts.set(ev.sessionID, turnInfo);
+              if (sessionTurnCounts.size > 300) sessionTurnCounts.delete(sessionTurnCounts.keys().next().value);
+            } else if (turnInfo.lastUserId !== id) {
+              turnInfo.lastUserId = id;
+              turnInfo.turns += 1;
+            }
+          }
+
+          let gitTruth = null;
+          const willSwitch = process.env.OPENCODE_NO_HANDOFF !== "1" && handoffTracker.willSwitch(ev.sessionID, curModelStr, ev.messages);
+          if (willSwitch && workDir) {
+            gitTruth = await captureGitGroundTruth(workDir, 500);
+          }
+
           const handoff = process.env.OPENCODE_NO_HANDOFF === "1"
             ? ""
-            : handoffTracker.forRequest(ev.sessionID, id, curModelStr, ev.messages);
-          if (handoff && first) log(`${ev.sessionID} model-handoff injected for ${curModelStr}`);
+            : handoffTracker.forRequest(ev.sessionID, id, curModelStr, ev.messages, {
+                secrets: activeSecrets,
+                git: gitTruth,
+                configDir: DIR,
+              });
+          if (handoff && first) {
+            log(`${ev.sessionID} model-handoff injected for ${curModelStr}`);
+            const dg = handoffTracker.lastDowngrade.get(ev.sessionID);
+            if (dg?.downgraded) log(`${ev.sessionID} model-downgrade detected: ${dg.reason}`);
+          }
           if (Array.isArray(ev.messages) && (handoff || handoffTracker.hasSwitched(ev.sessionID))) {
             ev.messages = sanitizeForeignReasoning(ev.messages, curModelStr, Boolean(handoff));
+          }
+
+          let measuredTokens = extractMeasuredTokens(ev.messages);
+          if (measuredTokens === null && typeof api.session?.context === "function" && ev.sessionID) {
+            try {
+              const ctxInfo = await api.session.context({ sessionID: ev.sessionID });
+              measuredTokens = extractMeasuredTokens(ev.messages, ctxInfo);
+            } catch {}
+          }
+          const compactionCount = ev.sessionID ? (compactionCounts.get(ev.sessionID) || 0) : 0;
+          const cfg = loadActiveZenithCfg();
+          const failoverSafeMode = cfg.failoverSafeMode === true || process.env.OPENCODE_FAILOVER_SAFE_MODE === "1";
+          const budget = contextBudget(ev.messages, ev.model, ev.system, ev.tools, DIR, {
+            measuredTokens,
+            compactionCount,
+            failoverSafeMode,
+          });
+
+          const isSubagentSession = Array.isArray(ev.messages) && SUBAGENT.test(firstUserText(ev.messages));
+          const lastMsg = Array.isArray(ev.messages) && ev.messages.length ? ev.messages[ev.messages.length - 1] : null;
+          const isCleanBoundary = lastMsg?.role === "user";
+          let rolloverNotice = "";
+          if (budget.shouldRollover && isCleanBoundary && !isSubagentSession && ev.sessionID && !COMPACTION.test(text)) {
+            const prevLatch = rolloverLatch.get(ev.sessionID);
+            const curTurns = turnInfo?.turns || 1;
+            const cooldownOk =
+              !prevLatch ||
+              (curTurns - prevLatch.turnIndex >= 5) ||
+              (budget.estimatedTokens - prevLatch.tokens >= 25_000);
+            if (cooldownOk) {
+              rolloverLatch.set(ev.sessionID, { turnIndex: curTurns, tokens: budget.estimatedTokens, at: Date.now() });
+              if (rolloverLatch.size > 300) rolloverLatch.delete(rolloverLatch.keys().next().value);
+              if (!gitTruth && workDir) {
+                gitTruth = await captureGitGroundTruth(workDir, 500);
+              }
+              const dg = handoffTracker.lastDowngrade.get(ev.sessionID);
+              const yaml = buildHandoffV2(ev.messages, {
+                sessionID: ev.sessionID,
+                sourceModel: curModelStr,
+                targetModel: curModelStr,
+                downgraded: handoffTracker.hasDowngraded(ev.sessionID),
+                downgradeReason: dg?.reason || "",
+                git: gitTruth,
+                deadEnds: breaker.getDeadEnds(ev.sessionID),
+                loadedSkills: [...loadedSkills(ev.messages)],
+                secrets: activeSecrets,
+              });
+              const written = workDir ? writeHandoffFile(workDir, ev.sessionID, yaml) : null;
+              const handoffLoc = written ? written.path : ".zenith/handoffs/latest.yaml";
+              rolloverNotice = `<system-reminder>\nContext rollover recommended (${budget.tier}, ~${budget.estimatedTokens} tokens, compactions=${compactionCount}). A v2 handoff snapshot was saved to ${handoffLoc}. At a clean breakpoint, recommend starting a fresh session with \`/handoff\` (or compacting cleanly if continuing in this TUI).\n</system-reminder>`;
+              log(`${ev.sessionID} rollover-latch: tier=${budget.tier} tokens=${budget.estimatedTokens} compactions=${compactionCount} file=${handoffLoc}`);
+            }
           }
 
           // Upgrade 1: Freeze each turn's finalized `<system-reminder>` user tail envelope in `turnEnvelopes`
           // and re-apply frozen envelopes to historical user messages `u_1..u_K` on Turn `K+1`.
           const envMap = getSessionEnvelopes(ev.sessionID || "default");
-          const isSubagentSession = Array.isArray(ev.messages) && SUBAGENT.test(firstUserText(ev.messages));
           let newlyFrozen = false;
           if (!envMap.has(id)) {
             const tailBlocks = [...(d.blocks || []), ...(handoff ? [handoff] : [])];
@@ -877,11 +1005,14 @@ export default {
               partsToFreeze.push(CANCEL_REQUEST.test(text) ? CANCEL_REPLY_NOTE : REPLY_NOTE);
             }
             if (d.reminder) partsToFreeze.push(d.reminder);
+            if (rolloverNotice) partsToFreeze.push(rolloverNotice);
 
             const frozenEnvelope = partsToFreeze.filter(Boolean).join("\n");
             envMap.set(id, frozenEnvelope);
             while (envMap.size > 60) envMap.delete(envMap.keys().next().value);
             newlyFrozen = true;
+          } else if (rolloverNotice) {
+            enqueueStepNotice(ev.sessionID, `${id}:rollover`, rolloverNotice);
           }
 
           if (Array.isArray(ev.messages)) {
@@ -901,12 +1032,10 @@ export default {
           }
           if (newlyFrozen) writeCheckpoint(ev);
 
-          const cfg = loadActiveZenithCfg();
-          const budget = contextBudget(ev.messages, ev.model, ev.system, ev.tools, DIR);
-
           if (doPrune && Array.isArray(ev.messages)) {
             if (budget.emergency) {
-              log(`${ev.sessionID} context budget EMERGENCY at ${Math.round(budget.utilization * 100)}%`);
+              const pct = budget.utilization !== null ? `${Math.round(budget.utilization * 100)}%` : `${budget.estimatedTokens} tok`;
+              log(`${ev.sessionID} context budget EMERGENCY at ${pct}`);
             } else if (budget.zone === "prepare-checkpoint") {
               log(`${ev.sessionID} context budget: prepare checkpoint (${Math.round(budget.utilization * 100)}%)`);
             }
@@ -916,7 +1045,7 @@ export default {
               estimatedTokens: budget.estimatedTokens,
               emergency: budget.emergency,
             };
-            const pre = cfg.toolOutputCompression === false ? {} : preprocessToolOutputs(ev.messages);
+            const pre = cfg.toolOutputCompression === false ? {} : preprocessToolOutputs(ev.messages, { dir: workDir, secrets: activeSecrets });
             if (pre.saved) {
               ev.messages = pre.messages;
               log(`${ev.sessionID} tool-output preprocessing: ${pre.saved} chars saved`);
@@ -1129,17 +1258,22 @@ export default {
         try {
           const originalMessages = Array.isArray(ev.messages) ? ev.messages : [];
           if (ev.sessionID) {
+            compactionCounts.set(ev.sessionID, (compactionCounts.get(ev.sessionID) || 0) + 1);
+            if (compactionCounts.size > 300) compactionCounts.delete(compactionCounts.keys().next().value);
             turnEnvelopes.delete(ev.sessionID);
             lockedToolNotices.delete(ev.sessionID);
           }
           writeCheckpoint(ev);
 
+          const compDir = ev.directory || ev.cwd || sessionDirs.get(ev.sessionID) || api?.location?.directory || "";
+          const gitTruth = compDir ? await captureGitGroundTruth(compDir, 500) : null;
           const secrets = process.env.OPENCODE_NO_SECRET_GUARD === "1" ? [] : secretGuard.secrets();
           const anchor = buildCompactionAnchor(originalMessages, {
             deadEnds: breaker.getDeadEnds(ev.sessionID),
             loadedSkills: [...loadedSkills(originalMessages)],
             recalledFacts: sessionRecalledTitles.get(ev.sessionID) || [],
             secrets,
+            git: gitTruth,
           });
 
           if (Array.isArray(ev.system)) {

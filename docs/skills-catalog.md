@@ -37,6 +37,7 @@ Slash commands are powerful operational modes that guide the agent through struc
 | **`/aside <question>`** | **Side-Question Scratchpad:** Answers a quick tangential question without interrupting or losing context from your active main task. | Use when you want to ask a quick syntax or API question without derailing an ongoing plan. | `/aside what is the difference between Array.slice and Array.splice in JS?` |
 | **`/scratch [lang]`** | **Isolated Prototyping Script:** Creates and runs a sandboxed scratch script to safely test an API, library, or reproduction snippet. | Use to test an unfamiliar third-party library or reproduce a minimal bug isolate. | `/scratch python test whether urllib.request honors http_proxy env` |
 | **`/checkpoint [msg]`** | **Verification Checkpoint:** Saves git snapshot and verification state so you can safely experiment and rollback if needed. | Use before running risky refactors or database migrations. | `/checkpoint before migrating database schema` |
+| **`/handoff [session_id]`** | **Context Handoff Resume:** Reads `.zenith/handoffs/latest.yaml` (or `<session_id>.yaml`), verifies live `git status` & `git diff --stat`, restores invariants and dead-ends, and continues immediately in a clean context window. | Use when rolling over a long session or resuming after a T3 context-budget handoff. | `/handoff` |
 | **`/oc-status`** | **System & Model Health Dashboard:** Displays live benchmark scores, active model ladders, router health, and API quota states. | Use to check current model rankings, latency, and provider availability. | `/oc-status` |
 | **`/lab [mode]`** | **Model Benchmark Harness:** Runs live capability tests against free provider models and recalibrates local routing ladders. | Use to test which free models are currently fastest and most reliable. | `/lab daily` |
 | **`/eval [criteria]`** | **Acceptance Criteria Evaluator:** Tests implementation against formal test matrices and acceptance criteria. | Use before shipping releases to verify compliance with product requirements. | `/eval check if all endpoints return RFC 7807 error responses` |
@@ -53,11 +54,13 @@ Slash commands are powerful operational modes that guide the agent through struc
 
 ---
 
-### 2. Automatic Weak-Model Review (`verify-claims`)
+### 2. Automatic Verification & Stub Detection (`verify-claims`)
 
-`verify-claims` checks reported work against tool evidence and runs an optional LLM second opinion **only on weak free models** (catching hallucinated "done" claims or missing tests).
+`verify-claims` checks reported work against tool evidence, runs a **zero-cost deterministic stub detector** (`todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `raise NotImplementedError`, `throw new Error("not implemented")`, `// TODO: implement`, `# TODO: implement` on newly added diff lines whenever completion is claimed), and runs an optional LLM outcome review.
 
-* **Strong & paid models skip automatically:** Frontier/paid models (e.g. `openai/gpt-6.3-astra`, Claude Opus/Sonnet/Fable, Gemini Pro/Carbon, `omniroute/omni-code`, and top-ranked models in `ladders.json`) bypass `verify-claims` automatically — zero extra wait time, zero extra quota, and no cache-breaking model switches.
+* **Always verified:** Weak free models, **`omniroute/*` proxy/combo routes** (including `omniroute/omni-code`), and **any session that suffered a mid-session model/window downgrade** are always verified by `verify-claims`.
+* **Frontier non-downgraded models skip automatically:** Truly frontier direct/paid models (e.g. `openai/gpt-6.3-astra`, Claude Opus/Sonnet/Fable, Gemini Pro/Carbon, and top-ranked direct paid models) bypass `verify-claims` automatically when the session has not downgraded — zero extra wait time, zero extra quota, and no cache-breaking model switches.
+* **Cross-family reviewers:** `verifier` and `code-reviewer` default to `omniroute/omni-review` with evidence-first rules (auditing actual `git diff`, blocking stubs, and requiring `grim`/`hyprctl` + `bin/see` visual verification on GUI/frontend changes).
 * **Custom overrides:** You can force any model into or out of the strong tier via `"strongModels"` / `"weakModels"` in `zenith-config.json`.
 
 ---

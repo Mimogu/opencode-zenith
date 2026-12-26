@@ -341,7 +341,12 @@
           }
         },
         "nvidia/nemotron-3.5-lightning-30b-a3b": {
-          "name": "Nemotron 3.5 Lightning 30B (NVIDIA NIM free)"
+          "name": "Nemotron 3.5 Lightning 30B (NVIDIA NIM free)",
+          "limit": {
+            "context": 1048576,
+            "input": 1048576,
+            "output": 32768
+          }
         },
         "stepfun-ai/step-5-preview": {
           "name": "Step 5 Preview (NVIDIA NIM free)"

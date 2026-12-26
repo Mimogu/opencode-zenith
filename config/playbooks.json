@@ -119,7 +119,7 @@
         "Read the code you will touch and how it is called before editing; match the existing style and patterns.",
         "Plan in 2-4 short steps, then make the smallest change that does it. No unrequested extras.",
         "Run it: tests, type checks or the program itself. A change you have not run is not done.",
-        "For anything visual (a game, UI, chart, page): run it and look at the result (a screenshot read with `see`), not only the code.",
+        "[GUARDRAIL] For any GUI or frontend change (GTK, egui, WebKit, QML, Tauri, Electron, or web UI): launch the real app, capture a screenshot (`grim`/`hyprctl` or headless capture), and visually inspect it with `bin/see` for clipping, overlap, and alignment before claiming done.",
         "Work with 3 or more steps: write the numbered steps first, and tick a step off only after its check passed.",
         "Re-read your own diff for mistakes (edge cases, error paths, leftovers) before reporting."
       ]
@@ -304,6 +304,26 @@
         "Before delivering: spell names as in the authoritative list, script a check for duplicate rows and duplicate addresses, and say how many rows are official, directory-only and not found."
       ],
       "threshold": 0.5
+    },
+    "gui-visual-verify": {
+      "title": "[GUARDRAIL] Mandatory visual verification for GUI and frontend changes",
+      "routes": [
+        "\\b(gtk[234]?|egui|webkit|qml|quickshell|tauri|electron|imgui|qt[56]?|web\\s?ui|frontend|front-end)\\b"
+      ],
+      "examples": [
+        "build a gtk4 settings window with tabs and sidebar",
+        "fix layout overlap in my egui desktop app",
+        "style the tauri web ui navigation drawer",
+        "update the qml top bar widget alignment",
+        "create an electron modal dialog with form controls",
+        "render a webkit preview panel with custom css"
+      ],
+      "checklist": [
+        "[GUARDRAIL] Before claiming done on any GUI/frontend change (GTK, egui, WebKit, QML, Tauri, Electron, or web UI), launch the actual app or page — compiling or passing unit tests is not visual verification.",
+        "[GUARDRAIL] Capture a screenshot of the live rendered window (`grim`/`hyprctl` on Wayland, or headless browser/window capture) and visually inspect it with `bin/see <png> \"check for clipping, overlap, and alignment\"`.",
+        "[GUARDRAIL] Fix any clipped text, overlapping widgets, broken alignment, or empty panels and re-capture until the rendered UI matches every requirement."
+      ],
+      "threshold": 0.7
     }
   },
   "skip": [

@@ -13,7 +13,9 @@ const DEFAULT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 const resolveDir = (dir) => dir || process.env.OPENCODE_CONFIG_DIR || DEFAULT_DIR;
 
 // Frontier / strong model families (excluding free, flash, lite, mini, nano, quick, explore tiers).
-const STRONG_NAME = /\bclaude-(sonnet|opus|fable)|^omniroute\/omni-code$/;
+// Proxy/combo routes (omniroute/*) are never blindly treated as frontier strong models.
+const STRONG_NAME = /\bclaude-(sonnet|opus|fable)/;
+const PROXY_COMBO_ROUTE = /^omniroute\//i;
 const FRONTIER_NAME = /(?:^|\/)(?:claude-(?:opus|sonnet|fable)|gpt-[56](?:\.\d+)?(?:-(?:astra|sol|terra|codex|pro))?$|o[134](?:-pro)?$|gemini-[34](?:\.\d+)?-(?:pro|carbon|neon|helium|ultra)|deepseek-r\d|kimi-k\d|qwen3(?:\.\d+)?-max)/i;
 const WEAK_TIER_NAME = /(?:(?:-|:)free$|\b(?:free|flash|lite|mini|nano|haiku|small|tiny|micro|quick|explore)\b)/i;
 
@@ -157,6 +159,7 @@ export function isStrong(model, cfg = loadZenithConfig(), configDir) {
   const id = model.split("#")[0];
   if (Array.isArray(cfg?.weakModels) && cfg.weakModels.includes(id)) return false;
   if (Array.isArray(cfg?.strongModels) && cfg.strongModels.includes(id)) return true;
+  if (PROXY_COMBO_ROUTE.test(id)) return false;
   if (STRONG_NAME.test(id)) return true;
   if (!WEAK_TIER_NAME.test(id) && FRONTIER_NAME.test(id)) return true;
   if (paidRankedModels(configDir).has(id)) return true;
