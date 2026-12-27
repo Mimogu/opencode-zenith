@@ -287,12 +287,12 @@ Every command works at the start of a message, **inline mid-message** (`this is 
 </details>
 
 <details>
-<summary><b>📚 290+ Skills Across 24 Domains</b> — 8 Core + 282 On-Demand Vault</summary>
+<summary><b>📚 291 Skills Across 24 Domains</b> — 8 Core + 283 On-Demand Vault</summary>
 
 Browse the full per-skill reference in the **[Complete Skills Catalog](docs/skills-catalog.md)** (including the [23 active agent definitions](docs/skills-catalog.md#agent-inventory)).
 
 - **8 Core Skills (Auto-loaded):** `brainstorming`, `code-review`, `find-skills`, `git-workflow`, `plans`, `skill-creator`, `systematic-debugging`, `verification-before-completion`.
-- **282 On-Demand Vault Skills (`~/.agent-vault/INDEX.md`):**
+- **283 On-Demand Vault Skills (`~/.agent-vault/INDEX.md`):**
 
 | Domain | Count | Highlights |
 | :--- | :---: | :--- |
@@ -309,7 +309,7 @@ Browse the full per-skill reference in the **[Complete Skills Catalog](docs/skil
 | `roblox` | 9 | `roblox-luau`, `roblox-networking`, `roblox-datastores`, `roblox-studio-dev` |
 | `unity` | 9 | `unity-csharp-scripting`, `unity-physics`, `unity-build-pipeline`, `unity-navmesh` |
 | `gamedev-workflows` | 7 | `game-loop`, `game-jam`, `prototype-fast`, `steam-publish`, `itch-publish` |
-| `verification-debugging` | 7 | `debugging-strategies`, `parallel-debugging`, `playwright-best-practices`, `test-driven-development` |
+| `verification-debugging` | 8 | `debugging-strategies`, `opencode-zenith-ops`, `parallel-debugging`, `playwright-best-practices`, `test-driven-development` |
 | `minecraft` | 6 | `mcfunction-builder`, `minecraft-datapack`, `minecraft-modding`, `voxel-craft-cad` |
 | `unreal` | 6 | `unreal-cpp-gameplay`, `unreal-blueprints`, `unreal-niagara`, `unreal-behavior-trees` |
 | `blender-3d` | 5 | `blender-modeling`, `blender-animation`, `blender-image-to-3d` |
@@ -370,7 +370,7 @@ zenith-cache --days 7           # Prompt-cache hit rates by model
 zenith-usage --days 7           # Rolling token & step totals
 ```
 
-**Repository Test Suite (Python + Bun + Node)** — `audit.py` **0 errors** (290 skills, 47 commands, 23 agents, 12 plugins):
+**Repository Test Suite (Python + Bun + Node)** — `audit.py` **0 errors** (291 skills, 47 commands, 23 agents, 12 plugins):
 ```bash
 python3 scripts/audit.py --installed
 pyright

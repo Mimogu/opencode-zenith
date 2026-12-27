@@ -387,6 +387,10 @@
     "kling-t2v-cinematography": [
       "\\b(kling[- ]t2v|kling (4\\.5|3\\.0|4\\.0)|kling (t2v|text[- ]to[- ]video|multi[- ]shot|anime|prompts?))\\b",
       "\\b(t2v|text[- ]to[- ]video)\\b.{0,60}\\bkling\\b|\\bkling\\b.{0,60}\\b(t2v|text[- ]to[- ]video|timestamps?|cinematography)\\b"
+    ],
+    "opencode-zenith-ops": [
+      "\\b(opencode-zenith-ops|opencode\\.db|failover\\.log|deploy_bundle\\.py|audit\\.py --installed)\\b",
+      "\\b(opencode-zenith|opencode session)\\b.{0,50}\\b(debug|audit|forensic|hallucinat\\w*|failover|sync|parity)\\b"
     ]
   }
 }

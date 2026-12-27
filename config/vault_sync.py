@@ -105,9 +105,9 @@ DOMAINS = {
         "unreal-enhanced-input", "unreal-niagara", "unreal-packaging",
     },
     "verification-debugging": {
-        "debugging-and-error-recovery", "debugging-strategies", "parallel-debugging",
-        "playwright-best-practices", "test-driven-development", "verification-loop",
-        "webapp-testing",
+        "debugging-and-error-recovery", "debugging-strategies", "opencode-zenith-ops",
+        "parallel-debugging", "playwright-best-practices", "test-driven-development",
+        "verification-loop", "webapp-testing",
     },
     "web-dev": {
         "browser-automation", "create-design-md", "design-quality", "frontend-design",

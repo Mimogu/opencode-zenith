@@ -7,7 +7,7 @@
 
 ## Master User Guide & Quick Reference
 
-OpenCode is optimized for high efficiency, deterministic accuracy, and token-saving operation across both local free models (8k–32k context) and frontier cloud models. This guide covers all **290 bundled skills** (`config/skills/*/SKILL.md`) across **24 vault domains** (**8 Core** auto-loaded + **282 Vault** on-demand) — what each does, when to use it, and a copy-paste prompt.
+OpenCode is optimized for high efficiency, deterministic accuracy, and token-saving operation across both local free models (8k–32k context) and frontier cloud models. This guide covers all **291 bundled skills** (`config/skills/*/SKILL.md`) across **24 vault domains** (**8 Core** auto-loaded + **283 Vault** on-demand) — what each does, when to use it, and a copy-paste prompt.
 
 ---
 
@@ -101,9 +101,9 @@ The shipped `browser-ctl` helper (Linux: `~/.local/bin/browser-ctl`, copied by `
 
 ### 4. How to Invoke Any Skill in OpenCode (Progressive-Disclosure Vault)
 
-OpenCode Zenith bundles **290 skills** across **24 domains** (every `config/skills/<name>/SKILL.md`) and deploys them by platform:
+OpenCode Zenith bundles **291 skills** across **24 domains** (every `config/skills/<name>/SKILL.md`) and deploys them by platform:
 
-- **Linux:** all 290 land in the progressive-disclosure vault at `~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md` across 24 domains, indexed by `~/.agent-vault/INDEX.md`. Only the **8 `core/` skills** are auto-loaded live (symlinks in `~/.config/opencode/skills/`): [`brainstorming`](#skill-brainstorming), [`code-review`](#skill-code-review), [`find-skills`](#skill-find-skills), [`git-workflow`](#skill-git-workflow), [`plans`](#skill-plans), [`skill-creator`](#skill-skill-creator), [`systematic-debugging`](#skill-systematic-debugging), [`verification-before-completion`](#skill-verification-before-completion). The other **282 bundled skills** are vault-only on Linux — invoke them by name and they're read on demand.
+- **Linux:** all 291 land in the progressive-disclosure vault at `~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md` across 24 domains, indexed by `~/.agent-vault/INDEX.md`. Only the **8 `core/` skills** are auto-loaded live (symlinks in `~/.config/opencode/skills/`): [`brainstorming`](#skill-brainstorming), [`code-review`](#skill-code-review), [`find-skills`](#skill-find-skills), [`git-workflow`](#skill-git-workflow), [`plans`](#skill-plans), [`skill-creator`](#skill-skill-creator), [`systematic-debugging`](#skill-systematic-debugging), [`verification-before-completion`](#skill-verification-before-completion). The other **283 bundled skills** are vault-only on Linux — invoke them by name and they're read on demand.
 - **Windows:** the same vault layout; the eight core folders are copied if symlinks are unavailable.
 
 **Your own skills:** the 290 count excludes personal additions. Updates replace same-named bundled copies and remove retired folders listed in `config/retired-skills.txt` from the live skill directory, preserving retired skill symlinks. Linux archives old `image-gen` and `video-gen` vault copies under `~/.agent-vault/retired-*`. Back up any customized vault files separately before updating.
@@ -115,7 +115,7 @@ OpenCode Zenith bundles **290 skills** across **24 domains** (every `config/skil
 1. [Document, Office & Content Creation](#document-office-content-creation) *(6 skills)* — Tools for generating, editing, and converting Word, PowerPoint, Excel, PDF, and Markdown files.
 2. [Web, Frontend & UI/UX Design](#web-frontend-ui-ux-design) *(7 skills)* — Tools and design standards for modern HTML/CSS, UI polish, design systems, and web widgets.
 3. [Software Architecture, Coding & Refactoring](#software-architecture-coding-refactoring) *(10 skills)* — Engineering principles, minimalist architectures, TypeScript practices, and code cleaners.
-4. [Testing, Verification & Debugging](#testing-verification-debugging) *(13 skills)* — Root-cause debugging, TDD, Playwright E2E, verification loops, benchmarks, and profiling.
+4. [Testing, Verification & Debugging](#testing-verification-debugging) *(14 skills)* — Root-cause debugging, TDD, Playwright E2E, verification loops, OpenCode Zenith forensic ops, benchmarks, and profiling.
 5. [Code Review, Auditing & Security](#code-review-auditing-security) *(7 skills)* — Deep branch audits, OWASP security checks, impact analysis, and critical objective reviews.
 6. [Git, DevOps, Containers & Deployment](#git-devops-containers-deployment) *(7 skills)* — Git workflows, merge conflict resolutions, Docker optimization, and CI/CD pipelines.
 7. [Database, Backend & Cloud](#database-backend-cloud) *(4 skills)* — Safe migrations, high-performance SQL, query tuning, and Supabase integrations.
@@ -548,6 +548,7 @@ OpenCode Zenith bundles **290 skills** across **24 domains** (every `config/skil
 | <a id="skill-verification-loop"></a>**`verification-loop`** | [verification-loop](../config/skills/verification-loop) | [affaan-m/ecc](https://github.com/affaan-m/ecc) | End-to-end build, type, lint, test, security, and diff verification loop. |
 | <a id="skill-debugging-strategies"></a>**`debugging-strategies`** | [debugging-strategies](../config/skills/debugging-strategies) | [wshobson/agents](https://github.com/wshobson/agents) | Binary search, bisection, log tracing, and multi-layer debugging methodologies. |
 | <a id="skill-parallel-debugging"></a>**`parallel-debugging`** | [parallel-debugging](../config/skills/parallel-debugging) | [wshobson/agents](https://github.com/wshobson/agents) | Parallel hypothesis testing and isolation for complex or intermittent bugs. |
+| <a id="skill-opencode-zenith-ops"></a>**`opencode-zenith-ops`** | [opencode-zenith-ops](../config/skills/opencode-zenith-ops) | OpenCode Zenith | Forensic auditing of `opencode.db` sessions & `failover.log`, Linux/Windows installer parity, `audit.py` invariants, and safe `~/.config/opencode/` deploys. |
 
 ---
 
@@ -1756,7 +1757,7 @@ OpenCode Zenith bundles **290 skills** across **24 domains** (every `config/skil
 
 ## Alphabetical Index of All 290 Skills
 
-All 290 bundled skill definitions across 24 vault domains, A–Z. Eight `core` skills load automatically on both platforms; the remaining 282 vault skills load on demand for progressive-disclosure token efficiency.
+All 291 bundled skill definitions across 24 vault domains, A–Z. Eight `core` skills load automatically on both platforms; the remaining 283 vault skills load on demand for progressive-disclosure token efficiency.
 
 | Skill | Vault domain | Install status | Bundled folder | Catalog entry |
 | :--- | :--- | :--- | :--- | :--- |
@@ -1930,6 +1931,7 @@ All 290 bundled skill definitions across 24 vault domains, A–Z. Eight `core` s
 | [`omni-usage-logs`](#skill-omni-usage-logs) | `omniroute` | on demand | [omni-usage-logs](../config/skills/omni-usage-logs) | [Details](#skill-omni-usage-logs) |
 | [`omni-version-manager`](#skill-omni-version-manager) | `omniroute` | on demand | [omni-version-manager](../config/skills/omni-version-manager) | [Details](#skill-omni-version-manager) |
 | [`omni-webhooks`](#skill-omni-webhooks) | `omniroute` | on demand | [omni-webhooks](../config/skills/omni-webhooks) | [Details](#skill-omni-webhooks) |
+| [`opencode-zenith-ops`](#skill-opencode-zenith-ops) | `verification-debugging` | on demand | [opencode-zenith-ops](../config/skills/opencode-zenith-ops) | [Details](#skill-opencode-zenith-ops) |
 | [`output-skill`](#skill-output-skill) | `engineering` | on demand | [output-skill](../config/skills/output-skill) | [Details](#skill-output-skill) |
 | [`owasp-security`](#skill-owasp-security) | `engineering` | on demand | [owasp-security](../config/skills/owasp-security) | [Details](#skill-owasp-security) |
 | [`parallel-debugging`](#skill-parallel-debugging) | `verification-debugging` | on demand | [parallel-debugging](../config/skills/parallel-debugging) | [Details](#skill-parallel-debugging) |
