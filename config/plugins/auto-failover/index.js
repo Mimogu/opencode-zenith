@@ -2,12 +2,12 @@ import fs from "fs";
 import os from "os";
 import { allowed, isFreeModel, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import path from "path";
-import { execFile, execFileSync } from "child_process";
+import { execFile } from "child_process";
 
 import { fileURLToPath, pathToFileURL } from "url";
 import { strongModel, isStrong, isPinned } from "../context-engine/strong-model.mjs";
 import { balancedTarget } from "../../lib/balanced.mjs";
-import { tighten, MEDIA_LIMIT } from "../context-engine/media.mjs";
+import { tighten, MEDIA_LIMIT, hasImageInput, hasVisionTranscript } from "../context-engine/media.mjs";
 import { tryClaim } from "../context-engine/nudge-gate.mjs";
 
 // Default config dir = two levels above this file (plugins/auto-failover/index.js); overridden by OPENCODE_CONFIG_DIR
@@ -16,17 +16,79 @@ const getDir = () => process.env.OPENCODE_CONFIG_DIR || SELF_DIR;
 
 const _capsCandidates = [
   path.join(SELF_DIR, "lib", "provider-capabilities.mjs"),
+  path.resolve(process.cwd(), "config", "lib", "provider-capabilities.mjs"),
   path.resolve(process.cwd(), "lib", "provider-capabilities.mjs"),
   path.join(os.homedir(), ".config", "opencode", "lib", "provider-capabilities.mjs"),
 ];
 const _capsPath = _capsCandidates.find((p) => fs.existsSync(p));
 const _capsMod = _capsPath ? await import(pathToFileURL(_capsPath).href).catch(() => null) : null;
 
+const _catCandidates = [
+  path.join(SELF_DIR, "lib", "agent-categories.mjs"),
+  path.resolve(process.cwd(), "config", "lib", "agent-categories.mjs"),
+  path.resolve(process.cwd(), "lib", "agent-categories.mjs"),
+  path.join(os.homedir(), ".config", "opencode", "lib", "agent-categories.mjs"),
+];
+const _catPath = _catCandidates.find((p) => fs.existsSync(p));
+const _catMod = _catPath ? await import(pathToFileURL(_catPath).href).catch(() => null) : null;
+
+export const AGENT_CATEGORY = _catMod?.AGENT_CATEGORY || Object.freeze({
+  build: "build",
+  coder: "build",
+  balanced: "build",
+  browser: "build",
+  "build-error-resolver": "build",
+  "refactor-cleaner": "build",
+  "tdd-guide": "build",
+  "e2e-runner": "build",
+  "harness-optimizer": "build",
+  architect: "plan",
+  planner: "plan",
+  plan: "plan",
+  explorer: "explore",
+  explore: "explore",
+  "docs-lookup": "explore",
+  "doc-updater": "explore",
+  compaction: "explore",
+  verifier: "review",
+  review: "review",
+  reviewer: "review",
+  "code-reviewer": "review",
+  "security-reviewer": "review",
+  "database-reviewer": "review",
+  "thermo-review": "review",
+  "thermo-quality-review": "review",
+  "comment-sicko": "review",
+  quick: "quick",
+  local: "quick",
+  text: "quick",
+  vision: "vision",
+  breakwater: "breakwater",
+});
+
+const categoryForAgent = _catMod?.categoryForAgent || ((agent, fallback = "build") => {
+  if (typeof agent !== "string") return fallback;
+  const k = agent.trim();
+  return (k && (AGENT_CATEGORY[k] || AGENT_CATEGORY[k.toLowerCase()])) || fallback;
+});
+
+function checkVisionModel(model, configDir = getDir()) {
+  if (!model) return false;
+  if (_capsMod?.isVisionModel) return Boolean(_capsMod.isVisionModel(model, configDir));
+  return Boolean(resolveCapabilities(model, configDir)?.supportsVision);
+}
+
+export const VISION_UNAVAILABLE_GUARD =
+  "<system-reminder>[VISION_UNAVAILABLE_GUARD] You do NOT have image vision on this fallback model. Do NOT guess or fabricate what the image shows. Either run `bin/see` on the saved image if available, or explicitly tell the user you cannot view the image right now.</system-reminder>";
+
 const PAID_OR_PLAN_PROVIDERS = _capsMod?.PAID_OR_PLAN_PROVIDERS || new Set([
   "google-ai-plan", "google", "anthropic", "claude-agent", "openai", "opencode-go",
   "github-copilot", "vertex", "google-vertex", "bedrock", "amazon-bedrock", "azure", "xai",
 ]);
 const PAID_PROVIDER_SUFFIX_RE = _capsMod?.PAID_PROVIDER_SUFFIX_RE || /-(?:plan|pro|sub|subscription|copilot|enterprise)$/i;
+
+const FALLBACK_TEXT_ONLY_RE = /(?:^|\/)(?:nemotron-3\.5-lightning[\w.-]*|flint(?:-[\w.-]+)?|deepseek-v4[\w.-]*|minimax-m3[\w.-]*|omni-image\b)/i;
+const FALLBACK_VISION_RE = /(?:-vl\b|vision|gemini-[234]|claude-(?:3|4|sonnet|opus|haiku|fable)|gpt-[456]|(?:^|[/\-_])o[134](?:$|[-._]))/i;
 
 function resolveCapabilities(model, configDir = getDir()) {
   if (_capsMod?.providerCapabilities) return _capsMod.providerCapabilities(model, configDir);
@@ -37,6 +99,7 @@ function resolveCapabilities(model, configDir = getDir()) {
     provider,
     contextWindow: null,
     caching: true,
+    supportsVision: Boolean(str && !FALLBACK_TEXT_ONLY_RE.test(str) && FALLBACK_VISION_RE.test(str)),
     supportsReasoning: false,
     explicitlyNonReasoning: false,
     isPaidOrPlan: Boolean(provider && (PAID_OR_PLAN_PROVIDERS.has(provider) || PAID_PROVIDER_SUFFIX_RE.test(provider))),
@@ -102,7 +165,8 @@ export const omnirouteUrl = () => (process.env.OMNIROUTE_URL || "http://127.0.0.
 const PYTHON = process.platform === "win32" ? "python" : "python3";
 
 const DEFAULT_CONTEXT = 200000;
-const KNOWN_1M_ID = /(?:^|\/)(?:omni-(?!image\b)[\w.-]+|gemini-[\w.-]+|nemotron-3\.5-[\w.-]+)/i;
+const KNOWN_1M_ID = /(?:^|\/)(?:omni-(?!image\b)[\w.-]+|gemini-[\w.-]+|nemotron-3\.5-(?!lightning\b)[\w.-]+)/i;
+const KNOWN_262K_ID = /(?:^|\/)nemotron-3\.5-lightning[\w.-]*/i;
 const WAIT_FOR_RESET_S = 900; // wait this long for a resting model instead of stopping the request
 const MAX = 300;
 
@@ -114,12 +178,16 @@ export function modelContextWindow(model, meta = null, configDir = getDir()) {
   if (Number.isFinite(fromMeta) && fromMeta > 0) return fromMeta;
   const fromCaps = Number(resolveCapabilities(str, configDir)?.contextWindow || 0);
   if (Number.isFinite(fromCaps) && fromCaps > 0) return fromCaps;
+  if (KNOWN_262K_ID.test(str)) return 262_144;
   if (KNOWN_1M_ID.test(str)) return 1_000_000;
   return DEFAULT_CONTEXT;
 }
 
-export function pickWindowAwareCandidate(candidates, { activeTokens = 0, meta = null, configDir = getDir(), isUsable = () => true } = {}) {
-  const usable = (Array.isArray(candidates) ? candidates : []).filter((m) => m && isUsable(m));
+export function pickWindowAwareCandidate(candidates, { activeTokens = 0, meta = null, configDir = getDir(), isUsable = () => true, requireVision = false } = {}) {
+  let usable = (Array.isArray(candidates) ? candidates : []).filter((m) => m && isUsable(m));
+  if (requireVision) {
+    usable = usable.filter((m) => checkVisionModel(m, configDir));
+  }
   if (!usable.length) return null;
   if (!(Number(activeTokens) > 0)) return usable[0];
   const metaMap = meta && typeof meta === "object" ? meta : (ladders().meta || {});
@@ -164,35 +232,6 @@ function capSet(set, val, max = MAX) {
   set.add(val);
   while (set.size > max) set.delete(set.values().next().value);
 }
-
-const AGENT_CATEGORY = {
-  build: "build",
-  coder: "build",
-  architect: "plan",
-  planner: "plan",
-  "refactor-cleaner": "build",
-  "build-error-resolver": "build",
-  "tdd-guide": "build",
-  "e2e-runner": "build",
-  "harness-optimizer": "build",
-  browser: "build",
-  explorer: "explore",
-  explore: "explore",
-  "docs-lookup": "explore",
-  "doc-updater": "explore",
-  verifier: "review",
-  review: "review",
-  "code-reviewer": "review",
-  "security-reviewer": "review",
-  "database-reviewer": "review",
-  "thermo-review": "review",
-  "thermo-quality-review": "review",
-  "comment-sicko": "review",
-  quick: "quick",
-  text: "quick",
-  compaction: "explore",
-  breakwater: "breakwater",
-};
 
 function log(msg) {
   if (!process.env.OPENCODE_CONFIG_DIR && path.basename(SELF_DIR) === "config" && fs.existsSync(path.join(SELF_DIR, "..", ".git"))) {
@@ -255,13 +294,16 @@ export function paidNeighbor(cur, data, isCooling = () => false, policy = loadZe
 /** Ordered paid-ladder fallback: tries user's authorized paidModels first (in order),
  *  then ranked paid.categories models. Only used when failing over FROM a paid model
  *  (or returning a paid session from temporary free fallback once cooldown expires).
- *  When `activeTokens > 0`, prefers healthy candidates whose `contextWindow * 0.70 >= activeTokens`. */
-export function paidFallback(cur, data, isCooling = () => false, policy = loadZenithConfig(), category = "build", activeTokens = 0) {
+ *  When `activeTokens > 0`, prefers healthy candidates whose `contextWindow * 0.70 >= activeTokens`.
+ *  When `opts.requireVision` is true, filters strictly to vision-capable models. */
+export function paidFallback(cur, data, isCooling = () => false, policy = loadZenithConfig(), category = "build", activeTokens = 0, opts = {}) {
+  const requireVision = typeof opts === "boolean" ? opts : Boolean(opts?.requireVision);
+  const configDir = (opts && typeof opts === "object" && opts.configDir) || getDir();
   const ranked = data?.paid?.categories?.[category] || data?.paid?.categories?.build || [];
   const candidates = [...new Set([...(policy?.paidModels || []), ...ranked])];
   const usable = candidates.filter((m) => m !== cur && isPaidModel(m, policy) &&
     allowed(m, "fallback", policy) && !isCooling(m));
-  return pickWindowAwareCandidate(usable, { activeTokens, meta: data?.meta });
+  return pickWindowAwareCandidate(usable, { activeTokens, meta: data?.meta, configDir, requireVision });
 }
 
 /** True when `state/subscription.json` (fresh within 15 min) reports an exhausted OpenCode Go meter. */
@@ -385,15 +427,72 @@ export function missingKeyModels(currentModel, models, env = process.env) {
 }
 
 function categoryFor(agent, currentModel) {
-  if (agent && AGENT_CATEGORY[agent]) return AGENT_CATEGORY[agent];
-  for (const cat of ["build", "plan", "explore", "review", "quick"]) {
+  const mapped = categoryForAgent(agent, "");
+  if (mapped) return mapped;
+  for (const cat of ["vision", "build", "plan", "explore", "review", "quick"]) {
     if (chainFor(cat).includes(currentModel)) return cat;
   }
   return "build";
 }
 
-export function nextModel(currentModel, agent, isFreeCap = false, activeTokens = 0, metaOverride = null) {
+const KNOWN_DIRECT_PROVIDERS = new Set([
+  "omniroute", "nvidia", "openrouter", "opencode", "opencode-go",
+  "explabs", "google", "google-ai-plan", "anthropic", "openai",
+  "claude-agent", "github-copilot", "vertex", "bedrock", "azure", "xai",
+]);
+
+function rankedVisionCandidates(policy = loadZenithConfig(), configDir = getDir()) {
+  try {
+    const vfPath = path.join(configDir, "state", "vision-models.json");
+    if (!fs.existsSync(vfPath)) return [];
+    const vf = JSON.parse(fs.readFileSync(vfPath, "utf-8"));
+    const rows = [];
+    const normalizeRef = (raw) => {
+      const clean = String(raw || "").split("#")[0].trim();
+      if (!clean || clean === "auto" || clean === "auto/vision" || clean === "auto/best-vision") return "";
+      const first = clean.split("/")[0];
+      return KNOWN_DIRECT_PROVIDERS.has(first) ? clean : `omniroute/${clean}`;
+    };
+    if (Array.isArray(vf)) {
+      for (const item of vf) {
+        const ref = normalizeRef(typeof item === "string" ? item : item?.model || item?.id);
+        if (ref) rows.push({ ref, score: 1, latency: 0 });
+      }
+    } else if (vf && typeof vf === "object") {
+      if (Array.isArray(vf.ranked)) {
+        for (const item of vf.ranked) {
+          const ref = normalizeRef(typeof item === "string" ? item : item?.model || item?.id);
+          if (ref) rows.push({ ref, score: 1, latency: 0 });
+        }
+      }
+      if (vf.models && typeof vf.models === "object" && !Array.isArray(vf.models)) {
+        for (const [k, entry] of Object.entries(vf.models)) {
+          const ref = normalizeRef(k);
+          if (!ref) continue;
+          if (Array.isArray(entry?.runs) && entry.runs.length) {
+            const scores = entry.runs.map((r) => Number(r?.score) || 0);
+            const avg = scores.reduce((a, b) => a + b, 0) / scores.length;
+            if (avg <= 0) continue;
+            const avgLat = entry.runs.reduce((a, r) => a + (Number(r?.latency) || 0), 0) / entry.runs.length;
+            rows.push({ ref, score: avg, latency: avgLat });
+          } else if (typeof entry?.score === "number" && entry.score > 0) {
+            rows.push({ ref, score: entry.score, latency: Number(entry.latency) || 0 });
+          }
+        }
+      }
+    }
+    rows.sort((a, b) => (b.score - a.score) || (a.latency - b.latency));
+    return fallbackChain(rows.map((r) => r.ref), policy);
+  } catch {
+    return [];
+  }
+}
+
+export function nextModel(currentModel, agent, isFreeCap = false, activeTokens = 0, metaOverride = null, opts = {}) {
+  const requireVision = typeof opts === "boolean" ? opts : Boolean(opts?.requireVision);
+  const configDir = (opts && typeof opts === "object" && opts.configDir) || getDir();
   const category = categoryFor(agent, currentModel);
+  const effectiveRequireVision = requireVision || category === "vision";
   const preferred = chainFor(category);
   const chain = preferred.length ? preferred : chainFor("build");
   const idx = chain.indexOf(currentModel);
@@ -410,18 +509,52 @@ export function nextModel(currentModel, agent, isFreeCap = false, activeTokens =
     return !info || !info.cooldown_until || now >= info.cooldown_until;
   };
 
+  if (effectiveRequireVision) {
+    const policy = loadZenithConfig();
+    const afterVision = candidates.filter((m) => isHealthy(m) && checkVisionModel(m, configDir));
+    const earlierVision = (idx >= 0 ? chain.slice(0, idx) : []).filter((m) => isHealthy(m) && checkVisionModel(m, configDir));
+    const crossLadderRaw = [
+      ...chainFor("vision"),
+      ...chainFor("build"),
+      ...chainFor("explore"),
+      ...chainFor("review"),
+      ...chainFor("plan"),
+      ...chainFor("quick"),
+      ...rankedVisionCandidates(policy, configDir),
+    ];
+    const crossVision = [];
+    const seen = new Set([...afterVision, ...earlierVision]);
+    for (const m of crossLadderRaw) {
+      if (seen.has(m)) continue;
+      if (isHealthy(m) && checkVisionModel(m, configDir)) {
+        seen.add(m);
+        crossVision.push(m);
+      }
+    }
+    const allVision = [...afterVision, ...earlierVision, ...crossVision];
+    if (!allVision.length) return null;
+    if (Number(activeTokens) > 0) {
+      const afterFit = afterVision.find((m) => modelContextWindow(m, metaMap, configDir) * 0.70 >= activeTokens);
+      if (afterFit) return afterFit;
+      const anyFit = allVision.find((m) => modelContextWindow(m, metaMap, configDir) * 0.70 >= activeTokens);
+      if (anyFit) return anyFit;
+      return pickWindowAwareCandidate(allVision, { activeTokens, meta: metaMap, configDir });
+    }
+    return allVision[0];
+  }
+
   if (Number(activeTokens) > 0) {
     // 1. Prefer a healthy candidate after currentModel whose contextWindow * 0.70 >= activeTokens
     const afterHealthy = candidates.filter(isHealthy);
-    const afterFit = afterHealthy.find((m) => modelContextWindow(m, metaMap) * 0.70 >= activeTokens);
+    const afterFit = afterHealthy.find((m) => modelContextWindow(m, metaMap, configDir) * 0.70 >= activeTokens);
     if (afterFit) return afterFit;
     // 2. Otherwise check earlier healthy candidates on the same ladder that can fit activeTokens
     const allHealthy = chain.filter(isHealthy);
-    const anyFit = allHealthy.find((m) => modelContextWindow(m, metaMap) * 0.70 >= activeTokens);
+    const anyFit = allHealthy.find((m) => modelContextWindow(m, metaMap, configDir) * 0.70 >= activeTokens);
     if (anyFit) return anyFit;
     // 3. No healthy model fits activeTokens at 70% — pick the largest-window healthy candidate
     const pool = afterHealthy.length ? afterHealthy : (isFreeCap ? allHealthy : []);
-    if (pool.length) return pickWindowAwareCandidate(pool, { activeTokens, meta: metaMap });
+    if (pool.length) return pickWindowAwareCandidate(pool, { activeTokens, meta: metaMap, configDir });
     return null;
   }
 
@@ -444,16 +577,35 @@ export const SAFETY_PRONE = /claude-|antigravity\/|agy\/|^omniroute\/omni-(code|
 export function isSafetyProne(model) { return SAFETY_PRONE.test(String(model || "")); }
 
 /** Next usable model for a safety-rejected request: the category chain in order, safety-prone
- *  routes skipped, cooling routes skipped. Falls back to any non-prone route in the chain. */
-export function nextSafetyModel(currentModel, agent, chainArg, policy = loadZenithConfig(), stateArg, skipFreePool = false) {
-  const chain = fallbackChain(chainArg ?? ladders().categories?.[categoryFor(agent, currentModel)], policy);
-  if (!chain.length) return null;
+ *  routes skipped, cooling routes skipped. Falls back to any non-prone route in the chain.
+ *  When `opts.requireVision` is true, prefers vision-capable non-prone models first. */
+export function nextSafetyModel(currentModel, agent, chainArg, policy = loadZenithConfig(), stateArg, skipFreePool = false, opts = {}) {
+  const requireVision = typeof opts === "boolean" ? opts : Boolean(opts?.requireVision);
+  const configDir = (opts && typeof opts === "object" && opts.configDir) || getDir();
+  const cat = categoryFor(agent, currentModel);
+  const chain = fallbackChain(chainArg ?? ladders().categories?.[cat], policy);
+  if (!chain.length && !requireVision) return null;
   const state = stateArg ?? cooldownState();
   const now = Date.now() / 1000;
   const usable = (m) => m !== currentModel && !isSafetyProne(m) && !(state[m]?.cooldown_until > now) &&
     !(skipFreePool && isOpencodeFreeModel(m));
   const idx = chain.indexOf(currentModel);
   const after = idx >= 0 ? chain.slice(idx + 1) : chain;
+  if (requireVision) {
+    const usableVision = (m) => usable(m) && checkVisionModel(m, configDir);
+    const inChain = after.find(usableVision) || chain.find(usableVision);
+    if (inChain) return inChain;
+    if (!chainArg) {
+      const cross = fallbackChain([
+        ...(ladders().categories?.vision || []),
+        ...(ladders().categories?.build || []),
+        ...(ladders().categories?.explore || []),
+      ], policy);
+      const crossPick = cross.find(usableVision);
+      if (crossPick) return crossPick;
+    }
+    return null;
+  }
   return after.find(usable) || chain.find(usable) || null;
 }
 
@@ -567,6 +719,7 @@ function missingKeyNotice(provider) {
   if (missingKeyTold.has(provider)) return;
   capSet(missingKeyTold, provider);
   log(`no API key for ${provider} in this process; check the provider environment`);
+  if (process.platform === "win32") return;
   try {
     execFile("notify-send", ["-u", "critical", "-a", "OpenCode", `No API key for ${provider}`,
       "Its models cannot be used in this session, so a weaker model is answering. Restart OpenCode from its normal launcher (it loads ~/.config/opencode/free-models.env)."], () => {});
@@ -587,27 +740,58 @@ function wakeOmniRoute() {
   } catch {}
 }
 
-const RECORD_FAIL_PY = `
-import sys
+const SYNC_COOLDOWN_PY = `
+import json, os, sys
 sys.path.insert(0, sys.argv[1])
+ledger = sys.argv[2]
+if not os.path.isdir(os.path.dirname(os.path.abspath(ledger))):
+    sys.exit(0)
 import oclib
-oclib.LEDGER_PATH = sys.argv[2]
-oclib.ledger_record(sys.argv[3], False, sys.argv[4])
+oclib.LEDGER_PATH = ledger
+updates = json.loads(sys.argv[3])
+with oclib._locked(ledger):
+    state = oclib.load_json(ledger, {}) or {}
+    oclib._prune_ledger_dict(state)
+    for model, entry in updates.items():
+        cur = state.get(model) if isinstance(state.get(model), dict) else {}
+        merged = dict(cur)
+        merged["failures"] = max(int(cur.get("failures", 0) or 0), int(entry.get("failures", 1) or 1))
+        merged["backoff"] = max(int(cur.get("backoff", 0) or 0), int(entry.get("backoff", 60) or 60))
+        merged["cooldown_until"] = max(float(cur.get("cooldown_until", 0) or 0), float(entry.get("cooldown_until", 0) or 0))
+        merged["status"] = "cooling_down"
+        merged["last_error"] = entry.get("last_error") or cur.get("last_error") or "Request failed"
+        merged["updated_at"] = entry.get("updated_at") or cur.get("updated_at") or ""
+        state[model] = merged
+    oclib.atomic_write_json(ledger, state)
 `;
 
-function writeCooldownFallback(models, why, seconds) {
+export function writeCooldownFallback(models, why, seconds) {
   const file = cooldownFile();
   const st = cooldownState();
   const now = Date.now() / 1000;
+  const updatedAt = new Date(now * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const updates = {};
   for (const m of models) {
-    const prev = st[m] || {};
-    const backoff = seconds ?? Math.min(3600, Math.max(60, (Number(prev.backoff) || 30) * 2));
-    st[m] = {
-      failures: (Number(prev.failures) || 0) + 1,
+    if (!m) continue;
+    const rawPrev = st[m] && typeof st[m] === "object" ? st[m] : {};
+    const prevUntil = Number(rawPrev.cooldown_until) || 0;
+    const prevBackoff = Math.max(Number(rawPrev.backoff) || 60, 60);
+    const stale = prevUntil > 0 && (now - prevUntil) > Math.max(prevBackoff * 2, 1800);
+    const failures = (stale ? 0 : (Number(rawPrev.failures) || 0)) + 1;
+    let backoff = failures === 1 ? 60 : Math.min((stale ? 60 : prevBackoff) * 2, 900);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      backoff = Math.max(backoff, Math.ceil(seconds));
+    }
+    const entry = {
+      failures,
       backoff,
       cooldown_until: now + backoff,
-      last_error: String(why || "Request failed").slice(0, 120),
+      status: "cooling_down",
+      last_error: String(why || "Request failed").slice(0, 160),
+      updated_at: updatedAt,
     };
+    st[m] = entry;
+    updates[m] = entry;
   }
   let tmp = "";
   try {
@@ -620,32 +804,32 @@ function writeCooldownFallback(models, why, seconds) {
       try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     }
   }
+  return updates;
 }
 
-function recordFailure(model, err) {
+function syncCooldownAsync(updates) {
+  if (!updates || !Object.keys(updates).length) return;
+  if (process.env.OPENCODE_NO_PY_COOLDOWN_SYNC === "1") return;
   const dir = oclibDir();
-  if (!fs.existsSync(path.join(dir, "oclib.py"))) {
-    writeCooldownFallback([model], err, null);
-    return;
-  }
+  if (!fs.existsSync(path.join(dir, "oclib.py"))) return;
   try {
-    execFileSync(
+    const child = execFile(
       PYTHON,
-      ["-c", RECORD_FAIL_PY, dir, cooldownFile(), model, String(err || "Request failed").slice(0, 120)],
-      { timeout: 10000, stdio: "ignore" }
+      ["-c", SYNC_COOLDOWN_PY, dir, cooldownFile(), JSON.stringify(updates)],
+      { timeout: 10000 },
+      () => {}
     );
+    child?.unref?.();
   } catch {}
 }
 
+export function recordFailure(model, err) {
+  if (!model) return;
+  const updates = writeCooldownFallback([model], err, null);
+  syncCooldownAsync(updates);
+}
+
 // ---------------------------------------------------------------- account-wide limits
-const BATCH_COOL_PY = `
-import sys, json
-sys.path.insert(0, sys.argv[1])
-import oclib
-oclib.LEDGER_PATH = sys.argv[2]
-for m in json.loads(sys.argv[3]):
-    oclib.ledger_record(m, False, sys.argv[4], int(sys.argv[5]))
-`;
 
 function allKnownModels(extra = []) {
   const data = ladders();
@@ -719,20 +903,10 @@ export function accountLimit(errMsg, models = allKnownModels(), now = new Date()
   return null;
 }
 
-function coolAll(models, why, seconds) {
-  if (!models.length) return;
-  const dir = oclibDir();
-  if (!fs.existsSync(path.join(dir, "oclib.py"))) {
-    writeCooldownFallback(models, why, Math.ceil(seconds));
-    return;
-  }
-  try {
-    execFileSync(
-      PYTHON,
-      ["-c", BATCH_COOL_PY, dir, cooldownFile(), JSON.stringify(models), String(why).slice(0, 120), String(Math.ceil(seconds))],
-      { timeout: 15000, stdio: "ignore" }
-    );
-  } catch (e) { log(`account cooldown write failed: ${e.message}`); }
+export function coolAll(models, why, seconds) {
+  if (!Array.isArray(models) || !models.length) return;
+  const updates = writeCooldownFallback(models, why, Math.ceil(Number(seconds) || 60));
+  syncCooldownAsync(updates);
 }
 
 export function freeAccountCapped(model, type, message) {
@@ -744,25 +918,28 @@ export function freeAccountCapped(model, type, message) {
 export const BIG_INPUT_CHARS = 60_000;
 export const BIG_INPUT_AVOID = new Set(["opencode/flint-40b-free", "opencode/flint-v1.1-free"]);
 export const BIG_INPUT_CONTEXT = 1_000_000;
-export function bigInputModel(current, userChars, chain, cooling = new Set(), meta = {}, activeTokens = 0) {
+export function bigInputModel(current, userChars, chain, cooling = new Set(), meta = {}, activeTokens = 0, opts = {}) {
   if (!current || !Array.isArray(chain) || !chain.length) return null;
+  const requireVision = typeof opts === "boolean" ? opts : Boolean(opts?.requireVision);
+  const configDir = (opts && typeof opts === "object" && opts.configDir) || getDir();
   const provider = current.split("/")[0];
+  const visionOk = (m) => !requireVision || checkVisionModel(m, configDir);
   if (BIG_INPUT_AVOID.has(current)) {
     if (userChars < BIG_INPUT_CHARS && !(activeTokens > 0)) return null;
     const sameProvBig = chain.find((m) => m !== current && !BIG_INPUT_AVOID.has(m) && m.startsWith(`${provider}/`) && !cooling.has(m)
-      && Number(meta[m]?.context || 0) >= BIG_INPUT_CONTEXT);
+      && visionOk(m) && Number(meta[m]?.context || 0) >= BIG_INPUT_CONTEXT);
     if (sameProvBig) return sameProvBig;
     if (!(activeTokens > 0)) return null;
   }
   const neededTokens = Math.max(Number(activeTokens) || 0, userChars >= BIG_INPUT_CHARS ? Math.ceil(userChars / 3.2) : 0);
   if (neededTokens <= 0) return null;
-  const curWindow = modelContextWindow(current, meta);
+  const curWindow = modelContextWindow(current, meta, configDir);
   if (curWindow * 0.70 >= neededTokens) return null;
   const usable = chain.filter((m) => m !== current && !BIG_INPUT_AVOID.has(m) && !cooling.has(m)
-    && modelContextWindow(m, meta) > curWindow);
+    && visionOk(m) && modelContextWindow(m, meta, configDir) > curWindow);
   if (!usable.length) return null;
   const sameProv = usable.filter((m) => m.startsWith(`${provider}/`));
-  return pickWindowAwareCandidate(sameProv.length ? sameProv : usable, { activeTokens: neededTokens, meta });
+  return pickWindowAwareCandidate(sameProv.length ? sameProv : usable, { activeTokens: neededTokens, meta, configDir, requireVision });
 }
 
 export const STALL_MS = Number(process.env.OPENCODE_STALL_MS) || 120_000;
@@ -1575,6 +1752,7 @@ export default {
     const seenSteps = new Set(); // sessionIDs that have observed experimental.step
     const handledIdleErrors = new Set(); // `${sessionID}:${errorKey}` deduplication across execution.failed + idle
     const pendingCliffPayload = new Map(); // sessionID -> { targetModel, targetWindow, targetSafeBudget, prevModel, stage, action, messages, at }
+    const pendingVisionGuard = new Map(); // sessionID -> { model, at }
 
     const recoverFailedSession = async (sessionID, errObj = null, preloadedMessages = null) => {
       if (process.env.OPENCODE_NO_FAILOVER === "1" || !sessionID) return false;
@@ -1685,22 +1863,38 @@ export default {
         const activeTokensIdle = computeActiveContextTokens(messages, sessionInfoIdle);
         const ladderDataIdle = ladders();
         const onPaidIdle = isPaidOrPlanModel(currentModel, policy);
-        let next = onPaidIdle ? paidFallback(currentModel, ladderDataIdle, isCoolingIdle, policy, cat, activeTokensIdle) : null;
-        if (!next) {
-          next = isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true }) : null;
-          if (!allowed(next, "fallback", { ...policy, routingProfile: "free-only" })) next = null;
-          if (next && isCoolingIdle(next)) next = null;
-          if (next && activeTokensIdle > 0 && modelContextWindow(next, ladderDataIdle.meta) * 0.70 < activeTokensIdle) {
-            const wider = nextModel(currentModel, agent, skipFreePoolIdle, activeTokensIdle, ladderDataIdle.meta);
-            if (wider && wider !== unavailableModel && modelContextWindow(wider, ladderDataIdle.meta) * 0.70 >= activeTokensIdle) {
-              next = wider;
+        const requireVisionIdle = cat === "vision" || (hasImageInput(messages) && !hasVisionTranscript(messages));
+
+        const selectIdleCandidate = (wantVision) => {
+          let cand = onPaidIdle ? paidFallback(currentModel, ladderDataIdle, isCoolingIdle, policy, cat, activeTokensIdle, { requireVision: wantVision }) : null;
+          if (!cand) {
+            cand = isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true }) : null;
+            if (!allowed(cand, "fallback", { ...policy, routingProfile: "free-only" })) cand = null;
+            if (cand && isCoolingIdle(cand)) cand = null;
+            if (cand && wantVision && !checkVisionModel(cand, getDir())) cand = null;
+            if (cand && activeTokensIdle > 0 && modelContextWindow(cand, ladderDataIdle.meta) * 0.70 < activeTokensIdle) {
+              const wider = nextModel(currentModel, agent, skipFreePoolIdle, activeTokensIdle, ladderDataIdle.meta, { requireVision: wantVision });
+              if (wider && wider !== unavailableModel && modelContextWindow(wider, ladderDataIdle.meta) * 0.70 >= activeTokensIdle) {
+                cand = wider;
+              }
             }
           }
+          if (!cand) cand = nextModel(currentModel, agent, skipFreePoolIdle, activeTokensIdle, ladderDataIdle.meta, { requireVision: wantVision });
+          if (cand === currentModel || cand === unavailableModel) return null;
+          return cand;
+        };
+
+        let next = selectIdleCandidate(requireVisionIdle);
+        if (!next && requireVisionIdle) {
+          next = selectIdleCandidate(false);
         }
-        if (!next) next = nextModel(currentModel, agent, skipFreePoolIdle, activeTokensIdle, ladderDataIdle.meta);
         if (!next || next === currentModel || next === unavailableModel) {
           log(`recovery failover: no available fallback after ${currentModel}`);
           return false;
+        }
+        if (requireVisionIdle && !checkVisionModel(next, getDir())) {
+          capMap(pendingVisionGuard, sessionID, { model: next, at: Date.now() });
+          log(`recovery ${sessionID}: zero healthy vision models; falling back to text-only ${next} with [VISION_UNAVAILABLE_GUARD]`);
         }
         if (onPaidIdle && isFreeModel(next, policy) && !paidReturn.has(sessionID)) {
           capMap(paidReturn, sessionID, { preferred: currentModel, at: Date.now() });
@@ -1764,26 +1958,42 @@ export default {
       api.session.hook("context", async (ev) => {
         try {
           const sid = ev?.sessionID;
-          if (!sid) return;
+          if (!sid || !Array.isArray(ev.messages)) return;
           const pending = pendingCliffPayload.get(sid);
-          if (!pending) return;
-          pendingCliffPayload.delete(sid);
-          if (Date.now() - pending.at > 5 * 60_000) return;
-          if (!Array.isArray(ev.messages)) return;
-          const fresh = prepareFailoverPayload(ev.messages, {
-            targetModel: pending.targetModel,
-            targetWindow: pending.targetWindow,
-            prevModel: pending.prevModel,
-          });
-          if (fresh.stage > 0) {
-            ev.messages = fresh.messages;
-            log(`${sid} applied cliff payload in context hook (stage ${fresh.stage}/${fresh.action}, est ${fresh.estimatedTokens} <= ${fresh.targetSafeBudget})`);
-          } else if (pending.messages?.length && pending.stage > 0) {
-            ev.messages = pending.messages;
-            log(`${sid} applied stored cliff payload in context hook (stage ${pending.stage}/${pending.action}, budget ${pending.targetSafeBudget})`);
+          if (pending) {
+            pendingCliffPayload.delete(sid);
+            if (Date.now() - pending.at <= 5 * 60_000) {
+              const fresh = prepareFailoverPayload(ev.messages, {
+                targetModel: pending.targetModel,
+                targetWindow: pending.targetWindow,
+                prevModel: pending.prevModel,
+              });
+              if (fresh.stage > 0) {
+                ev.messages = fresh.messages;
+                log(`${sid} applied cliff payload in context hook (stage ${fresh.stage}/${fresh.action}, est ${fresh.estimatedTokens} <= ${fresh.targetSafeBudget})`);
+              } else if (pending.messages?.length && pending.stage > 0) {
+                ev.messages = pending.messages;
+                log(`${sid} applied stored cliff payload in context hook (stage ${pending.stage}/${pending.action}, budget ${pending.targetSafeBudget})`);
+              }
+            }
+          }
+          const vguard = pendingVisionGuard.get(sid);
+          if (vguard) {
+            pendingVisionGuard.delete(sid);
+            if (Date.now() - vguard.at <= 5 * 60_000 && !hasVisionTranscript(ev.messages)) {
+              const guardMsg = {
+                role: "user",
+                type: "user",
+                content: [{ type: "text", text: VISION_UNAVAILABLE_GUARD }],
+                text: VISION_UNAVAILABLE_GUARD,
+                metadata: { source: "auto-failover", guard: "vision-unavailable" },
+              };
+              ev.messages = [...ev.messages, guardMsg];
+              log(`${sid} injected [VISION_UNAVAILABLE_GUARD] for text-only fallback ${vguard.model}`);
+            }
           }
         } catch (e) {
-          log(`cliff context hook error: ${e.message}`);
+          log(`context hook error: ${e.message}`);
         }
       }),
 
@@ -1857,50 +2067,102 @@ export default {
 
       api.session.hook("experimental.model.resolve", async (ev) => {
         try {
-          if (!ev?.model) return;
-          const cur = `${ev.model.providerID}/${ev.model.id}`;
-          if (ev.sessionID) capMap(sessionModels, ev.sessionID, cur);
+          if (!ev || (!ev.model && !ev.agent)) return;
+          const cur = ev.model ? parseModel(ev.model) : "";
+          if (ev.sessionID && cur) capMap(sessionModels, ev.sessionID, cur);
           if (["local", "vision"].includes(ev.agent) && cur.startsWith("omniroute/")) {
             const cfg = loadZenithConfig();
             if (!allowed(cur, "background", cfg)) {
-              const free = chainFor("build").filter((m) => allowed(m, "background", cfg));
+              const freeAll = chainFor(ev.agent === "vision" ? "vision" : "build")
+                .concat(chainFor("explore"), chainFor("build"))
+                .filter((m, i, arr) => arr.indexOf(m) === i && allowed(m, "background", cfg));
+              const visionFree = ev.agent === "vision"
+                ? freeAll.filter((m) => checkVisionModel(m, getDir()))
+                : freeAll;
+              const free = visionFree.length ? visionFree : freeAll;
               const cooldown = cooldownState();
               const freeCappedNow = opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: cooldown, policy: cfg, agent: ev.agent });
               const usableFree = freeCappedNow ? free.filter((m) => !isOpencodeFreeModel(m)) : free;
               const pool = usableFree.length ? usableFree : free;
               const backup = pool.find((m) => !(cooldown[m]?.cooldown_until > Date.now() / 1000)) ?? pool[0];
+              if (ev.agent === "vision" && backup && !checkVisionModel(backup, getDir()) && ev.sessionID) {
+                capMap(pendingVisionGuard, ev.sessionID, { model: backup, at: Date.now() });
+              }
               // Never leave an excluded pin in place, even when no free route remains.
               ev.model = toModelObj(backup ?? "zenith-blocked/no-authorized-free-model");
               return;
             }
           }
           if (process.env.OPENCODE_NO_FAILOVER === "1" || ev.kind === "title") return;
-          if (ev.kind === "compaction" || ev.agent === "compaction") {
-            const cfg = loadZenithConfig();
-            const st = cooldownState();
-            const nowSec = Date.now() / 1000;
-            const freeCappedNow = opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: st, policy: cfg, agent: "compaction" });
-            const curCooling = Number(st[cur]?.cooldown_until || 0) > nowSec || (freeCappedNow && isOpencodeFreeModel(cur));
-            if (curCooling) {
+
+          const cfgResolve = loadZenithConfig();
+          const stResolve = cooldownState();
+          const nowSecResolve = Date.now() / 1000;
+          const goOutResolve = goMeterExhausted();
+          const freeCappedNow = opencodeFreeCapped({
+            now: Date.now(),
+            configDir: getDir(),
+            state: stResolve,
+            policy: cfgResolve,
+            agent: ev.agent || (ev.kind === "compaction" ? "compaction" : ""),
+          });
+          const isCompaction = ev.kind === "compaction" || ev.agent === "compaction";
+          const curUnconfigured = !cur;
+          const curCooling = Boolean(cur) && Number(stResolve[cur]?.cooldown_until || 0) > nowSecResolve;
+          const curCapped = Boolean(cur) && freeCappedNow && isOpencodeFreeModel(cur);
+          const curGoOut = Boolean(cur) && goOutResolve && cur.startsWith("opencode-go/");
+          const curVisionMismatch = ev.agent === "vision" && Boolean(cur) && !checkVisionModel(cur, getDir());
+          const curDisallowed = Boolean(cur) && ev.kind !== "primary" &&
+            !allowed(cur, isCompaction ? "background" : "subagent", cfgResolve);
+
+          if (isCompaction) {
+            if (curUnconfigured || curCooling || curCapped || curGoOut || curDisallowed) {
               const compNext = nextModel(cur, "compaction", freeCappedNow, 0, ladders().meta || {});
               if (compNext && compNext !== cur) {
                 ev.model = toModelObj(compNext);
-                log(`${ev.sessionID || "?"} compaction model resilient fallback: ${cur} -> ${compNext}`);
+                if (ev.sessionID) capMap(sessionModels, ev.sessionID, compNext);
+                log(`${ev.sessionID || "?"} compaction model resilient fallback: ${cur || "(unconfigured)"} -> ${compNext}`);
               }
             }
             return;
           }
+
+          if (curUnconfigured || curCooling || curCapped || curGoOut || curVisionMismatch || curDisallowed) {
+            const targetAgent = ev.agent || "build";
+            let requireVisionResolve = targetAgent === "vision" || categoryFor(targetAgent, cur) === "vision";
+            if (!requireVisionResolve && ev.sessionID && typeof api.session?.context === "function") {
+              try {
+                const ctxMsgs = (await api.session.context({ sessionID: ev.sessionID })) || [];
+                requireVisionResolve = hasImageInput(ctxMsgs) && !hasVisionTranscript(ctxMsgs);
+              } catch {}
+            }
+            let resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: requireVisionResolve });
+            if (!resolved && requireVisionResolve) {
+              resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: false });
+            }
+            if (resolved && resolved !== cur) {
+              ev.model = toModelObj(resolved);
+              if (ev.sessionID) capMap(sessionModels, ev.sessionID, resolved);
+              if (requireVisionResolve && ev.sessionID && !checkVisionModel(resolved, getDir())) {
+                capMap(pendingVisionGuard, ev.sessionID, { model: resolved, at: Date.now() });
+              }
+              log(`${ev.sessionID || "?"} dynamic model.resolve (${targetAgent}): ${cur || "(unconfigured)"} -> ${resolved}`);
+              return;
+            }
+          }
+
+          if (!cur) return;
           const isFirstStep = ev.step !== undefined
             ? !(ev.step > 1)
             : (!seenSteps.has(ev.sessionID) || freshStep.has(ev.sessionID));
           const ret = paidReturn.get(ev.sessionID);
           if (ret && ev.kind === "primary" && isFirstStep && !isPinned(ev.sessionID)) {
-            const cfg = loadZenithConfig();
+            const cfg = cfgResolve;
             if (isPaidModel(cur, cfg)) {
               paidReturn.delete(ev.sessionID);
             } else if (isFreeModel(cur, cfg)) {
-              const st = cooldownState();
-              const goOut = goMeterExhausted();
+              const st = stResolve;
+              const goOut = goOutResolve;
               const isCooling = (m) => Number(st[m]?.cooldown_until) > Date.now() / 1000 ||
                 (goOut && String(m).startsWith("opencode-go/"));
               const target = (ret.preferred && allowed(ret.preferred, "fallback", cfg) && !isCooling(ret.preferred))
@@ -1920,7 +2182,7 @@ export default {
             }
           }
           if (ev.agent === "balanced" && ev.kind === "primary") {
-            const target = balancedTarget(ev, cur, loadZenithConfig(), cooldownState(), goPausedUntil, isPinned);
+            const target = balancedTarget(ev, cur, cfgResolve, stResolve, goPausedUntil, isPinned);
             if (target) {
               ev.model = toModelObj(target);
               return;
@@ -1937,11 +2199,12 @@ export default {
           if (!isBigAvoid && modelContextWindow(cur, metaMap) * 0.70 >= Math.max(activeTok, chars >= BIG_INPUT_CHARS ? Math.ceil(chars / 3.2) : 0)) {
             return;
           }
+          const requireVisionBig = hasImageInput(messages) && !hasVisionTranscript(messages);
           const now = Date.now() / 1000;
-          const st = cooldownState();
+          const st = stResolve;
           const resting = new Set(Object.keys(st).filter((m) => Number(st[m]?.cooldown_until || 0) > now));
-          const next = bigInputModel(cur, chars, chainFor(categoryFor(ev.agent, cur)), resting, metaMap, activeTok);
-          if (!next || !allowed(next, "fallback", { ...loadZenithConfig(), routingProfile: "free-only" })) return;
+          const next = bigInputModel(cur, chars, chainFor(categoryFor(ev.agent, cur)), resting, metaMap, activeTok, { requireVision: requireVisionBig });
+          if (!next || !allowed(next, "fallback", { ...cfgResolve, routingProfile: "free-only" })) return;
           if (!isBigAvoid && !sameProvider(cur, next)) return;
           ev.model = toModelObj(next);
           log(`${ev.sessionID} big input (${chars} chars, ${activeTok} tok): ${cur} -> ${next} for this request`);
@@ -2122,40 +2385,58 @@ export default {
           const retrySessionInfo = await getSessionInfo(api, event.sessionID);
           const activeTokens = computeActiveContextTokens(retryMsgs, retrySessionInfo);
           const ladderData = ladders();
+          const requireVision = cat === "vision" || (hasImageInput(retryMsgs) && !hasVisionTranscript(retryMsgs));
 
-          let next = null;
-          if (onPaid && !isContentRejected) {
-            next = paidFallback(currentModel, ladderData, isCooling, policy, cat, activeTokens);
-            if (next) log(`paid model ${currentModel} failed: next paid ladder route ${next}`);
-          }
-          if (!next) {
-            next = isContentRejected ? nextSafetyModel(currentModel, event.agent, undefined, policy, stNow, skipFreePool)
-              : isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true }) : null;
-            if (!allowed(next, "fallback", { ...policy, routingProfile: "free-only" })) next = null;
-            if (next && isCooling(next)) next = null;
-            if (next && !isContentRejected && activeTokens > 0 && modelContextWindow(next, ladderData.meta) * 0.70 < activeTokens) {
-              const wider = nextModel(currentModel, event.agent, skipFreePool, activeTokens, ladderData.meta);
-              if (wider && modelContextWindow(wider, ladderData.meta) * 0.70 >= activeTokens) {
-                next = wider;
+          const selectRetryCandidate = (wantVision) => {
+            let cand = null;
+            if (onPaid && !isContentRejected) {
+              cand = paidFallback(currentModel, ladderData, isCooling, policy, cat, activeTokens, { requireVision: wantVision });
+              if (cand) log(`paid model ${currentModel} failed: next paid ladder route ${cand}`);
+            }
+            if (!cand) {
+              cand = isContentRejected ? nextSafetyModel(currentModel, event.agent, undefined, policy, stNow, skipFreePool, { requireVision: wantVision })
+                : isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true }) : null;
+              if (!allowed(cand, "fallback", { ...policy, routingProfile: "free-only" })) cand = null;
+              if (cand && isCooling(cand)) cand = null;
+              if (cand && wantVision && !checkVisionModel(cand, getDir())) cand = null;
+              if (cand && !isContentRejected && activeTokens > 0 && modelContextWindow(cand, ladderData.meta) * 0.70 < activeTokens) {
+                const wider = nextModel(currentModel, event.agent, skipFreePool, activeTokens, ladderData.meta, { requireVision: wantVision });
+                if (wider && modelContextWindow(wider, ladderData.meta) * 0.70 >= activeTokens) {
+                  cand = wider;
+                }
+              }
+              if (cand) log(`strong model ${currentModel} failed: next strong route ${cand}`);
+            }
+            if (!cand && onStrong && !isContentRejected) {
+              const chain = chainFor(cat);
+              const usable = chain.filter((m) => m !== currentModel && !isStrong(m, policy, getDir()) && !isCooling(m)
+                && !((isFreeCap || skipFreePool) && isOpencodeFreeModel(m)));
+              cand = pickWindowAwareCandidate(usable, { activeTokens, meta: ladderData.meta, requireVision: wantVision });
+              if (cand) log(`no strong route left after ${currentModel}: ladder head ${cand}`);
+            }
+            if (isContentRejected && !cand) return null;
+            cand ||= nextModel(currentModel, event.agent, skipFreePool, activeTokens, ladderData.meta, { requireVision: wantVision });
+            if (!cand && !skipFreePool && onPaid) {
+              const pn = paidNeighbor(currentModel, ladderData, isCooling, policy);
+              if (pn && (!wantVision || checkVisionModel(pn, getDir()))) {
+                cand = pn;
+                log(`user-picked ${currentModel} failed: staying on paid tier -> ${pn}`);
               }
             }
-            if (next) log(`strong model ${currentModel} failed: next strong route ${next}`);
-          }
-          if (!next && onStrong && !isContentRejected) {
-            const chain = chainFor(cat);
-            const usable = chain.filter((m) => m !== currentModel && !isStrong(m, policy, getDir()) && !isCooling(m)
-              && !((isFreeCap || skipFreePool) && isOpencodeFreeModel(m)));
-            next = pickWindowAwareCandidate(usable, { activeTokens, meta: ladderData.meta });
-            if (next) log(`no strong route left after ${currentModel}: ladder head ${next}`);
+            return cand;
+          };
+
+          let next = selectRetryCandidate(requireVision);
+          if (!next && requireVision) {
+            next = selectRetryCandidate(false);
           }
           if (isContentRejected && !next) {
             if (event.decision) event.decision.retry = false;
             return;
           }
-          next ||= nextModel(currentModel, event.agent, skipFreePool, activeTokens, ladderData.meta);
-          if (!next && !skipFreePool && onPaid) {
-            const pn = paidNeighbor(currentModel, ladderData, isCooling, policy);
-            if (pn) { next = pn; log(`user-picked ${currentModel} failed: staying on paid tier -> ${pn}`); }
+          if (requireVision && next && !checkVisionModel(next, getDir()) && event.sessionID) {
+            capMap(pendingVisionGuard, event.sessionID, { model: next, at: Date.now() });
+            log(`${event.sessionID} zero healthy vision models; falling back to text-only ${next} with [VISION_UNAVAILABLE_GUARD]`);
           }
           if (onPaid && next && isFreeModel(next, policy)) {
             if (!paidReturn.has(event.sessionID)) {

@@ -365,7 +365,7 @@ if [ -f "${CONFIG_DIR}/opencode.json.template" ]; then
     --backup-json "${BACKUP_DIR:-}/opencode.json" || \
     echo "  [!] Could not merge your previous opencode.json; your previous config is in ${BACKUP_DIR:-the backup}."
 fi
-SYNC_ARGS=(--sync-providers "$CONFIG_DIR")
+SYNC_ARGS=(--sync-providers "$CONFIG_DIR" --align-models)
 if [ "$ZENITH_CFG_FRESH" -eq 1 ]; then
   SYNC_ARGS+=(--fresh-zenith-config)
 fi
@@ -435,6 +435,152 @@ if [ -f "${SCRIPT_DIR}/scripts/opencode-stack" ]; then
   cp "${SCRIPT_DIR}/scripts/opencode-stack" "${HOME}/.local/bin/"
   chmod +x "${HOME}/.local/bin/opencode-stack"
 fi
+
+# Install/update ~/.local/bin/opencode and ~/.local/bin/opencode-desktop wrappers
+# with a deleted-CWD (uv_cwd ENOENT) guard and on-demand stack startup.
+is_zenith_wrapper() {
+  local f="$1"
+  [ -f "$f" ] && [ ! -L "$f" ] && grep -qE '(Managed by OpenCode Zenith|opencode-stack|uv_cwd)' "$f" 2>/dev/null
+}
+
+extract_wrapper_target() {
+  local f="$1" raw=""
+  raw="$(sed -n 's/^exec[[:space:]]\+\(.*\)[[:space:]]\+"\$@"[[:space:]]*$/\1/p' "$f" 2>/dev/null | tail -n 1 || true)"
+  case "$raw" in
+    \'*\')
+      raw="${raw#\'}"
+      raw="${raw%\'}"
+      raw="${raw//\'\\\'\'/\'}"
+      ;;
+    \"*\")
+      raw="${raw#\"}"
+      raw="${raw%\"}"
+      ;;
+  esac
+  printf '%s\n' "$raw"
+}
+
+resolve_real_binary() {
+  local name="$1"
+  shift
+  local wrapper="${HOME}/.local/bin/${name}"
+  local wrapper_real=""
+  wrapper_real="$(readlink -m "$wrapper" 2>/dev/null || printf '%s' "$wrapper")"
+
+  if is_zenith_wrapper "$wrapper"; then
+    local prev_target=""
+    prev_target="$(extract_wrapper_target "$wrapper")"
+    if [ -n "$prev_target" ] && [ -x "$prev_target" ]; then
+      local prev_real=""
+      prev_real="$(readlink -m "$prev_target" 2>/dev/null || printf '%s' "$prev_target")"
+      if [ "$prev_real" != "$wrapper_real" ]; then
+        printf '%s\n' "$prev_target"
+        return 0
+      fi
+    fi
+  fi
+
+  local cand="" cand_real=""
+  for cand in "$@"; do
+    [ -n "$cand" ] && [ -x "$cand" ] || continue
+    cand_real="$(readlink -m "$cand" 2>/dev/null || printf '%s' "$cand")"
+    if [ "$cand_real" != "$wrapper_real" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+
+  local -a _path_dirs=()
+  IFS=':' read -ra _path_dirs <<< "${PATH:-}"
+  local dir=""
+  for dir in "${_path_dirs[@]}"; do
+    [ -n "$dir" ] || continue
+    cand="${dir%/}/${name}"
+    [ -x "$cand" ] && [ ! -d "$cand" ] || continue
+    cand_real="$(readlink -m "$cand" 2>/dev/null || printf '%s' "$cand")"
+    if [ "$cand_real" != "$wrapper_real" ]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+install_opencode_wrapper() {
+  local name="$1" mode="$2"
+  shift 2
+  mkdir -p "${HOME}/.local/bin"
+  local wrapper="${HOME}/.local/bin/${name}"
+  if [ -L "$wrapper" ] || { [ -e "$wrapper" ] && ! is_zenith_wrapper "$wrapper"; }; then
+    echo "  [!] Preserving existing custom ${name}: ${wrapper}"
+    return 0
+  fi
+
+  local target=""
+  target="$(resolve_real_binary "$name" "$@" || true)"
+  if [ -z "$target" ]; then
+    return 0
+  fi
+
+  local escaped_target="${target//\'/\'\\\'\'}"
+  local tmp_wrapper="${wrapper}.tmp.$$"
+  if [ "$mode" = "cli" ]; then
+    cat > "$tmp_wrapper" <<'WRAPEOF'
+#!/bin/sh
+# Managed by OpenCode Zenith (uv_cwd guard + on-demand stack)
+# Guard against ENOENT (uv_cwd) when launched from a deleted working directory.
+if [ ! -d "$PWD" ] || ! pwd >/dev/null 2>&1; then
+    cd "$HOME" 2>/dev/null || cd /
+fi
+if [ -r "$HOME/.config/opencode/free-models.env" ]; then
+    set -a; . "$HOME/.config/opencode/free-models.env"; set +a
+fi
+case "${1:-}" in
+    --version|-v|--help|-h|--completions)
+        ;;
+    service)
+        case "${2:-}" in
+            stop|status) ;;
+            *) [ -x "$HOME/.local/bin/opencode-stack" ] && "$HOME/.local/bin/opencode-stack" up >/dev/null 2>&1 || true ;;
+        esac
+        ;;
+    *)
+        [ -x "$HOME/.local/bin/opencode-stack" ] && "$HOME/.local/bin/opencode-stack" up >/dev/null 2>&1 || true
+        ;;
+esac
+WRAPEOF
+  else
+    cat > "$tmp_wrapper" <<'WRAPEOF'
+#!/bin/sh
+# Managed by OpenCode Zenith (uv_cwd guard + on-demand stack)
+# Guard against ENOENT (uv_cwd) when launched from a deleted working directory.
+if [ ! -d "$PWD" ] || ! pwd >/dev/null 2>&1; then
+    cd "$HOME" 2>/dev/null || cd /
+fi
+if [ -r "$HOME/.config/opencode/free-models.env" ]; then
+    set -a; . "$HOME/.config/opencode/free-models.env"; set +a
+fi
+[ -x "$HOME/.local/bin/opencode-stack" ] && "$HOME/.local/bin/opencode-stack" up >/dev/null 2>&1 || true
+WRAPEOF
+  fi
+  printf "exec '%s' \"\$@\"\n" "$escaped_target" >> "$tmp_wrapper"
+  chmod +x "$tmp_wrapper"
+  mv -f "$tmp_wrapper" "$wrapper"
+}
+
+install_opencode_wrapper "opencode" "cli" \
+  "/usr/share/opencode/opencode-cli" \
+  "/usr/lib/opencode-desktop/opencode-cli" \
+  "/usr/bin/opencode" \
+  "/usr/local/bin/opencode" \
+  "${HOME}/.npm-global/bin/opencode" \
+  "${HOME}/.bun/bin/opencode" \
+  "${HOME}/.opencode/bin/opencode"
+
+install_opencode_wrapper "opencode-desktop" "desktop" \
+  "/usr/bin/opencode-desktop" \
+  "/usr/local/bin/opencode-desktop" \
+  "/opt/opencode-desktop/opencode-desktop"
 
 for f in "${CONFIG_DIR}/lib/"agy_*.py; do
   [ -f "$f" ] && cp "$f" "${HOME}/.local/lib/" 2>/dev/null || true
@@ -796,10 +942,8 @@ if content:
 if os.path.isfile(config_env):
     os.chmod(config_env, 0o600)
 
-# Align opencode.json defaults and auto-enable configured providers in zenith-config.json
+# Auto-enable configured providers in zenith-config.json, then align opencode.json defaults dynamically
 cfg_path = Path(config_dir)
-if deploy_bundle.align_opencode_models(cfg_path):
-    print('  [✓] Aligned default models with configured provider keys.')
 synced_providers, synced_changed = deploy_bundle.sync_zenith_providers(
     cfg_path,
     fresh=fresh_zenith_cfg,
@@ -807,6 +951,8 @@ synced_providers, synced_changed = deploy_bundle.sync_zenith_providers(
 )
 if synced_changed:
     print('  [✓] Enabled configured providers in zenith-config.json: ' + ', '.join(synced_providers))
+if deploy_bundle.align_opencode_models(cfg_path):
+    print('  [✓] Aligned default models with configured provider keys.')
 
 def parse_combo_names(raw_out):
     raw = (raw_out or '').strip()

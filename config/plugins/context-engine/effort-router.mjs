@@ -22,6 +22,9 @@ const HIGH_AGENTS = new Set([
   "security-reviewer",
   "database-reviewer",
   "build-error-resolver",
+  "thermo-review",
+  "thermo-quality-review",
+  "comment-sicko",
 ]);
 
 const GATHER_TOOLS = new Set([
@@ -57,8 +60,23 @@ export function isFreeTierModel(model) {
   return FREE_MODEL_RE.test(id) || FREE_MODEL_RE.test(`${provider}/${id}`);
 }
 
-export function isClaudeOrAnthropicModel(model) {
+export function isClaudeOrAnthropicModel(model, configDir) {
   if (!model) return false;
+  if (typeof model === "object") {
+    const cacheFmt = String(model.compatibility?.cacheFormat || model.capabilities?.cacheFormat || "").toLowerCase();
+    const family = String(model.family || model.capabilities?.family || "").toLowerCase();
+    if (cacheFmt === "anthropic" || family.includes("claude") || family.includes("anthropic")) return true;
+  }
+  const caps = providerCapabilities(model, configDir);
+  if (
+    caps.provider === "anthropic" ||
+    caps.provider === "claude-agent" ||
+    caps.isAnthropic === true ||
+    String(caps.cacheFormat || "").toLowerCase() === "anthropic" ||
+    /\b(?:claude|anthropic)\b/i.test(String(caps.family || ""))
+  ) {
+    return true;
+  }
   if (typeof model === "string") return model.startsWith("anthropic/") || CLAUDE_MODEL_RE.test(model);
   const provider = String(model.providerID || "");
   const id = String(model.id ?? model.modelID ?? model.model ?? "");
@@ -202,6 +220,7 @@ export function classifyEffort({
   breakerTripped = false,
   breakerTrips = 0,
   deadEndCount = 0,
+  boosted = false,
 } = {}) {
   const ag = String(agent || "").toLowerCase();
   const msgs = Array.isArray(messages) ? messages : [];
@@ -222,9 +241,10 @@ export function classifyEffort({
     }
   }
 
-  if (LOW_AGENTS.has(ag)) return makeDecision("low", `agent:${ag}`);
-
   const signals = lastAssistantIdx >= 0 ? analyzeTurnSignals(msgs, lastUserIdx) : { consecutiveTestFailures: 0, modifiedFiles: 0 };
+
+  if (boosted) return makeDecision("xhigh", "cmd:boost", signals);
+  if (LOW_AGENTS.has(ag)) return makeDecision("low", `agent:${ag}`);
 
   // Repeated circuit-breaker trips / dead-ends or consecutive test failures (>=2) -> xhigh
   if (breakerTrips >= 2 || (breakerTripped && deadEndCount >= 2)) {
@@ -312,7 +332,7 @@ export function sanitizeModelOptions(model, options, configDir, capsArg = null) 
 
 export function applyEffortOption(
   ev,
-  { userText = "", breakerTripped = false, breakerTrips = 0, deadEndCount = 0, configDir, onEffortHint } = {}
+  { userText = "", breakerTripped = false, breakerTrips = 0, deadEndCount = 0, boosted = false, configDir, onEffortHint } = {}
 ) {
   if (!ev || process.env.OPENCODE_NO_EFFORT_ROUTER === "1") return null;
   const caps = providerCapabilities(ev.model, configDir);
@@ -330,6 +350,7 @@ export function applyEffortOption(
     breakerTripped,
     breakerTrips,
     deadEndCount,
+    boosted,
   });
 
   // Never allow "none" or disable thinking on Claude/Anthropic models mid-session.
@@ -339,15 +360,18 @@ export function applyEffortOption(
       : "medium";
   let effectiveReason = decision.reason;
 
-  // Cap free-tier / slow `:free` models at "medium" (allow "low" on simple/gather turns,
-  // never "high" or "xhigh") to prevent multi-minute reasoning monologues.
-  if (isFreeTierModel(ev.model) && (safeEffort === "high" || safeEffort === "xhigh")) {
+  // Explicit `/boost` escalates to xhigh (bypasses free-cap; Anthropic wire safety still maps xhigh -> high).
+  // Otherwise cap free-tier / slow `:free` models at "medium" to prevent multi-minute reasoning monologues.
+  if (boosted) {
+    safeEffort = "xhigh";
+    effectiveReason = "cmd:boost";
+  } else if (isFreeTierModel(ev.model) && (safeEffort === "high" || safeEffort === "xhigh")) {
     safeEffort = "medium";
     effectiveReason = `${decision.reason}:free-cap`;
   }
   let nextOptions = { ...(ev.options || {}) };
 
-  if (isClaudeOrAnthropicModel(ev.model)) {
+  if (isClaudeOrAnthropicModel(ev.model, configDir)) {
     if (nextOptions.thinking?.type === "disabled") delete nextOptions.thinking;
     if (nextOptions.enableThinking === false) delete nextOptions.enableThinking;
     if (nextOptions.reasoningEffort === "none" || nextOptions.reasoningEffort === "disabled") {
@@ -359,8 +383,8 @@ export function applyEffortOption(
   }
 
   const pid = String(caps.provider || ev.model?.providerID || "").toLowerCase();
-  if (pid === "anthropic") {
-    // Anthropic native `effort` supports low/medium/high (map xhigh -> high for wire safety)
+  if (pid === "anthropic" || pid === "claude-agent") {
+    // Anthropic / claude-agent native `effort` supports low/medium/high (map xhigh -> high for wire safety)
     nextOptions.effort = safeEffort === "xhigh" ? "high" : safeEffort;
   } else if (pid === "google" || pid === "google-ai-plan" || pid.startsWith("google-")) {
     // Google / Google AI Ultra Plan APIs reject OpenAI's `reasoningEffort` parameter

@@ -553,6 +553,29 @@ shell.Run Trim(cmd), 0, False
             $content = $content.Replace('{{CONFIG_DIR}}', $escapedPosix).Replace('"python3"', '"python"')
             [IO.File]::WriteAllText($targetConfig, $content, (New-Object System.Text.UTF8Encoding $false))
         }
+        $browseTimeout = @{ startup = 60000; catalog = 60000; execution = 600000 }
+        if (Test-Path $targetConfig) {
+            try {
+                $ocObj = Get-Content -LiteralPath $targetConfig -Raw | ConvertFrom-Json
+                if ($ocObj -and $ocObj.mcp -and $ocObj.mcp.servers) {
+                    $browseProp = $ocObj.mcp.servers.PSObject.Properties['browse']
+                    if (-not $browseProp) {
+                        $ocObj.mcp.servers | Add-Member -NotePropertyName 'browse' -NotePropertyValue ([PSCustomObject]@{
+                            type    = 'local'
+                            command = @('browse', 'mcp')
+                            enabled = $true
+                            timeout = [PSCustomObject]$browseTimeout
+                        }) -Force
+                        $jsonOut = $ocObj | ConvertTo-Json -Depth 20
+                        [IO.File]::WriteAllText($targetConfig, $jsonOut, (New-Object System.Text.UTF8Encoding $false))
+                    } elseif ($browseProp.Value -and ($browseProp.Value.timeout -is [ValueType])) {
+                        $browseProp.Value | Add-Member -NotePropertyName 'timeout' -NotePropertyValue ([PSCustomObject]$browseTimeout) -Force
+                        $jsonOut = $ocObj | ConvertTo-Json -Depth 20
+                        [IO.File]::WriteAllText($targetConfig, $jsonOut, (New-Object System.Text.UTF8Encoding $false))
+                    }
+                }
+            } catch {}
+        }
     }
     foreach ($uKey in @('NVIDIA_API_KEY', 'OPENROUTER_API_KEY', 'OMNIROUTE_API_KEY', 'EXPLABS_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY')) {
         $uVal = [Environment]::GetEnvironmentVariable($uKey, 'User')
@@ -574,9 +597,24 @@ $pathsJson = @{
 # Install opencode, opencode2, config/bin/*, and zenith-* command shims in $ConfigDir\bin
 $binDir = Join-Path $ConfigDir 'bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-$shimContent = "@echo off`r`n`"$OpenCodeExe`" %*`r`n"
-[IO.File]::WriteAllText((Join-Path $binDir 'opencode.cmd'), $shimContent, [System.Text.Encoding]::ASCII)
-[IO.File]::WriteAllText((Join-Path $binDir 'opencode2.cmd'), $shimContent, [System.Text.Encoding]::ASCII)
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+$shimTemplate = @'
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+if not exist "%CD%\." cd /d "%USERPROFILE%"
+set "ZENITH_CFG=%~dp0.."
+set "ZENITH_ENV=%ZENITH_CFG%\free-models.env"
+if exist "%ZENITH_ENV%" (
+    for /f "usebackq tokens=1,* delims==" %%A in (`""__PYTHON_EXE__" "%ZENITH_CFG%\deploy_bundle.py" --print-env "%ZENITH_CFG%" 2^>nul"`) do (
+        set "%%A=%%B"
+    )
+)
+"__OPENCODE_EXE__" %*
+exit /b %ERRORLEVEL%
+'@
+$shimContent = ($shimTemplate.Replace('__PYTHON_EXE__', $Python).Replace('__OPENCODE_EXE__', $OpenCodeExe) -replace "`r?`n", "`r`n") + "`r`n"
+[IO.File]::WriteAllText((Join-Path $binDir 'opencode.cmd'), $shimContent, $utf8NoBom)
+[IO.File]::WriteAllText((Join-Path $binDir 'opencode2.cmd'), $shimContent, $utf8NoBom)
 $zenithShims = @{
     'zenith-dream.cmd'  = 'zenith_dream.py'
     'zenith-loop.cmd'   = 'zenith_loop.py'
@@ -846,21 +884,49 @@ if (-not $NoOmniRoute) {
         if ($env:OMNIROUTE_API_KEY) {
             $existing = @()
             try {
-                $rawList = & Omni combo list --output json 2>$null | Out-String
-                if (-not $rawList) { $rawList = & Omni combo list --json 2>$null | Out-String }
-                if ($rawList -match '(?s)(\{.*\})') {
-                    $parsed = $Matches[1] | ConvertFrom-Json
+                $rawList = (& Omni combo list --output json 2>$null | Out-String).Trim()
+                if (-not $rawList) { $rawList = (& Omni combo list --json 2>$null | Out-String).Trim() }
+                $parsed = $null
+                if ($rawList) {
+                    try { $parsed = $rawList | ConvertFrom-Json } catch {}
+                    if (-not $parsed) {
+                        $jsonLines = @($rawList -split "`r?`n")
+                        for ($li = 0; $li -lt $jsonLines.Count; $li++) {
+                            if ($jsonLines[$li] -match '^\s*[\[\{]') {
+                                $candidate = ($jsonLines[$li..($jsonLines.Count - 1)] -join "`n").Trim()
+                                try { $parsed = $candidate | ConvertFrom-Json; break } catch {}
+                            }
+                        }
+                    }
+                    if (-not $parsed) {
+                        foreach ($marker in @('[{', '{')) {
+                            $idx = $rawList.IndexOf($marker)
+                            if ($idx -ge 0) {
+                                try { $parsed = $rawList.Substring($idx).Trim() | ConvertFrom-Json; break } catch {}
+                            }
+                        }
+                    }
                     if ($parsed -is [Array]) { $existing = @($parsed | ForEach-Object { $_.name }) }
-                    elseif ($parsed.combos) { $existing = @($parsed.combos | ForEach-Object { $_.name }) }
+                    elseif ($parsed -and $parsed.combos) { $existing = @($parsed.combos | ForEach-Object { $_.name }) }
                 }
             } catch {}
+            function Test-RetiredModel([string]$modelId) {
+                if ([string]::IsNullOrWhiteSpace($modelId)) { return $false }
+                $base = ($modelId.Trim() -split '#', 2)[0].ToLowerInvariant()
+                if (-not $base) { return $false }
+                if ($base -like '*nemotron-3-ultra-550b-a55b*') { return $true }
+                if ($base -like 'ddgw/*' -or $base -like '*/ddgw/*') { return $true }
+                return $false
+            }
             foreach ($c in (Get-Content $combosFile -Raw | ConvertFrom-Json)) {
                 if ($existing -contains $c.name) { Ok "combo $($c.name) already exists"; continue }
-                $createRes = & Omni combo create $c.name --strategy $c.strategy --models ($c.models -join ',') 2>&1 | Out-String
+                $activeModels = @($c.models | Where-Object { $_ -and -not (Test-RetiredModel ([string]$_)) })
+                if ($activeModels.Count -eq 0) { continue }
+                $createRes = & Omni combo create $c.name --strategy $c.strategy --models ($activeModels -join ',') 2>&1 | Out-String
                 if ($LASTEXITCODE -eq 0 -or $createRes -match 'already exists') {
                     Ok "combo $($c.name) ready"
                 } else {
-                    Warn "could not create $($c.name); create it in the dashboard (models: $($c.models -join ', '))"
+                    Warn "could not create $($c.name); create it in the dashboard (models: $($activeModels -join ', '))"
                 }
             }
         } else { Info 'skipped (requires OMNIROUTE_API_KEY)' }

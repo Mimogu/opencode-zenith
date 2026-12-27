@@ -7,6 +7,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { categoryForAgent } from "../../lib/agent-categories.mjs";
+import { isVisionModel } from "../../lib/provider-capabilities.mjs";
 
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const IS_REPO_CHECKOUT = fs.existsSync(path.join(SELF_DIR, "..", ".git"));
@@ -113,49 +115,46 @@ export function routeChild(e, cfg = loadZenithConfig()) {
   const tool = String(e?.tool || "").toLowerCase();
   if (!["subagent", "task"].includes(tool) || !e.input || typeof e.input !== "object") return null;
   const agentName = e.input?.agent || e.input?.subagent_type;
+  const category = categoryForAgent(agentName, "build");
+  const isVisionAgent = category === "vision";
+  const root = configDir();
+
   if (e.input.model) {
-    if (allowed(e.input.model, "subagent", cfg)) return null;
+    const modelOk = allowed(e.input.model, "subagent", cfg) && (!isVisionAgent || isVisionModel(e.input.model, root));
+    if (modelOk) return null;
   } else {
     const agentModel = configuredAgentModel(agentName);
-    if (agentModel && allowed(agentModel, "subagent", cfg)) return null;
+    const modelOk = Boolean(agentModel) && allowed(agentModel, "subagent", cfg) && (!isVisionAgent || isVisionModel(agentModel, root));
+    if (modelOk) return null;
   }
-  let chain = [];
+
+  let categories = {};
   let cooldown = {};
-  const root = configDir();
   const laddersPath = fs.existsSync(path.join(root, "ladders.json"))
     ? path.join(root, "ladders.json")
     : path.join(SELF_DIR, "ladders.json");
   try {
-    const { categories } = JSON.parse(fs.readFileSync(laddersPath, "utf8"));
-    const category = {
-      explorer: "explore",
-      explore: "explore",
-      "docs-lookup": "explore",
-      "doc-updater": "explore",
-      architect: "plan",
-      planner: "plan",
-      plan: "plan",
-      verifier: "review",
-      review: "review",
-      reviewer: "review",
-      "code-reviewer": "review",
-      "security-reviewer": "review",
-      "database-reviewer": "review",
-      "thermo-review": "review",
-      "thermo-quality-review": "review",
-      "comment-sicko": "review",
-      quick: "quick",
-      local: "quick",
-    }[agentName];
-    chain = categories?.[category] ?? categories?.build ?? [];
+    categories = JSON.parse(fs.readFileSync(laddersPath, "utf8")).categories || {};
   } catch {}
   try { cooldown = JSON.parse(fs.readFileSync(path.join(root, ".cooldown_state.json"), "utf8")); } catch {}
   const now = Date.now() / 1000;
-  const candidates = [...(cfg.localModels || []), ...chain, "opencode/muse-ember-1.1-free", ...(cfg.paidModels || [])];
+
+  const baseChain = isVisionAgent
+    ? [...(categories?.vision || []), ...(categories?.explore || []), ...(categories?.build || [])]
+    : [...(categories?.[category] || []), ...(categories?.build || [])];
+  const rawCandidates = [...new Set([...(cfg.localModels || []), ...baseChain, ...(cfg.paidModels || [])])];
+  const candidates = isVisionAgent
+    ? rawCandidates.filter((m) => isVisionModel(m, root))
+    : rawCandidates;
+
   const free = { ...cfg, routingProfile: "free-only", paidActions: [] };
   const eligible = (m) => allowed(m, "subagent", cfg) && !(cooldown[m]?.cooldown_until > now);
   const choice = candidates.find((m) => eligible(m) && allowed(m, "subagent", free)) ?? candidates.find(eligible);
-  if (!choice) return "Delegation blocked: no permitted child model in zenith-config.json.";
+  if (!choice) {
+    return isVisionAgent
+      ? "Delegation blocked: no permitted vision-capable child model in zenith-config.json."
+      : "Delegation blocked: no permitted child model in zenith-config.json.";
+  }
   e.input = { ...e.input, model: choice };
   return null;
 }

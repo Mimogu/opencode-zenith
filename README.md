@@ -34,10 +34,10 @@ flowchart TB
     L1 <--> L2
 
     subgraph L2["Layer 2 · In-Process Micro-Harness (12 Plugins)"]
-        CE["context-engine<br/>KV-Cache Lock · T0–T4 Context Lifecycle · handoff.v2 · 2-Tier Skill Router · Lessons · Adaptive Effort · Post-Edit Sensor"]
+        CE["context-engine<br/>KV-Cache Lock · Inline/Stacked /commands & /boost · T0–T4 Lifecycle · handoff.v2 · 2-Tier Skill Router · Lessons · Adaptive Effort · Post-Edit Sensor"]
         HE["hashline-edit<br/>hashline_read · hashline_edit · rlm_analyze"]
-        AF["auto-failover<br/>Window-Aware Cliff Waterfall · Protocol-Agnostic SSE Watchdog · Param Self-Healing · Paid Failback · Zero-Key Guard"]
-        Guards["Safety & Quality Guards<br/>verify-claims (Stub Detector + Downgrade/Combo Audit) · readonly-guard · undo-guard (/rewind) · approval-gate · tab-guard · subagent-dedupe · rtk · graphify · godot-headless"]
+        AF["auto-failover<br/>Modality-Aware Vision Failover + [VISION_UNAVAILABLE_GUARD] · Window-Aware Cliff Waterfall · SSE Watchdog · Param Self-Healing · Non-Blocking Cooldowns"]
+        Guards["Safety & Quality Guards<br/>verify-claims (Dynamic Reviewer Pool + Stub Detector) · readonly-guard · undo-guard (/rewind) · approval-gate · tab-guard · subagent-dedupe · rtk · graphify · godot-headless"]
     end
 
     L2 <--> L3
@@ -67,9 +67,11 @@ flowchart TB
 | **🐝 Parallel Multi-Worker Swarms (`zenith-swarm`)** | Run `/swarm` to coordinate parallel headless OpenCode workers over a shared SQLite WAL message board. Each worker edits in its own isolated `git worktree` (with `.env` safely excluded from commits), receives only its scoped brief + `#seq` board refs (strict progressive disclosure), and cleans up automatically after synthesis. |
 | **🔬 Parallel Deep Research (`/deep-research`)** | Need a thorough technical comparison? `/deep-research` splits your topic into orthogonal angles, launches parallel read-only researchers, synthesizes one cited Markdown report (`--out`), and can save findings directly into your Obsidian Brain Graph (`--save-to-vault`). |
 | **🧬 Self-Learning Engine (`zenith-evolve`)** | Weekly (or on demand via `/evolve`), Zenith mines recurring failure patterns from your sessions, benchmarks improvements against your personal 20-task suite, writes an actionable `evolution-report.md`, and runs **mutation testing** (`zenith-evolve mutate`) to catch weak tests that pass even when code is broken. |
-| **🩺 Dynamic Self-Healing & Cliff-Safe Failover** | Window-aware ladder selection (`contextWindow × 0.70 >= activeTokens`), **3-stage zero-LLM 1M→128k cliff waterfall** (Stage 0 dispatch → Stage 1 `<5 ms` reasoning/tool masking → Stage 2 `<6k`-token `zenith.handoff.v2` clean-room reset), same-provider + `thoughtSignature` reasoning sanitization, anti-loop compaction circuit breaker, protocol-agnostic SSE watchdogs (`120s` / `240s` / `360s`), automatic `Unknown parameter` stripping (`state/unsupported-params.json`), and capability-aware `sentinel.py` thresholds. 👉 [Self-Healing & Context Guide](docs/GUIDE.md#7-dynamic-self-healing-context-lifecycle--verification) |
-| **✅ Evidence-First Verification & Guardrails** | `verify-claims` always verifies `omniroute/*` combo routes and mid-session downgraded sessions, runs a zero-cost deterministic stub detector (`todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `NotImplementedError`, `// TODO: implement`), enforces mandatory GUI visual verification (`[GUARDRAIL]` via `grim`/`hyprctl` + `bin/see`), and routes `verifier`/`code-reviewer` cross-family on `omniroute/omni-review`. |
-| **🛡️ Zero-Key Safe Routing & Auto-Failover** | Works out of the box with **zero paid API keys**. If a model hits a rate limit (`429`), errors (`5xx`), stalls past its adaptive budget (after 1 same-model retry on strong/paid blips), or runs out of quota, `auto-failover` silently switches to the next healthy model on your ranked ladder (skipping `opencode/*-free` whenever OpenCode Go or the free-tier cap is active) — and never touches paid routes unless your `zenith-config.json` policy allows it. Python (`oclib.py`) and JS (`zenith-config.mjs`) agree on what is free (`nvidia/*`, `explabs/*`, `opencode/*-free`, `openrouter/*:free`) and what is paid (`google-ai-plan/*`, `anthropic/*`, `openai/*`, `opencode-go/*`, …). |
+| **⚡ Inline & Stacked `/commands` + AGY Parity (47 Commands)** | `slash-commands.mjs` dynamically expands all **47 slash commands** (including 13 AGY workflow & skill-mirror commands such as `/teamwork`, `/boost`, `/learn`, `/compact`, `/schedule`, `/browser`, `/brainstorming`) **mid-message** (`this is a test /code-review`) and **stacked** (`/grill-me /goal /swarm ...`) across stock OpenCode CLI & Desktop on Linux and Windows — with false-positive guards for paths, URLs, and code blocks, KV-cache-safe injection, and `/boost` `xhigh` + policy-respecting `strongStart` escalation. |
+| **👁️ Modality-Aware Vision Failover & Anti-Hallucination Guard** | `provider-capabilities.mjs` (`supportsVision`) + `media.mjs` (`hasImageInput`/`hasVisionTranscript`) route image turns exclusively to vision-capable models and the dedicated **`omni-vision`** combo. `vision.mjs` auto-transcribes attached images via `bin/see` (with direct OpenAI-compatible vision endpoint fallback when OmniRoute is offline), and if zero vision models are healthy, `auto-failover` injects **`[VISION_UNAVAILABLE_GUARD]`** so text-only fallbacks never hallucinate image content. |
+| **🩺 Dynamic Self-Healing & Cliff-Safe Failover** | Full dynamic model resolution across `agent-categories.mjs` (all 23 agents), `deploy_bundle.py`, `oclib.py` (`subscription_free_capped`, normalized `enrich_model_meta`), `strong-model.mjs` (double-prefix fix), `verify-claims` (dynamic reviewer pool + direct endpoints), `zenith-race`, and `zenith-swarm`. Pairs window-aware ladder selection (`contextWindow × 0.70 >= activeTokens`), **3-stage zero-LLM 1M→128k cliff waterfall**, same-provider `thoughtSignature` sanitization, protocol-agnostic SSE watchdogs (`120s`/`240s`/`360s`), `Unknown parameter` self-healing (`state/unsupported-params.json`), non-blocking atomic cooldowns, and capability-aware `sentinel.py` thresholds. 👉 [Self-Healing & Context Guide](docs/GUIDE.md#7-dynamic-self-healing-context-lifecycle--verification) |
+| **✅ Evidence-First Verification & Guardrails** | `verify-claims` dynamically resolves its reviewer pool from `reviewer-ranking.json`, `lab_results.json`, and `ladders.json` (falling back to direct OpenAI-compatible endpoints from `opencode.json` when OmniRoute is absent, with a `15 s` straggler grace cap), always verifies `omniroute/*` combo routes and mid-session downgraded sessions, runs a zero-cost deterministic stub detector (`todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `NotImplementedError`, `// TODO: implement`), enforces mandatory GUI visual verification (`[GUARDRAIL]` via `grim`/`hyprctl` + `bin/see`), and routes `verifier`/`code-reviewer` cross-family on `omniroute/omni-review`. |
+| **🛡️ Zero-Key Safe Routing, Speed & Cross-Platform Parity** | Works out of the box with **zero paid API keys**. `auto-failover` silently switches on `429`/`5xx`/stalls/quota (skipping capped `opencode/*-free` whenever OpenCode Go or `subscription_free_capped` is active) and never touches paid routes unless `zenith-config.json` allows it. Includes `browsers.mjs` 15-minute TTL + intent gating, `secrets.mjs` secret-key filtering, fast `<1s` `oc-status.py`, `uv_cwd` deleted-CWD crash guards on Linux (`~/.local/bin/opencode*`) & Windows (`opencode.cmd`), Windows `browse` MCP object timeouts, and Windows retired-model filtering. |
 
 ---
 
@@ -200,53 +202,66 @@ Or inside OpenCode chat: `/deep-research "Compare SQLite WAL vs rollback journal
 ## 📚 Reference Hub (Click to Expand)
 
 <details>
-<summary><b>🕹️ All 34 Slash Commands</b> — Build, review, explore, automate, and evolve</summary>
+<summary><b>🕹️ All 47 Slash Commands</b> — Build, review, explore, automate, and evolve (inline &amp; stacked supported)</summary>
 
-Full usage examples live in the [Complete Skills Catalog](docs/skills-catalog.md#1-slash-commands-command).
+Every command works at the start of a message, **inline mid-message** (`this is a test /code-review`), or **stacked** (`/grill-me /goal /swarm ...`) across stock OpenCode CLI & Desktop on Linux and Windows (guarded against paths, URLs, and code blocks; opt out with `#nocmds` or `OPENCODE_NO_SLASH_EXPANDER=1`). Full usage examples live in the [Complete Skills Catalog](docs/skills-catalog.md#1-slash-commands-command).
 
 | Category | Commands |
 | :--- | :--- |
-| **Build, Debug & Test** | `/feature-dev` · `/plan` · `/debug` · `/build-fix` · `/tdd` · `/test-coverage` · `/refactor-clean` · `/verify` · `/eval` · `/scratch` |
-| **Review & Security** | `/code-review` · `/review-pr` · `/security-scan` · `/grill-me` |
-| **Exploration & Docs** | `/explore` · `/deep-research` · `/graphify` · `/update-docs` · `/aside` · `/checkpoint` · `/handoff` |
-| **Media & Automation** | `/img` · `/video` · `/loop` · `/stop` · `/goal` · `/ralph-loop` · `/race` · `/swarm` |
-| **Harness, Memory & Skills** | `/oc-status` · `/lab` · `/dream` · `/evolve` · `/skill-create` |
+| **Build, Plan & Debug** | `/feature-dev` · `/plan` · `/plans` · `/brainstorming` · `/debug` · `/systematic-debugging` · `/build-fix` · `/tdd` · `/test-coverage` · `/refactor-clean` · `/verify` · `/verification-before-completion` · `/eval` · `/scratch` |
+| **Review, Security & Git** | `/code-review` · `/review-pr` · `/security-scan` · `/grill-me` · `/git-workflow` |
+| **Exploration, Context & Docs** | `/explore` · `/deep-research` · `/graphify` · `/update-docs` · `/aside` · `/checkpoint` · `/compact` · `/handoff` |
+| **Multi-Agent, Media & Automation** | `/teamwork` · `/boost` · `/browser` · `/img` · `/video` · `/loop` · `/schedule` · `/stop` · `/goal` · `/ralph-loop` · `/race` · `/swarm` |
+| **Harness, Memory & Skills** | `/oc-status` · `/lab` · `/learn` · `/dream` · `/evolve` · `/find-skills` · `/skill-create` · `/skill-creator` |
 
 | Command | What it does | Example |
 | :--- | :--- | :--- |
 | `/aside` | Answer a quick side question without derailing the current task | `/aside difference between TCP and UDP?` |
+| `/boost` | Max-rigor escalation mode: deep analysis, edge-case audit, and policy-respecting `xhigh` effort + `strongStart` routing | `/boost audit the payment lock logic` |
+| `/brainstorming` | AGY design discovery with read-only `<HARD-GATE>`, codebase recon first, 2–3 approaches, and `/plan` handoff | `/brainstorming redesign notification routing` |
+| `/browser` | Interactive browser automation & inspection: lightest tool first, single new tab hygiene, `see` visual checks, and approval gates | `/browser inspect staging checkout flow` |
 | `/build-fix` | Fix build/compiler errors surgically one at a time | `/build-fix npm run build fails with TS2322` |
 | `/checkpoint` | Save verification state and progress checkpoint | `/checkpoint save migration progress` |
-| `/code-review` | Review code for quality, security, and maintainability | `/code-review check staged changes` |
-| `/debug` | Systematic 4-phase root-cause debugging workflow | `/debug checkout button fails on Safari` |
+| `/code-review` | Two-sided AGY code review: crafted `BASE_SHA..HEAD_SHA` requests and technical verification / YAGNI pushback when receiving feedback | `/code-review check staged changes` |
+| `/compact` | Proactively compress context into a Verified Workspace Ledger and persist `.zenith/handoffs/latest.yaml` (`zenith.handoff.v2`) | `/compact before switching to integration tests` |
+| `/debug` | AGY systematic debugging: Iron Law root-cause first, boundary instrumentation, failing test first, and 3-strike architectural gate | `/debug checkout button fails on Safari` |
 | `/deep-research` | Parallel multi-angle read-only research & cited report (`zenith-swarm research`) | `/deep-research "SQLite WAL vs rollback" --save-to-vault` |
 | `/dream` | Run sleep-time memory consolidation & Obsidian sync (`zenith-dream`) | `/dream --dry-run` |
 | `/eval` | Evaluate changes against acceptance criteria | `/eval check this PR against the spec` |
 | `/evolve` | Run offline GEPA self-evolution report (`zenith-evolve`) | `/evolve --dry-run` |
 | `/explore` | Explore and explain codebase architecture via explorer subagent | `/explore how does auth reach the DB?` |
 | `/feature-dev` | Guided feature development with architecture focus | `/feature-dev add CSV export to reports` |
-| `/goal` | Autonomous deep-dive execution until objectively verified | `/goal migrate retries and prove tests pass` |
+| `/find-skills` | Check local `~/.agent-vault/INDEX.md` first, search via non-interactive `oc-skills find`, and install with security scanning | `/find-skills playwright visual testing` |
+| `/git-workflow` | AGY end-to-end Git discipline: branching, conventional commits, safe merge/rebase, worktree isolation, and verified branch finishing | `/git-workflow prepare feature/auth for PR` |
+| `/goal` | Autonomous deep-dive execution with Iron Law fresh verification, milestones, 3-strike stop rule, and `/ralph-loop`/`/swarm` escalation | `/goal migrate retries and prove tests pass` |
 | `/graphify` | Query the project's Graphify knowledge graph | `/graphify query "what calls payments?"` |
-| `/grill-me` | Interactive design alignment interview before major changes | `/grill-me stress-test my checkout redesign` |
+| `/grill-me` | Read-only design alignment interview (`<HARD-GATE>`) with codebase recon first and clean `/plan` handoff | `/grill-me stress-test my checkout redesign` |
 | `/handoff` | Resume seamlessly from a saved Zenith v2 context handoff YAML snapshot | `/handoff` |
 | `/img` | Create or edit an image with native `generate_image` | `/img minimal isometric workshop, square` |
 | `/lab` | Run the live model capability lab and recalibrate ladders | `/lab compare free models on fix-bug` |
+| `/learn` | Curate session learnings: manage procedural guardrails via `oc-lessons`, save verified L2 facts, and preview `zenith-dream` | `/learn record the SQLite WAL lock fix` |
 | `/loop` | Schedule a recurring task with native automations | `/loop 30m check system health` |
-| `/oc-status` | Show live harness status (ladders, cooldowns, services, memory) | `/oc-status` |
-| `/plan` | Create an implementation plan with blast-radius analysis | `/plan rollout for the auth rewrite` |
+| `/oc-status` | Show live harness status (`<1s`: ladders, cooldowns, services, memory) | `/oc-status` |
+| `/plan` | AGY implementation plan: scope check, `Consumes`/`Produces` interfaces, bite-sized TDD steps, no placeholders, and self-review | `/plan rollout for the auth rewrite` |
+| `/plans` | AGY dual-verb planning workflow (`write` plan-only with zero edits, or `execute` an approved plan with review checkpoints) | `/plans write billing webhook retry architecture` |
 | `/race` | Best-of-N parallel git worktree tournament (`zenith-race`) | `/race --prompt "fix race" --verify "pytest"` |
 | `/ralph-loop` | Fresh-context-per-task autonomous outer loop (`zenith-loop`) | `/ralph-loop run --max-tasks 5 --sandbox` |
 | `/refactor-clean` | Remove dead code and consolidate duplicates | `/refactor-clean src/legacy` |
 | `/review-pr` | Review correctness, tests, types, and security | `/review-pr 42 --focus=tests` |
+| `/schedule` | Create, inspect, pause, resume, update, or delete cron/recurring automations strictly via native `tools.automation.*` | `/schedule every weekday 09:00 run health audit` |
 | `/scratch` | Run an isolated scratch script to test an API or repro | `/scratch test date-parsing edge case` |
 | `/security-scan` | Audit agents, hooks, MCPs, permissions, and secrets | `/security-scan audit MCP permissions` |
 | `/skill-create` | Turn git history or workflows into reusable skills | `/skill-create make release checklist skill` |
-| `/stop` | Pause or delete a recurring `/loop` automation | `/stop pause the health-scan loop` |
-| `/swarm` | Parallel multi-worker swarm over a shared SQLite board (`zenith-swarm`) | `/swarm run --dir . --tasks tasks.json --worktrees` |
+| `/skill-creator` | AGY skill authoring workflow: compliant `SKILL.md`, progressive disclosure, evals/benchmarks, trigger optimization, and audit check | `/skill-creator build and benchmark a dbt skill` |
+| `/stop` | Pause or delete a recurring `/loop` or `/schedule` automation | `/stop pause the health-scan loop` |
+| `/swarm` | Parallel multi-worker swarm (`zenith-swarm`) with right-sizing, disjoint ownership, cold-start briefs, and author != verifier | `/swarm run --dir . --tasks tasks.json --worktrees` |
+| `/systematic-debugging` | AGY root-cause debugging protocol: Iron Law first, multi-component instrumentation, single-variable hypotheses, and 3-strike gate | `/systematic-debugging isolate flaky websocket test` |
 | `/tdd` | Enforce TDD workflow with 80%+ coverage | `/tdd write tests then implement discount` |
+| `/teamwork` | Coordinate specialist subagents in-session via native `task` (parallel read-only recon, disjoint edits, crafted briefs, author != verifier) | `/teamwork audit API, implement pagination, verify` |
 | `/test-coverage` | Analyze and improve test coverage | `/test-coverage raise coverage on billing` |
 | `/update-docs` | Update documentation for recent changes | `/update-docs document the new CLI flags` |
-| `/verify` | Run 6-phase mechanical verification with raw exit codes | `/verify` |
+| `/verification-before-completion` | AGY verification gate: Iron Law fresh command evidence before any completion claim, Red-Flag wording ban, and VCS diff audit | `/verification-before-completion check auth fix` |
+| `/verify` | 6-phase mechanical verification with Iron Law fresh evidence, Red-Flag ban, Red-Green regression proof, and VCS diff audit | `/verify` |
 | `/video` | Create a video with native `generate_video` | `/video paper plane over desk, 5s, silent` |
 
 </details>
@@ -256,15 +271,15 @@ Full usage examples live in the [Complete Skills Catalog](docs/skills-catalog.md
 
 | Plugin | What It Does |
 | :--- | :--- |
-| **`context-engine`** | Core micro-harness: KV-cache prefix locking (`turnEnvelopes`), T0–T4 context lifecycle (`tool-output.mjs` `>32 KB` disk offloading, `context-budget.mjs` measured-token dual ceilings, `handoff.mjs` `zenith.handoff.v2` `≤3 KB` YAML rollover snapshots + live `git` compaction anchoring + same-provider `thoughtSignature` sanitization), 2-tier body-aware `SkillRouter`, procedural guardrails (`lessons.mjs`), tail-recitation progress (`progress.mjs`), cache-aligned observation masking (`prune.mjs`), `ThrashCircuitBreaker` (`guards.mjs`), adaptive `effort-router.mjs`, `post-edit-sensor.mjs`, `nudge-gate.mjs`, SWE-agent `read-viewport.mjs`, `gui-visual-verify` `[GUARDRAIL]` playbook, `toolhints.mjs`, secret redaction (`secrets.mjs`), and media caps. |
+| **`context-engine`** | Core micro-harness: KV-cache prefix locking (`turnEnvelopes`), **inline & stacked `/command` expander (`slash-commands.mjs`, 47 commands + `/boost` `xhigh`/`strongStart`)**, T0–T4 context lifecycle (`tool-output.mjs` `>32 KB` disk offloading, `context-budget.mjs` dual ceilings, `handoff.mjs` `zenith.handoff.v2` `≤3 KB` YAML rollover + live `git` compaction anchoring + same-provider `thoughtSignature` sanitization), 2-tier body-aware `SkillRouter`, dynamic `strong-model.mjs` (double-prefix fix + cached readonly SQLite) & `skill-finder.mjs`, `vision.mjs` auto-transcription via `bin/see` (with direct OpenAI-compatible vision fallback & anti-hallucination reminder), `browsers.mjs` 15m TTL + intent gating, `secrets.mjs` secret-key filtering, procedural guardrails (`lessons.mjs`), tail-recitation (`progress.mjs`), observation masking (`prune.mjs`), `ThrashCircuitBreaker` (`guards.mjs`), adaptive `effort-router.mjs`, `post-edit-sensor.mjs`, `nudge-gate.mjs`, `read-viewport.mjs`, `gui-visual-verify` `[GUARDRAIL]`, `toolhints.mjs`, and `media.mjs` (`hasImageInput`/`hasVisionTranscript` + base64 caps). |
 | **`hashline-edit`** | Registers `hashline_read`, `hashline_edit` (`LINE#HASH` zero-drift atomic edits; keeps CRLF, BOM, file mode and symlinks), and `rlm_analyze` (sandboxed read-only Python 3 REPL for oversized files). Relative paths resolve against the session's project directory (optional `workdir` argument). |
-| **`auto-failover`** | Window-aware ladder selection (`contextWindow × 0.70 >= activeTokens`), 3-stage zero-LLM 1M→128k cliff waterfall (Stage 0 dispatch, Stage 1 `<5 ms` reasoning/tool masking, Stage 2 `<6k`-token `zenith.handoff.v2` clean-room reset), anti-loop compaction circuit breaker, protocol-agnostic SSE progress watchdog (`120 s` / `240 s` / `360 s` + 1 same-model retry on strong/paid blips), automatic `Unknown parameter` learning & stripping (`state/unsupported-params.json`), post-compaction `sessionTokens` measurement, OpenCode Go free-cap skipping, scoped OmniRoute `401` cooldowns, auto-restarting `omniroute.service` on `ECONNREFUSED`, and safe cross-provider paid failback. |
-| **`verify-claims`** | Checks edited file mtimes, zero-cost deterministic stub detection (`todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `NotImplementedError`, `// TODO: implement`), document figures (`doc-audit`), media outputs, and mutation-testing signals (including `hashline_edit` and other `tools[...]` edits inside Code Mode `execute`; aborted edits never count); always verifies `omniroute/*` combo routes and mid-session downgraded sessions, and skips LLM review only on non-downgraded frontier strong/paid models. |
+| **`auto-failover`** | **Modality-aware vision failover** (`provider-capabilities.mjs` `supportsVision`, `omni-vision` combo, and single-use **`[VISION_UNAVAILABLE_GUARD]`** when zero vision models are healthy), canonical `agent-categories.mjs` (all 23 agents), window-aware ladder selection (`contextWindow × 0.70 >= activeTokens`), 3-stage zero-LLM 1M→128k cliff waterfall, anti-loop compaction circuit breaker, protocol-agnostic SSE progress watchdog (`120 s` / `240 s` / `360 s` + 1 same-model retry on strong/paid blips), automatic `Unknown parameter` learning & stripping (`state/unsupported-params.json`), **non-blocking atomic cooldown writes** (`writeCooldownFallback` + async ledger sync), dynamic `experimental.model.resolve` pin recovery, post-compaction `sessionTokens`, OpenCode Go / `subscription_free_capped` skipping, scoped OmniRoute `401` cooldowns, auto-restarting `omniroute.service` on `ECONNREFUSED`, and safe cross-provider paid failback. |
+| **`verify-claims`** | Checks edited file mtimes, zero-cost deterministic stub detection (`todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `NotImplementedError`, `// TODO: implement`), document figures (`doc-audit`), media outputs, and mutation-testing signals (including `hashline_edit` and Code Mode `execute` edits); dynamically builds its reviewer pool (`reviewer-ranking.json` + `lab_results.json` + `ladders.json` + `opencode.json`), discovers direct OpenAI-compatible endpoints (`directProviders()`) so reviews work even when OmniRoute is offline, caps straggler grace at `15 s`, always verifies `omniroute/*` combos and downgraded sessions, and skips LLM review only on non-downgraded frontier strong/paid models. |
 | **`readonly-guard`** | Programmatically blocks file writes, `hashline_edit` (direct or via Code Mode `execute`), and mutating shell commands/redirections for read-only agents (`explorer`, `quick`, `reviewer`, `plan`, or any agent with `edit: deny`). |
 | **`approval-gate`** | Holds risky browser publishing, posting, or form-sending actions until you approve in chat (or via `oc-approve`), refunding single-use approvals if blocked downstream. |
 | **`undo-guard`** | Snapshots targeted files (≤ 25 MB, skipping `.git`/`node_modules`, unwrapping `rtk`) to `~/.local/share/opencode/undo/` before destructive edits/deletes (direct tools, `apply_patch`/`multiedit`, and edits inside Code Mode `execute`), coupled with `/rewind` (`undo-list` to inspect). |
 | **`tab-guard`** | Prevents agents from navigating or closing browser tabs they didn't open themselves. |
-| **`subagent-dedupe`** | Stops duplicate identical subagent calls when nothing changed in between (edits inside Code Mode `execute` count as changes). |
+| **`subagent-dedupe`** | Stops duplicate identical subagent calls when nothing changed in between (edits inside Code Mode `execute` count as changes), using shared `agent-categories.mjs` and strictly vision-filtering `vision` subagents via `isVisionModel()`. |
 | **`godot-headless.js`** | Adds `--headless` to agent Godot commands (except `-e`/`--editor`) so desktop windows never steal focus. |
 | **`graphify.js`** | Post-execution knowledge-graph hints without bypassing shell permission rules. |
 | **`rtk.ts`** | Compresses noisy shell outputs via `rtk` while preserving permission prompts. |
@@ -339,8 +354,8 @@ Zenith routes web tasks cleanly (see [config/CONNECTORS.md](config/CONNECTORS.md
 Disable any individual harness layer without editing files (see [docs/GUIDE.md](docs/GUIDE.md#8-troubleshooting--kill-switches) for the full table):
 
 - **Master switch:** `OPENCODE_CONTEXT_ENGINE=0` (disables the entire context engine)
-- **Per-prompt tags:** `#noskills`, `#nomem`, `#noimgread`, `#noinstall`
-- **Common toggles:** `OPENCODE_NO_FAILOVER=1`, `OPENCODE_NO_HASHLINE_EDIT=1`, `OPENCODE_NO_READONLY_GUARD=1`, `OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_RECALL=1`, `OPENCODE_NO_LESSONS=1`, `OPENCODE_NO_PRUNE=1`, `OPENCODE_NO_EFFORT_ROUTER=1`, `OPENCODE_NO_POST_EDIT_SENSOR=1`, `OPENCODE_NO_CIRCUIT_BREAKER=1`, `OPENCODE_NO_VERIFY_CLAIMS=1`, `OPENCODE_NO_UNDO_GUARD=1`, `OPENCODE_NO_APPROVAL_GATE=1`, `OPENCODE_NO_TAB_GUARD=1`, `OPENCODE_STOP_OLLAMA_ON_IDLE=1`, `RTK_DISABLED=1`.
+- **Per-prompt tags:** `#nocmds`, `#noskills`, `#nomem`, `#noimgread`, `#noinstall`
+- **Common toggles:** `OPENCODE_NO_SLASH_EXPANDER=1`, `OPENCODE_NO_FAILOVER=1`, `OPENCODE_NO_HASHLINE_EDIT=1`, `OPENCODE_NO_READONLY_GUARD=1`, `OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_RECALL=1`, `OPENCODE_NO_LESSONS=1`, `OPENCODE_NO_PRUNE=1`, `OPENCODE_NO_EFFORT_ROUTER=1`, `OPENCODE_NO_POST_EDIT_SENSOR=1`, `OPENCODE_NO_CIRCUIT_BREAKER=1`, `OPENCODE_NO_VERIFY_CLAIMS=1`, `OPENCODE_NO_UNDO_GUARD=1`, `OPENCODE_NO_APPROVAL_GATE=1`, `OPENCODE_NO_TAB_GUARD=1`, `OPENCODE_STOP_OLLAMA_ON_IDLE=1`, `RTK_DISABLED=1`.
 
 </details>
 
@@ -350,12 +365,12 @@ Disable any individual harness layer without editing files (see [docs/GUIDE.md](
 **Read-Only Diagnostic CLIs (Zero Model Calls):**
 ```bash
 zenith-doctor                   # Policy, config, plugins, MCP, and env health check
-~/.config/opencode/oc-status.py # Live ladders, cooldowns, services, memory & Ollama
+~/.config/opencode/oc-status.py # Fast (<1s) live ladders, cooldowns, services, memory & Ollama
 zenith-cache --days 7           # Prompt-cache hit rates by model
 zenith-usage --days 7           # Rolling token & step totals
 ```
 
-**Repository Test Suite (Python + Bun + Node)** — `audit.py` **0 errors** (290 skills, 34 commands, 23 agents, 12 plugins):
+**Repository Test Suite (Python + Bun + Node)** — `audit.py` **0 errors** (290 skills, 47 commands, 23 agents, 12 plugins):
 ```bash
 python3 scripts/audit.py --installed
 pyright
@@ -384,9 +399,9 @@ scripts/smoke-linux.sh
 
 ## 🔄 Updating & Uninstalling
 
-- **Update:** Re-run `./install.sh` (or `git pull && ./install.sh` on Linux; `windows\install.bat` on Windows). Your API keys (`free-models.env`), `zenith-config.json`, `memory-vault/`, memory database (`l2_memory.db`), custom skills, and your own `opencode.json` providers, models, MCP servers and default model (e.g. `google-ai-plan/gemini-4-neon`) are **never overwritten**; retired models are dropped and your previous config is backed up automatically.
+- **Update:** Re-run `./install.sh` (or `git pull && ./install.sh` on Linux; `windows\install.bat` on Windows). Your API keys (`free-models.env`), `zenith-config.json`, `memory-vault/`, memory database (`l2_memory.db`), custom skills, and your own `opencode.json` providers, models, MCP servers and default model (e.g. `google-ai-plan/gemini-4-neon`) are **never overwritten**; retired models are dropped dynamically and your previous config is backed up automatically.
 - **Uninstall:** Run `./uninstall.sh` (Linux) or `windows\uninstall.bat` (Windows); add `-y` (or `ZENITH_YES=1`) to answer yes to every prompt. Stops timers/services and the on-demand stack, removes `~/.local/bin` symlinks, preserves `~/.agent-vault`, and prompts before removing `~/.config/opencode`. Base runtimes (Git, Python, Node, Bun, OpenCode CLI) stay installed.
-- **Windows commands:** The Windows installer creates `.cmd` shims in `%USERPROFILE%\.config\opencode\bin` (on your PATH) for `opencode`, every `zenith-*` CLI, and every `config/bin/*` tool (`see`, `zenith-doctor`, `oc-skills`, …; bash tools run through Git Bash).
+- **Cross-platform launcher & Windows parity:** On Linux, `install.sh` wraps `~/.local/bin/opencode` and `~/.local/bin/opencode-desktop` with a **`uv_cwd` deleted-CWD crash guard** (falling back to `$HOME` if your shell's working directory was deleted while preserving custom wrappers). On Windows, `windows\install.ps1` creates `.cmd` shims in `%USERPROFILE%\.config\opencode\bin` (on your PATH) for `opencode` (with the same deleted-CWD guard and `free-models.env` loader), every `zenith-*` CLI, and every `config/bin/*` tool (`see`, `zenith-doctor`, `oc-skills`, …; bash tools run through Git Bash), uses the canonical `browse` MCP object timeout (`startup`/`catalog`/`execution`), and applies `Test-RetiredModel` filtering to `omniroute-combos.json`.
 
 ---
 

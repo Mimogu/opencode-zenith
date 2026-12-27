@@ -46,6 +46,7 @@ IS_WINDOWS = os.name == "nt"
 _INITIAL_CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_DIR = _INITIAL_CONFIG_DIR
 STATE_DIR = os.path.join(CONFIG_DIR, "state")
+_INITIAL_STATE_DIR = STATE_DIR
 AGENTS_DIR = os.path.join(CONFIG_DIR, "agents")
 LADDERS_PATH = os.path.join(CONFIG_DIR, "ladders.json")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "opencode.json")
@@ -351,8 +352,76 @@ def update_ladders(mutator: Callable[[dict], None]) -> dict:
 
 
 def ladder_head(category: str) -> str:
-    chain = load_ladders()["categories"].get(category) or []
-    return chain[0] if chain else "opencode/deepseek-v4.1-flash-free"
+    ladders = load_ladders()
+    policy = routing_policy()
+    ledger = load_ledger()
+    now = time.time()
+    capped = opencode_free_capped(now, ledger)
+    cats = ladders.get("categories") or {}
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def _add(m: Any) -> None:
+        if not isinstance(m, str):
+            return
+        clean = m.strip()
+        base = clean.partition("#")[0]
+        if not clean or clean in seen or "/" not in base:
+            return
+        if NON_CHAT_RE.search(base) or RETIRED_MODEL_RE.search(base):
+            return
+        seen.add(clean)
+        candidates.append(clean)
+
+    for m in cats.get(category) or []:
+        _add(m)
+    for cat in CATEGORIES:
+        if cat != category:
+            for m in cats.get(cat) or []:
+                _add(m)
+    cfg = load_json(CONFIG_PATH, {}) or {}
+    if isinstance(cfg, dict):
+        providers_cfg = cfg.get("providers") or {}
+        if isinstance(providers_cfg, dict):
+            for prov, pdata in providers_cfg.items():
+                models_map = (pdata or {}).get("models") if isinstance(pdata, dict) else None
+                if isinstance(prov, str) and prov and isinstance(models_map, dict):
+                    for mid in models_map:
+                        if isinstance(mid, str) and mid:
+                            _add(f"{prov}/{mid}")
+
+    has_policy = type(policy.get("version")) is int and policy.get("version") == 1
+    excluded = policy.get("excludedModels", []) if has_policy else list(DEFAULT_EXCLUDED_MODELS)
+    filtered = [m for m in candidates if not _listed(m, excluded)]
+
+    def _permitted(m: str) -> bool:
+        if not has_policy:
+            return True
+        return route_allowed(m, "default", policy) or route_allowed(m, "fallback", policy)
+
+    # 1. Healthy, non-capped, policy-permitted candidate
+    for m in filtered:
+        if _permitted(m) and not (capped and is_opencode_free(m, policy)) and ledger_available(ledger, m, now):
+            return m
+    # 2. Non-capped, policy-permitted candidate (even if cooling down)
+    for m in filtered:
+        if _permitted(m) and not (capped and is_opencode_free(m, policy)):
+            return m
+    # 3. Healthy, non-capped candidate (when policy is missing/strict)
+    for m in filtered:
+        if not (capped and is_opencode_free(m, policy)) and ledger_available(ledger, m, now):
+            return m
+    # 4. Any non-capped candidate, or first available candidate
+    for m in filtered:
+        if not (capped and is_opencode_free(m, policy)):
+            return m
+    if filtered:
+        return filtered[0]
+    if isinstance(cfg, dict) and isinstance(cfg.get("model"), str) and "/" in cfg["model"]:
+        return cfg["model"]
+    fallback_chain = default_ladders()["categories"].get(category) or default_ladders()["categories"]["build"]
+    return fallback_chain[0]
 
 
 # -------------------------------------------------------------- model listing
@@ -1332,18 +1401,104 @@ def free_limit_since(since: float) -> bool:
     return False
 
 
+def _state_path(filename: str, config_dir: str | None = None) -> str:
+    if config_dir is not None:
+        return os.path.join(config_dir, "state", filename)
+    if CONFIG_DIR != _INITIAL_CONFIG_DIR and STATE_DIR == _INITIAL_STATE_DIR:
+        return os.path.join(CONFIG_DIR, "state", filename)
+    return os.path.join(STATE_DIR, filename)
+
+
+def _num_ge(value: Any, threshold: float) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return float(value) >= threshold
+    try:
+        return float(value) >= threshold
+    except (TypeError, ValueError):
+        return False
+
+
+def subscription_free_capped(
+    now: float | None = None,
+    config_dir: str | None = None,
+) -> bool:
+    """True if `state/subscription.json` indicates OpenCode Go is active or the
+    OpenCode free tier is permanently/explicitly capped."""
+    sub_path = _state_path("subscription.json", config_dir=config_dir)
+    if not os.path.exists(sub_path):
+        return False
+    sub = load_json(sub_path, None)
+    if not isinstance(sub, dict):
+        return False
+    free_obj = sub.get("free")
+    if (
+        sub.get("freeCapped") is True
+        or sub.get("free_capped") is True
+        or sub.get("freeLimited") is True
+        or sub.get("capped") is True
+        or sub.get("opencodeFreeCapped") is True
+        or sub.get("freeTierCapped") is True
+        or sub.get("goActive") is True
+        or sub.get("plan") == "go"
+        or sub.get("tier") == "go"
+        or sub.get("status") == "go-active"
+        or (isinstance(free_obj, dict) and (free_obj.get("limited") is True or _num_ge(free_obj.get("percent"), 100.0)))
+    ):
+        return True
+
+    now_s = time.time() if now is None else float(now)
+    now_ms = now_s * 1000.0
+    raw_checked = sub.get("checked")
+    checked_ms: float | None = None
+    if isinstance(raw_checked, (int, float)) and not isinstance(raw_checked, bool):
+        val = float(raw_checked)
+        if val > 1e11:
+            checked_ms = val
+        elif now_s > 1e8:
+            checked_ms = val * 1000.0
+        else:
+            checked_ms = val if val > now_s * 100.0 else val * 1000.0
+    fresh = checked_ms is None or (now_ms - checked_ms <= 24 * 3600_000)
+
+    models = sub.get("models")
+    has_go_models = isinstance(models, list) and any(
+        isinstance(m, str) and m.startswith("opencode-go/") for m in models
+    )
+    meters = sub.get("meters")
+    has_go_meters = isinstance(meters, list) and len(meters) > 0
+    return bool(fresh and (has_go_models or has_go_meters))
+
+
 def opencode_free_capped(
     now: float | None = None,
     ledger: dict | None = None,
     lookback_s: float = 1800,
     cleared_at: float = 0.0,
+    config_dir: str | None = None,
 ) -> bool:
     """True if OpenCode shared free allowance or OpenCode Go free-tier block is active."""
     now_s = time.time() if now is None else now
-    if free_limit_since(max(now_s - lookback_s, cleared_at)):
+    if subscription_free_capped(now=now_s, config_dir=config_dir):
         return True
-    led = load_ledger() if ledger is None else ledger
-    policy = routing_policy()
+    if (
+        (config_dir is None or os.path.abspath(config_dir) == os.path.abspath(_INITIAL_CONFIG_DIR))
+        and free_limit_since(max(now_s - lookback_s, cleared_at))
+    ):
+        return True
+    if ledger is not None:
+        led = ledger
+    elif config_dir is not None:
+        led = load_json(os.path.join(config_dir, ".cooldown_state.json"), {}) or {}
+    else:
+        led = load_ledger()
+    if config_dir is not None:
+        zpath = os.path.join(config_dir, "zenith-config.json")
+        raw_pol = load_json(zpath, {}) or {}
+        policy = raw_pol if isinstance(raw_pol, dict) and raw_pol.get("version") == 1 else {}
+    else:
+        policy = routing_policy()
     for model, info in (led or {}).items():
         if not is_opencode_free(model, policy) or not isinstance(info, dict):
             continue
@@ -1358,10 +1513,303 @@ def opencode_free_capped(
 # ------------------------------------------------------------- model metadata
 
 MODELS_DEV_URL = "https://models.dev/api.json"
+_MODEL_LOOSE_SUFFIX_RE = re.compile(
+    r"(?:-\d+b(?:-a\d+b)?|-(?:preview|latest|instruct|it|fast|chat|thinking|low|medium|high|xhigh|max))+$",
+    re.IGNORECASE,
+)
+_VISION_MODEL_RE = re.compile(
+    r"(?:(?:^|[-_/])vl(?:\b|[-_])|nemotron-3\.5-super-vl)",
+    re.IGNORECASE,
+)
+_NEMOTRON_LIGHTNING_RE = re.compile(r"nemotron-3\.5-lightning", re.IGNORECASE)
+NEMOTRON_LIGHTNING_CONTEXT = 262144
+
+
+def _normalized_model_keys(model_id: str) -> list[str]:
+    """Return ordered normalized base keys (most specific to loosest) for cross-provider matching."""
+    base = str(model_id or "").strip().partition("#")[0].lower()
+    if not base:
+        return []
+    tail = base.rsplit("/", 1)[-1].split(":", 1)[0].strip()
+    if not tail:
+        return []
+    stem = re.sub(r"-free$", "", tail)
+    loose = _MODEL_LOOSE_SUFFIX_RE.sub("", stem)
+    keys: list[str] = []
+    for k in (tail, stem, loose):
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
+def _vision_calibrated_sets(vision_state: dict | None = None) -> tuple[set[str], set[str]]:
+    """Extract verified vision-capable model IDs and normalized keys from state/vision-models.json."""
+    if vision_state is None:
+        vpath = _state_path("vision-models.json")
+        vision_state = load_json(vpath, {}) if os.path.exists(vpath) else {}
+    if not isinstance(vision_state, dict):
+        return set(), set()
+
+    exact: set[str] = set()
+    keys: set[str] = set()
+
+    def _record(mid: str) -> None:
+        clean = mid.strip().partition("#")[0].lower()
+        if not clean or clean in ("auto", "auto/vision", "auto/best-vision"):
+            return
+        exact.add(clean)
+        if not clean.startswith("omniroute/"):
+            exact.add(f"omniroute/{clean}")
+        for k in _normalized_model_keys(clean)[:2]:
+            keys.add(k)
+
+    models_map = vision_state.get("models")
+    if isinstance(models_map, dict):
+        for mid, info in models_map.items():
+            if not isinstance(mid, str) or not isinstance(info, dict):
+                continue
+            if info.get("supportsVision") is True or info.get("attachment") is True:
+                _record(mid)
+                continue
+            runs = info.get("runs")
+            if isinstance(runs, list) and any(
+                isinstance(r, dict)
+                and isinstance(r.get("score"), (int, float))
+                and not isinstance(r.get("score"), bool)
+                and float(r["score"]) > 0
+                for r in runs
+            ):
+                _record(mid)
+
+    ranking = vision_state.get("ranking")
+    if isinstance(ranking, list):
+        for item in ranking:
+            if not isinstance(item, dict):
+                continue
+            mid = item.get("model")
+            score = item.get("score", 0)
+            if (
+                isinstance(mid, str)
+                and isinstance(score, (int, float))
+                and not isinstance(score, bool)
+                and float(score) > 0
+            ):
+                _record(mid)
+    return exact, keys
+
+
+def _declared_model_specs(cfg: dict | None = None) -> dict[str, dict[str, Any]]:
+    """Extract declared model metadata from opencode.json providers.*.models."""
+    if cfg is None:
+        cfg = load_json(CONFIG_PATH, {}) if os.path.exists(CONFIG_PATH) else {}
+    if not isinstance(cfg, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    provs = cfg.get("providers") or cfg.get("provider") or {}
+    if not isinstance(provs, dict):
+        return out
+    for prov, pdata in provs.items():
+        if not isinstance(prov, str) or not prov or not isinstance(pdata, dict):
+            continue
+        models_map = pdata.get("models")
+        if not isinstance(models_map, dict):
+            continue
+        for mid, mcfg in models_map.items():
+            if not isinstance(mid, str) or not mid or not isinstance(mcfg, dict):
+                continue
+            full_id = f"{prov}/{mid}"
+            raw_limits = mcfg.get("limit")
+            limits: dict[str, Any] = raw_limits if isinstance(raw_limits, dict) else {}
+            raw_cost = mcfg.get("cost")
+            cost: dict[str, Any] = raw_cost if isinstance(raw_cost, dict) else {}
+            raw_caps = mcfg.get("capabilities")
+            caps: dict[str, Any] = raw_caps if isinstance(raw_caps, dict) else {}
+            raw_modalities = mcfg.get("modalities")
+            modalities: dict[str, Any] = raw_modalities if isinstance(raw_modalities, dict) else {}
+            raw_mod_in = modalities.get("input")
+            mod_in: list[Any] = raw_mod_in if isinstance(raw_mod_in, list) else []
+
+            att: bool | None = None
+            if isinstance(mcfg.get("attachment"), bool):
+                att = mcfg["attachment"]
+            elif isinstance(caps.get("vision"), bool):
+                att = caps["vision"]
+            elif "image" in mod_in:
+                att = True
+
+            reas: bool | None = None
+            if isinstance(caps.get("reasoning"), bool):
+                reas = caps["reasoning"]
+            elif isinstance(mcfg.get("reasoning"), bool):
+                reas = mcfg["reasoning"]
+
+            out[full_id] = {
+                "context": int(limits.get("context") or limits.get("input") or 0),
+                "output": int(limits.get("output") or 0),
+                "cost_input": cost.get("input") if "input" in cost else None,
+                "cost_output": cost.get("output") if "output" in cost else None,
+                "reasoning": reas,
+                "tool_call": mcfg.get("tool_call") if isinstance(mcfg.get("tool_call"), bool) else None,
+                "attachment": att,
+                "is_non_chat": mcfg.get("type") == "image" or bool(NON_CHAT_RE.search(full_id)),
+            }
+    return out
+
+
+def _apply_model_meta_corrections(model_id: str, entry: dict[str, Any], *, explicit_att: bool | None = None) -> dict[str, Any]:
+    """Apply ground-truth modality and context-window corrections for known upstream metadata bugs."""
+    base = str(model_id or "").strip().partition("#")[0]
+    res = dict(entry)
+    if NON_CHAT_RE.search(base):
+        res["attachment"] = False
+        return res
+    if _NEMOTRON_LIGHTNING_RE.search(base):
+        # Real context window of Nemotron 3.5 Lightning is 262,144 tokens (NOT 1M)
+        res["context"] = NEMOTRON_LIGHTNING_CONTEXT
+        if explicit_att is None:
+            res["attachment"] = False
+    elif _VISION_MODEL_RE.search(base):
+        res["attachment"] = True
+    return res
+
+
+def enrich_model_meta(
+    meta: dict | None = None,
+    *,
+    cfg: dict | None = None,
+    vision_state: dict | None = None,
+    model_ids: Any = None,
+    ladders: dict | None = None,
+) -> dict:
+    """Enrich model metadata by matching normalized base IDs across models.dev,
+    state/vision-models.json, and opencode.json, and fixing known metadata bugs."""
+    base_meta: dict[str, dict[str, Any]] = {
+        k: dict(v) for k, v in (meta or {}).items()
+        if isinstance(k, str) and isinstance(v, dict)
+    }
+
+    # Index existing (models.dev / previous) metadata by normalized base keys
+    by_key: dict[str, dict[str, Any]] = {}
+    for mid, entry in base_meta.items():
+        for idx, key in enumerate(_normalized_model_keys(mid)):
+            existing = by_key.get(key)
+            if existing is None:
+                by_key[key] = dict(entry)
+            elif idx <= 1:
+                merged = dict(existing)
+                if not merged.get("context") and entry.get("context"):
+                    merged["context"] = entry["context"]
+                if not merged.get("output") and entry.get("output"):
+                    merged["output"] = entry["output"]
+                if entry.get("attachment") is True:
+                    merged["attachment"] = True
+                if entry.get("reasoning") is True:
+                    merged["reasoning"] = True
+                if entry.get("tool_call") is True:
+                    merged["tool_call"] = True
+                by_key[key] = merged
+
+    vision_exact, vision_keys = _vision_calibrated_sets(vision_state)
+    declared = _declared_model_specs(cfg)
+
+    targets: list[str] = list(base_meta.keys())
+    seen: set[str] = set(targets)
+
+    def _add_target(mid: Any) -> None:
+        if isinstance(mid, str) and "/" in mid and mid not in seen:
+            seen.add(mid)
+            targets.append(mid)
+
+    for mid in declared:
+        _add_target(mid)
+    if model_ids is not None:
+        for mid in model_ids:
+            _add_target(mid)
+    lad = ladders
+    if lad is None and os.path.exists(LADDERS_PATH):
+        lad = load_json(LADDERS_PATH, {})
+    if isinstance(lad, dict):
+        for chain in (lad.get("categories") or {}).values():
+            if isinstance(chain, list):
+                for mid in chain:
+                    _add_target(mid)
+
+    enriched: dict[str, dict[str, Any]] = {}
+    for mid in targets:
+        raw = base_meta.get(mid)
+        inherited: dict[str, Any] | None = None
+        if raw is None:
+            for key in _normalized_model_keys(mid):
+                if key in by_key:
+                    inherited = by_key[key]
+                    break
+
+        src = raw if raw is not None else (inherited or {})
+        entry: dict[str, Any] = {
+            "context": int(src.get("context") or 0),
+            "output": int(src.get("output") or 0),
+            "cost_input": src.get("cost_input") if raw is not None else (0 if is_free(mid) else src.get("cost_input")),
+            "cost_output": src.get("cost_output") if raw is not None else (0 if is_free(mid) else src.get("cost_output")),
+            "reasoning": bool(src.get("reasoning")) if "reasoning" in src else is_reasoning_model(mid, cfg=cfg),
+            "tool_call": bool(src.get("tool_call")) if "tool_call" in src else not bool(NON_CHAT_RE.search(mid)),
+            "attachment": bool(src.get("attachment")),
+        }
+
+        explicit_att: bool | None = None
+        decl = declared.get(mid)
+        if decl:
+            if decl.get("is_non_chat"):
+                entry["tool_call"] = False
+                entry["attachment"] = False
+            if decl["context"] > 0 and (not entry["context"] or raw is None):
+                entry["context"] = decl["context"]
+            if decl["output"] > 0 and (not entry["output"] or raw is None):
+                entry["output"] = decl["output"]
+            if decl["cost_input"] is not None:
+                entry["cost_input"] = decl["cost_input"]
+            if decl["cost_output"] is not None:
+                entry["cost_output"] = decl["cost_output"]
+            if isinstance(decl["reasoning"], bool):
+                entry["reasoning"] = decl["reasoning"]
+            if isinstance(decl["tool_call"], bool):
+                entry["tool_call"] = decl["tool_call"]
+            if isinstance(decl["attachment"], bool):
+                entry["attachment"] = decl["attachment"]
+                explicit_att = decl["attachment"]
+
+        mid_low = mid.strip().partition("#")[0].lower()
+        stripped_omni = mid_low.removeprefix("omniroute/")
+        norm_keys = _normalized_model_keys(mid)
+        if (
+            not NON_CHAT_RE.search(mid_low)
+            and not _NEMOTRON_LIGHTNING_RE.search(mid_low)
+            and (
+                mid_low in vision_exact
+                or stripped_omni in vision_exact
+                or any(k in vision_keys for k in norm_keys[:2])
+            )
+        ):
+            entry["attachment"] = True
+            if explicit_att is None:
+                explicit_att = True
+
+        # Only include models that came from base_meta, opencode.json, matched models.dev/vision, or corrections
+        has_signal = (
+            raw is not None
+            or decl is not None
+            or inherited is not None
+            or entry["attachment"]
+            or bool(_NEMOTRON_LIGHTNING_RE.search(mid_low))
+            or bool(_VISION_MODEL_RE.search(mid_low))
+        )
+        if has_signal:
+            enriched[mid] = _apply_model_meta_corrections(mid, entry, explicit_att=explicit_att)
+    return enriched
 
 
 def fetch_model_meta(timeout: int = 25) -> dict:
-    """Context limits and pricing from models.dev, keyed provider/model."""
+    """Context limits, pricing, and vision metadata from models.dev enriched with
+    normalized cross-provider matches, state/vision-models.json, and opencode.json."""
     import urllib.request
 
     meta: dict = {}
@@ -1384,12 +1832,18 @@ def fetch_model_meta(timeout: int = 25) -> dict:
         except (OSError, subprocess.SubprocessError, ValueError):
             data = None
     if not data:
-        return meta
+        prev_ladders = load_json(LADDERS_PATH, {}) if os.path.exists(LADDERS_PATH) else {}
+        prev_meta = prev_ladders.get("meta") if isinstance(prev_ladders, dict) and isinstance(prev_ladders.get("meta"), dict) else {}
+        return enrich_model_meta(prev_meta)
 
     for provider, pdata in (data or {}).items():
         for mid, m in ((pdata or {}).get("models") or {}).items():
             limits = m.get("limit") or {}
             cost = m.get("cost") or {}
+            raw_modalities = m.get("modalities")
+            modalities: dict[str, Any] = raw_modalities if isinstance(raw_modalities, dict) else {}
+            raw_mod_in = modalities.get("input")
+            mod_in: list[Any] = raw_mod_in if isinstance(raw_mod_in, list) else []
             meta[f"{provider}/{mid}"] = {
                 "context": limits.get("context") or 0,
                 "output": limits.get("output") or 0,
@@ -1398,9 +1852,9 @@ def fetch_model_meta(timeout: int = 25) -> dict:
                 "cost_output": cost.get("output") if isinstance(cost, dict) else None,
                 "reasoning": bool(m.get("reasoning")),
                 "tool_call": bool(m.get("tool_call")),
-                "attachment": bool(m.get("attachment")),
+                "attachment": bool(m.get("attachment")) or ("image" in mod_in),
             }
-    return meta
+    return enrich_model_meta(meta)
 
 
 # ------------------------------------------------------------ memory index
@@ -1499,10 +1953,22 @@ def _cli_opencode_version() -> str | None:
     return None
 
 
-def package_version_info() -> dict:
+PKG_VERSION_CACHE_TTL = 6 * 3600  # 6 hours
+
+
+def package_version_info(
+    *,
+    check_updates: bool = True,
+    cache_ttl: float = PKG_VERSION_CACHE_TTL,
+    update_timeout: float = 2.0,
+) -> dict:
     """Detect installed OpenCode package version across pacman (`opencode`, `opencode-bin`,
     `opencode-desktop-bin`) + `checkupdates` / `yay` / `paru`, falling back cleanly to
-    `opencode --version` (`method: "cli"`) on non-pacman systems or standalone CLI installs."""
+    `opencode --version` (`method: "cli"`) on non-pacman systems or standalone CLI installs.
+
+    Uses a 6-hour file cache (`state/pkg-version-cache.json`) keyed by `(package, installed)`
+    so status checks stay sub-second instead of blocking on network package managers.
+    """
     has_pacman = bool(shutil.which("pacman"))
     if has_pacman:
         pkg_name: str | None = None
@@ -1512,7 +1978,7 @@ def package_version_info() -> dict:
                 res = subprocess.run(
                     ["pacman", "-Q", candidate],
                     capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                    timeout=10, check=False, **NO_WINDOW,
+                    timeout=5, check=False, **NO_WINDOW,
                 )
                 if res.returncode == 0 and (res.stdout or "").strip():
                     parts = res.stdout.split()
@@ -1521,6 +1987,27 @@ def package_version_info() -> dict:
                     break
 
         if pkg_name and installed_ver:
+            cache_path = _state_path("pkg-version-cache.json")
+            now_s = time.time()
+            if cache_ttl > 0 and os.path.exists(cache_path):
+                cached = load_json(cache_path, None)
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("package") == pkg_name
+                    and cached.get("installed") == installed_ver
+                    and cached.get("method") == "pacman"
+                    and isinstance(cached.get("ts"), (int, float))
+                    and not isinstance(cached.get("ts"), bool)
+                    and 0 <= (now_s - float(cached["ts"])) < cache_ttl
+                ):
+                    return {
+                        "installed": cached["installed"],
+                        "available": cached.get("available"),
+                        "behind": bool(cached.get("behind")),
+                        "method": "pacman",
+                        "package": pkg_name,
+                    }
+
             out: dict[str, Any] = {
                 "installed": installed_ver,
                 "available": None,
@@ -1528,36 +2015,55 @@ def package_version_info() -> dict:
                 "method": "pacman",
                 "package": pkg_name,
             }
+            if not check_updates:
+                return out
+
+            timed_out = False
+            found_update = False
             if shutil.which("checkupdates"):
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                try:
                     res = subprocess.run(
                         ["checkupdates"],
                         capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                        timeout=120, check=False, **NO_WINDOW,
+                        timeout=update_timeout, check=False, **NO_WINDOW,
                     )
                     for line in (res.stdout or "").splitlines():
                         parts = line.split()
                         if len(parts) >= 4 and parts[0] == pkg_name:
                             out["available"] = parts[3]
                             out["behind"] = True
-                            return out
+                            found_update = True
+                            break
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                except (OSError, subprocess.SubprocessError):
+                    pass
 
-            for helper in ("yay", "paru"):
-                if not shutil.which(helper):
-                    continue
-                with contextlib.suppress(OSError, subprocess.SubprocessError):
-                    res = subprocess.run(
-                        [helper, "-Qu", pkg_name],
-                        capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                        timeout=120, check=False, **NO_WINDOW,
-                    )
-                    for line in (res.stdout or "").splitlines():
-                        parts = line.split()
-                        if len(parts) >= 2 and parts[0] == pkg_name:
-                            out["available"] = parts[-1]
-                            out["behind"] = True
-                            return out
-                break
+            if not found_update:
+                for helper in ("yay", "paru"):
+                    if not shutil.which(helper):
+                        continue
+                    try:
+                        res = subprocess.run(
+                            [helper, "-Qu", pkg_name],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                            timeout=update_timeout, check=False, **NO_WINDOW,
+                        )
+                        for line in (res.stdout or "").splitlines():
+                            parts = line.split()
+                            if len(parts) >= 2 and parts[0] == pkg_name:
+                                out["available"] = parts[-1]
+                                out["behind"] = True
+                                break
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                    break
+
+            if not timed_out:
+                with contextlib.suppress(OSError):
+                    atomic_write_json(cache_path, {**out, "ts": now_s})
             return out
 
     cli_ver = _cli_opencode_version()

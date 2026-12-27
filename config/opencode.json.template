@@ -170,6 +170,11 @@
       "models": {
         "omni-code": {
           "name": "OmniRoute Code Authoring Combo (1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1000000,
             "input": 1000000,
@@ -181,6 +186,11 @@
         },
         "omni-explore": {
           "name": "OmniRoute Explorer Combo (1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1000000,
             "input": 1000000,
@@ -189,6 +199,11 @@
         },
         "omni-review": {
           "name": "OmniRoute Verifier & Reviewer Combo (1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1000000,
             "input": 1000000,
@@ -200,6 +215,24 @@
         },
         "omni-quick": {
           "name": "OmniRoute Ultra-Fast Combo (1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
+          "limit": {
+            "context": 1000000,
+            "input": 1000000,
+            "output": 32768
+          }
+        },
+        "omni-vision": {
+          "name": "OmniRoute Dedicated Vision Combo (1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1000000,
             "input": 1000000,
@@ -208,6 +241,11 @@
         },
         "zenith-free-fallback": {
           "name": "OmniRoute Zenith Free Fallback Combo (1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1000000,
             "input": 1000000,
@@ -216,6 +254,11 @@
         },
         "gemini/gemini-2.5-flash": {
           "name": "Gemini 2.5 Flash (OmniRoute - 1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1048576,
             "input": 1048576,
@@ -224,6 +267,11 @@
         },
         "gemini/gemini-3-flash-preview": {
           "name": "Gemini 3 Flash Preview (OmniRoute - 1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1048576,
             "input": 1048576,
@@ -232,6 +280,11 @@
         },
         "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b": {
           "name": "Nemotron 3.5 Super VL 120B (OmniRoute NVIDIA - 1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1048576,
             "input": 1048576,
@@ -240,6 +293,11 @@
         },
         "openrouter/nvidia/nemotron-3.5-super-vl:free": {
           "name": "Nemotron 3.5 Super VL (OpenRouter Free - 1M Context)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1000000,
             "input": 1000000,
@@ -247,15 +305,25 @@
           }
         },
         "openrouter/nvidia/nemotron-3.5-lightning:free": {
-          "name": "Nemotron 3.5 Lightning (OpenRouter Free - 1M Context)",
+          "name": "Nemotron 3.5 Lightning (OpenRouter Free - 262K Context)",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["text"]
+          },
           "limit": {
-            "context": 1000000,
-            "input": 1000000,
+            "context": 262144,
+            "input": 262144,
             "output": 32768
           }
         },
         "openrouter/recursive/flint-v1.1:free": {
           "name": "Recursive Flint v1.1 (OpenRouter Free - 262K Context)",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 262144,
             "input": 262144,
@@ -264,6 +332,11 @@
         },
         "xkiro/qwen/qwen3-coder-plus:free": {
           "name": "Qwen 3 Coder Plus (XKiro Free - 1M Context)",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1000000,
             "input": 1000000,
@@ -272,6 +345,11 @@
         },
         "xkiro/qwen/qwen3.8-max:free": {
           "name": "Qwen 3.8 Max (XKiro Free - 262K Context)",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 262144,
             "input": 262144,
@@ -280,6 +358,11 @@
         },
         "xkiro/qwen/qwen3.5-397b-a17b:free": {
           "name": "Qwen 3.5 397B A17B (XKiro Free - 262K Context)",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 262144,
             "input": 262144,
@@ -288,7 +371,12 @@
         },
         "omni-image": {
           "name": "OmniRoute Image Generation Combo",
-          "type": "image"
+          "type": "image",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["image"]
+          }
         }
       }
     },
@@ -305,6 +393,11 @@
       "models": {
         "gpt-6-luna": {
           "name": "GPT-6 Luna (Experiential free)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 922000,
             "input": 922000,
@@ -313,6 +406,11 @@
         },
         "deepseek-v4.1-flash": {
           "name": "DeepSeek V4.1 Flash (Experiential free)",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1000000,
             "input": 1000000,
@@ -334,6 +432,11 @@
       "models": {
         "nvidia/nemotron-3.5-super-vl-120b-a12b": {
           "name": "Nemotron 3.5 Super VL 120B (NVIDIA NIM free)",
+          "attachment": true,
+          "modalities": {
+            "input": ["text", "image"],
+            "output": ["text"]
+          },
           "limit": {
             "context": 1048576,
             "input": 1048576,
@@ -342,17 +445,32 @@
         },
         "nvidia/nemotron-3.5-lightning-30b-a3b": {
           "name": "Nemotron 3.5 Lightning 30B (NVIDIA NIM free)",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["text"]
+          },
           "limit": {
-            "context": 1048576,
-            "input": 1048576,
+            "context": 262144,
+            "input": 262144,
             "output": 32768
           }
         },
         "stepfun-ai/step-5-preview": {
-          "name": "Step 5 Preview (NVIDIA NIM free)"
+          "name": "Step 5 Preview (NVIDIA NIM free)",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["text"]
+          }
         },
         "poolside/laguna-xs-2.1": {
-          "name": "Poolside Laguna XS 2.1 (NVIDIA NIM free)"
+          "name": "Poolside Laguna XS 2.1 (NVIDIA NIM free)",
+          "attachment": false,
+          "modalities": {
+            "input": ["text"],
+            "output": ["text"]
+          }
         }
       }
     }

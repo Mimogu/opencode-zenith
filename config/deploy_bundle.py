@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -46,6 +47,42 @@ PREFS = (
     "model", "small_model", "theme", "share", "autoupdate", "update",
     "username", "default_agent", "keybinds", "tui", "layout", "instructions_extra",
 )
+BROWSE_MCP_TIMEOUT: dict[str, int] = {
+    "startup": 60000,
+    "catalog": 60000,
+    "execution": 600000,
+}
+CATEGORY_FALLBACKS: dict[str, tuple[str, ...]] = {
+    "build": ("build", "plan", "explore", "quick"),
+    "quick": ("quick", "explore", "build"),
+    "explore": ("explore", "quick", "build"),
+    "review": ("review", "build", "plan"),
+    "plan": ("plan", "build", "review"),
+    "vision": ("vision", "build", "explore", "quick"),
+}
+OPENCODE_FREE_MODEL_RE = re.compile(r"^opencode/[^/]+-free$")
+ACCOUNT_LIMIT_ERR_RE = re.compile(
+    r"account limit|free[-_ ]?(?:tier|usage|limit|cap)|go[-_ ]?active|FreeLimitGoActive",
+    re.IGNORECASE,
+)
+VISION_MODEL_RE = re.compile(
+    r"(?:-vl\b|vision|gemini-[234]|claude-(?:3|4|sonnet|opus|haiku|fable)|gpt-[456]|o[134])",
+    re.IGNORECASE,
+)
+NON_VISION_MODEL_RE = re.compile(
+    r"(?:nemotron-3\.5-lightning|flint-|deepseek-v4|minimax-m3)",
+    re.IGNORECASE,
+)
+
+
+def _build_provider_env_keys() -> dict[str, tuple[str, ...]]:
+    grouped: dict[str, list[str]] = {}
+    for env_key, provider_id in ENV_KEY_TO_PROVIDER:
+        grouped.setdefault(provider_id, []).append(env_key)
+    return {k: tuple(v) for k, v in grouped.items()}
+
+
+PROVIDER_ENV_KEYS: dict[str, tuple[str, ...]] = _build_provider_env_keys()
 
 
 def linked(path: Path) -> bool:
@@ -69,11 +106,17 @@ def _ensure_executable_if_script(dest: Path, *, in_bin: bool = False) -> None:
 
 def _strip_retired(value: Any) -> Any:
     if isinstance(value, list):
-        return [v for v in value if not (isinstance(v, str) and is_retired_model(v))]
+        return [
+            _strip_retired(v) for v in value
+            if not (isinstance(v, str) and is_retired_model(v))
+        ]
     if isinstance(value, dict):
         return {
             k: _strip_retired(v) for k, v in value.items()
-            if not (isinstance(k, str) and "/" in k and is_retired_model(k))
+            if not (
+                isinstance(k, str)
+                and (("/" in k and is_retired_model(k)) or k.strip().lower() == "ddgw")
+            )
         }
     return value
 
@@ -92,7 +135,7 @@ def merge_runtime_json(bundle_file: Path, live_file: Path) -> bool:
     for key, val in bundle.items():
         if key not in merged:
             merged[key] = val
-        elif isinstance(val, dict) and isinstance(merged[key], dict) and key in ("categories", "settings"):
+        elif isinstance(val, dict) and isinstance(merged[key], dict) and key in ("categories", "settings", "meta"):
             merged[key] = {**val, **merged[key]}
     if live_file.name == "ladders.json":
         merged = _strip_retired(merged)
@@ -310,7 +353,7 @@ def render_and_merge_opencode_json(
             "type": "local",
             "command": ["browse", "mcp"],
             "enabled": True,
-            "timeout": 60000,
+            "timeout": dict(BROWSE_MCP_TIMEOUT),
         }
 
     old_full: dict[str, Any] = {}
@@ -334,6 +377,14 @@ def render_and_merge_opencode_json(
             target_mcp[name] = cfg
     if old_mcp:
         notes.append(f"  [✓] Kept your {len(old_mcp)} MCP server(s): " + ", ".join(sorted(old_mcp)))
+
+    browse_cfg = target_mcp.get("browse")
+    if (
+        isinstance(browse_cfg, dict)
+        and isinstance(browse_cfg.get("timeout"), (int, float))
+        and not isinstance(browse_cfg.get("timeout"), bool)
+    ):
+        browse_cfg["timeout"] = dict(BROWSE_MCP_TIMEOUT)
 
     if check_mcp_commands:
         for name, cfg in target_mcp.items():
@@ -551,60 +602,508 @@ def sync_zenith_providers(
     return providers, changed
 
 
+def is_opencode_free_model(model_id: str) -> bool:
+    base = model_id.strip().partition("#")[0]
+    return bool(OPENCODE_FREE_MODEL_RE.match(base))
+
+
+def _load_json_dict(path: Path) -> dict[str, Any] | None:
+    if not path.is_file():
+        return None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return loaded if isinstance(loaded, dict) else None
+
+
+def _timestamp_ms(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    val = float(value)
+    return val * 1000.0 if val < 1e11 else val
+
+
+def is_opencode_free_capped(
+    config_dir: Path,
+    *,
+    now: float | None = None,
+    zenith_cfg: Mapping[str, Any] | None = None,
+) -> bool:
+    """True when OpenCode Go or free-tier cap disables `opencode/*-free` models.
+    Matches oclib.subscription_free_capped(): active fresh OpenCode Go state always
+    caps `opencode/*-free` for config alignment so defaults never pin to dead free slots."""
+    now_s = time.time() if now is None else float(now)
+    now_ms = now_s * 1000.0
+    _ = zenith_cfg
+
+    sub = _load_json_dict(config_dir / "state" / "subscription.json")
+    if sub is not None:
+        free_info = sub.get("free")
+        free_limited = isinstance(free_info, dict) and (
+            free_info.get("limited") is True
+            or (
+                isinstance(free_info.get("percent"), (int, float))
+                and not isinstance(free_info.get("percent"), bool)
+                and float(free_info["percent"]) >= 100
+            )
+        )
+        if (
+            sub.get("freeCapped") is True
+            or sub.get("free_capped") is True
+            or sub.get("freeLimited") is True
+            or sub.get("capped") is True
+            or sub.get("opencodeFreeCapped") is True
+            or sub.get("freeTierCapped") is True
+            or sub.get("goActive") is True
+            or sub.get("plan") == "go"
+            or sub.get("tier") == "go"
+            or sub.get("status") == "go-active"
+            or free_limited
+        ):
+            return True
+
+        checked_ms = _timestamp_ms(sub.get("checked"))
+        fresh = checked_ms is None or (now_ms - checked_ms <= 24 * 3600 * 1000)
+        models = sub.get("models")
+        has_go_models = isinstance(models, list) and any(
+            isinstance(m, str) and m.startswith("opencode-go/") for m in models
+        )
+        meters = sub.get("meters")
+        has_go_meters = isinstance(meters, list) and len(meters) > 0
+        meter_exhausted = False
+        if isinstance(meters, list):
+            for meter in meters:
+                if not isinstance(meter, dict):
+                    continue
+                pct = meter.get("percent")
+                pct_exhausted = (
+                    isinstance(pct, (int, float))
+                    and not isinstance(pct, bool)
+                    and float(pct) >= 100
+                )
+                if not (meter.get("limited") is True or pct_exhausted):
+                    continue
+                resets_ms = _timestamp_ms(meter.get("resetsAt"))
+                if resets_ms is None or resets_ms > now_ms:
+                    meter_exhausted = True
+                    break
+        if fresh and (has_go_models or has_go_meters) and (meter_exhausted or sub.get("freeCapped") is not False):
+            return True
+
+    cooldown = _load_json_dict(config_dir / ".cooldown_state.json")
+    if cooldown is not None:
+        cooling_free = 0
+        for model, info in cooldown.items():
+            if not isinstance(model, str) or not is_opencode_free_model(model) or not isinstance(info, dict):
+                continue
+            until = info.get("cooldown_until")
+            if isinstance(until, bool) or not isinstance(until, (int, float)) or float(until) <= now_s:
+                continue
+            cooling_free += 1
+            if ACCOUNT_LIMIT_ERR_RE.search(str(info.get("last_error") or "")):
+                return True
+        if cooling_free >= 2:
+            return True
+
+    return False
+
+
+def _load_cooling_models(config_dir: Path, *, now: float | None = None) -> set[str]:
+    now_s = time.time() if now is None else float(now)
+    cooldown = _load_json_dict(config_dir / ".cooldown_state.json")
+    if cooldown is None:
+        return set()
+    cooling: set[str] = set()
+    for model, info in cooldown.items():
+        if not isinstance(model, str) or not isinstance(info, dict):
+            continue
+        until = info.get("cooldown_until")
+        if not isinstance(until, bool) and isinstance(until, (int, float)) and float(until) > now_s:
+            cooling.add(model)
+            cooling.add(model.partition("#")[0])
+    return cooling
+
+
+def _model_matches_patterns(model_id: str, patterns: Iterable[Any]) -> bool:
+    base = model_id.strip().partition("#")[0]
+    for pat in patterns:
+        if not isinstance(pat, str) or not pat.strip():
+            continue
+        p = pat.strip().partition("#")[0]
+        if base == p or fnmatch.fnmatchcase(base, p):
+            return True
+    return False
+
+
+def _declared_providers(oc_cfg: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(oc_cfg, Mapping):
+        return {}
+    out: dict[str, Any] = {}
+    for pkey in ("provider", "providers"):
+        pblock = oc_cfg.get(pkey)
+        if isinstance(pblock, Mapping):
+            for pid, pcfg in pblock.items():
+                if isinstance(pid, str) and pid:
+                    out[pid] = pcfg
+    return out
+
+
+def _is_model_vision_capable(
+    model_id: str,
+    ladders: Mapping[str, Any] | None,
+    oc_cfg: Mapping[str, Any] | None,
+) -> bool:
+    base = model_id.strip().partition("#")[0]
+    if "/" not in base:
+        return False
+    prov, mid = base.split("/", 1)
+
+    oc_providers = _declared_providers(oc_cfg)
+    pcfg = oc_providers.get(prov)
+    if isinstance(pcfg, Mapping):
+        models = pcfg.get("models")
+        if isinstance(models, Mapping):
+            mcfg = models.get(mid)
+            if isinstance(mcfg, Mapping):
+                if isinstance(mcfg.get("attachment"), bool):
+                    return mcfg["attachment"]
+                caps = mcfg.get("capabilities")
+                if isinstance(caps, Mapping) and isinstance(caps.get("vision"), bool):
+                    return caps["vision"]
+                mods = mcfg.get("modalities")
+                if isinstance(mods, Mapping) and isinstance(mods.get("input"), list):
+                    return "image" in mods["input"]
+
+    meta = ladders.get("meta") if isinstance(ladders, Mapping) else None
+    if isinstance(meta, Mapping):
+        lookup_keys = [base]
+        if prov == "omniroute" and "/" in mid:
+            lookup_keys.append(mid)
+        for key in lookup_keys:
+            entry = meta.get(key)
+            if isinstance(entry, Mapping):
+                if isinstance(entry.get("attachment"), bool):
+                    return entry["attachment"]
+                if isinstance(entry.get("vision"), bool):
+                    return entry["vision"]
+
+    if NON_VISION_MODEL_RE.search(base):
+        return False
+    return bool(VISION_MODEL_RE.search(base))
+
+
+def _is_model_authorized(
+    model_id: str,
+    *,
+    env_map: Mapping[str, str],
+    zenith_cfg: Mapping[str, Any] | None,
+    oc_cfg: Mapping[str, Any] | None,
+    free_capped: bool,
+    cooling: set[str],
+    allow_cooling: bool = False,
+) -> bool:
+    if not isinstance(model_id, str):
+        return False
+    base = model_id.strip().partition("#")[0]
+    if "/" not in base:
+        return False
+    prov, _ = base.split("/", 1)
+    if not prov or is_retired_model(base, prov):
+        return False
+    if not allow_cooling and (model_id in cooling or base in cooling):
+        return False
+    if free_capped and is_opencode_free_model(base):
+        return False
+
+    enabled_providers: set[str] | None = None
+    if isinstance(zenith_cfg, Mapping):
+        for blocked_key in ("excludedModels", "weakModels", "nonFreeModels"):
+            blocked = zenith_cfg.get(blocked_key)
+            if isinstance(blocked, list) and _model_matches_patterns(base, blocked):
+                return False
+        profile = str(zenith_cfg.get("routingProfile") or "subscription-saver")
+        paid = zenith_cfg.get("paidModels")
+        if profile in ("free-only", "subscription-saver") and isinstance(paid, list) and _model_matches_patterns(base, paid):
+            return False
+        raw_provs = zenith_cfg.get("providers")
+        if isinstance(raw_provs, list) and raw_provs:
+            enabled_providers = {p.strip() for p in raw_provs if isinstance(p, str) and p.strip()}
+            if prov not in enabled_providers:
+                return False
+
+    oc_providers = _declared_providers(oc_cfg)
+    if prov in PROVIDER_ENV_KEYS:
+        if any(env_map.get(k) for k in PROVIDER_ENV_KEYS[prov]):
+            return True
+        return _provider_has_inline_key(oc_providers.get(prov))
+
+    if prov == "opencode":
+        return True
+    if prov == "opencode-go":
+        return enabled_providers is not None and "opencode-go" in enabled_providers
+    return prov in oc_providers or (enabled_providers is not None and prov in enabled_providers)
+
+
+def _vision_state_candidates(config_dir: Path, oc_providers: Mapping[str, Any]) -> list[str]:
+    vision_state = _load_json_dict(config_dir / "state" / "vision-models.json")
+    if not isinstance(vision_state, Mapping):
+        return []
+    models = vision_state.get("models")
+    if not isinstance(models, Mapping):
+        return []
+    direct_provs = set(PROVIDER_ENV_KEYS) | set(oc_providers) | {"opencode", "opencode-go"}
+    scored: list[tuple[float, str]] = []
+    for raw_id, info in models.items():
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            continue
+        mid = raw_id.strip()
+        if "/" in mid and mid.split("/", 1)[0] in direct_provs:
+            full_id = mid
+        else:
+            full_id = f"omniroute/{mid}"
+        avg = 0.0
+        if isinstance(info, Mapping):
+            runs = info.get("runs")
+            if isinstance(runs, list):
+                vals = [
+                    float(r["score"]) for r in runs
+                    if isinstance(r, Mapping)
+                    and isinstance(r.get("score"), (int, float))
+                    and not isinstance(r.get("score"), bool)
+                ]
+                if vals:
+                    avg = sum(vals) / len(vals)
+        scored.append((avg, full_id))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    return [m for _, m in scored]
+
+
+def resolve_best_model(
+    config_dir: Path,
+    category: str = "build",
+    *,
+    environ: Mapping[str, str] | None = None,
+    ladders: Mapping[str, Any] | None = None,
+    zenith_cfg: Mapping[str, Any] | None = None,
+    oc_cfg: Mapping[str, Any] | None = None,
+    now: float | None = None,
+) -> str | None:
+    """Resolve the best healthy, non-retired, authorized model for a category from ladders.json."""
+    ladders_data = ladders if ladders is not None else (_load_json_dict(config_dir / "ladders.json") or {})
+    z_cfg = zenith_cfg if zenith_cfg is not None else _load_json_dict(config_dir / "zenith-config.json")
+    oc_data = oc_cfg if oc_cfg is not None else _load_json_dict(config_dir / "opencode.json")
+    env_map = _effective_env(config_dir, environ)
+    free_capped = is_opencode_free_capped(config_dir, now=now, zenith_cfg=z_cfg)
+    cooling = _load_cooling_models(config_dir, now=now)
+
+    cats = ladders_data.get("categories")
+    cat_map: Mapping[str, Any] = cats if isinstance(cats, Mapping) else {}
+    cat_order = CATEGORY_FALLBACKS.get(category, (category, "build", "explore", "quick"))
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def add_candidate(raw: Any) -> None:
+        if isinstance(raw, str):
+            m = raw.strip()
+            if m and m not in seen:
+                seen.add(m)
+                candidates.append(m)
+
+    if category == "vision":
+        for item in cat_map.get("vision", []) if isinstance(cat_map.get("vision"), list) else []:
+            add_candidate(item)
+        for item in _vision_state_candidates(config_dir, _declared_providers(oc_data)):
+            add_candidate(item)
+        for cat_name in cat_order:
+            if cat_name == "vision":
+                continue
+            entries = cat_map.get(cat_name)
+            if isinstance(entries, list):
+                for item in entries:
+                    add_candidate(item)
+    else:
+        for cat_name in cat_order:
+            entries = cat_map.get(cat_name)
+            if isinstance(entries, list):
+                for item in entries:
+                    add_candidate(item)
+
+    for allow_cooling in (False, True):
+        for cand in candidates:
+            if not _is_model_authorized(
+                cand,
+                env_map=env_map,
+                zenith_cfg=z_cfg,
+                oc_cfg=oc_data,
+                free_capped=free_capped,
+                cooling=cooling,
+                allow_cooling=allow_cooling,
+            ):
+                continue
+            if category == "vision" and not _is_model_vision_capable(cand, ladders_data, oc_data):
+                continue
+            return cand
+    return None
+
+
+def resolve_category_models(
+    config_dir: Path,
+    *,
+    environ: Mapping[str, str] | None = None,
+    now: float | None = None,
+) -> dict[str, str | None]:
+    """Resolve best healthy, non-retired, authorized models for build/quick/explore/review/vision."""
+    ladders_data = _load_json_dict(config_dir / "ladders.json") or {}
+    z_cfg = _load_json_dict(config_dir / "zenith-config.json")
+    oc_data = _load_json_dict(config_dir / "opencode.json")
+    return {
+        cat: resolve_best_model(
+            config_dir,
+            cat,
+            environ=environ,
+            ladders=ladders_data,
+            zenith_cfg=z_cfg,
+            oc_cfg=oc_data,
+            now=now,
+        )
+        for cat in ("build", "quick", "explore", "review", "vision")
+    }
+
+
+def _template_default_models(config_dir: Path) -> dict[str, str]:
+    tpl_data = _load_json_dict(config_dir / "opencode.json.template")
+    if tpl_data is None:
+        return {}
+    defaults: dict[str, str] = {}
+    for field in ("model", "small_model"):
+        val = tpl_data.get(field)
+        if isinstance(val, str) and val.strip():
+            defaults[field] = val.strip()
+    agents = tpl_data.get("agents")
+    if isinstance(agents, Mapping):
+        for sub in ("title", "compaction"):
+            scfg = agents.get(sub)
+            if isinstance(scfg, Mapping) and isinstance(scfg.get("model"), str) and scfg["model"].strip():
+                defaults[f"agents.{sub}"] = scfg["model"].strip()
+    return defaults
+
+
 def align_opencode_models(
     config_dir: Path,
     *,
     environ: Mapping[str, str] | None = None,
+    now: float | None = None,
 ) -> bool:
-    """Align opencode.json default/title/compaction models with configured free/gateway keys."""
+    """Dynamically align opencode.json default/small/title/compaction models using ladders.json + policy + env."""
     oc_path = config_dir / "opencode.json"
-    if not oc_path.is_file():
-        return False
-    try:
-        oc_cfg = json.loads(oc_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(oc_cfg, dict):
+    oc_cfg = _load_json_dict(oc_path)
+    if oc_cfg is None:
         return False
 
+    ladders_data = _load_json_dict(config_dir / "ladders.json") or {}
+    z_cfg = _load_json_dict(config_dir / "zenith-config.json")
     env_map = _effective_env(config_dir, environ)
-    has_nv = bool(env_map.get("NVIDIA_API_KEY"))
-    has_or = bool(env_map.get("OPENROUTER_API_KEY"))
-    has_omni = bool(env_map.get("OMNIROUTE_API_KEY"))
-    fallback_model = (
-        "openrouter/nvidia/nemotron-3.5-super-vl:free"
-        if has_or
-        else "opencode/muse-ember-1.1-free"
+    free_capped = is_opencode_free_capped(config_dir, now=now, zenith_cfg=z_cfg)
+    cooling = _load_cooling_models(config_dir, now=now)
+    tpl_defaults = _template_default_models(config_dir)
+
+    resolved = {
+        cat: resolve_best_model(
+            config_dir,
+            cat,
+            environ=environ,
+            ladders=ladders_data,
+            zenith_cfg=z_cfg,
+            oc_cfg=oc_cfg,
+            now=now,
+        )
+        for cat in ("build", "quick", "explore")
+    }
+    cats = ladders_data.get("categories")
+    cat_map: Mapping[str, Any] = cats if isinstance(cats, Mapping) else {}
+
+    agents = oc_cfg.get("agents")
+    slot_values: list[str] = []
+    for f in ("model", "small_model"):
+        v = oc_cfg.get(f)
+        if isinstance(v, str) and v.strip():
+            slot_values.append(v.strip())
+    if isinstance(agents, Mapping):
+        for sub in ("title", "compaction"):
+            scfg = agents.get(sub)
+            if isinstance(scfg, Mapping) and isinstance(scfg.get("model"), str) and scfg["model"].strip():
+                slot_values.append(scfg["model"].strip())
+    uniform_free_template = (
+        not tpl_defaults
+        and len(slot_values) >= 2
+        and len(set(slot_values)) == 1
+        and is_opencode_free_model(slot_values[0])
     )
 
+    def _ranks_better(best: str, cur: str, category: str) -> bool:
+        entries = cat_map.get(category)
+        if not isinstance(entries, list):
+            return best != cur
+        try:
+            best_idx = entries.index(best)
+        except ValueError:
+            return False
+        try:
+            cur_idx = entries.index(cur)
+        except ValueError:
+            return True
+        return best_idx < cur_idx
+
+    def _should_replace(cur: Any, category: str, default_key: str, best: str | None) -> bool:
+        if not best:
+            return False
+        if not isinstance(cur, str) or not cur.strip():
+            return True
+        cur_s = cur.strip()
+        if cur_s == best:
+            return False
+        if is_retired_model(cur_s):
+            return True
+        if free_capped and is_opencode_free_model(cur_s):
+            return True
+        if not _is_model_authorized(
+            cur_s,
+            env_map=env_map,
+            zenith_cfg=z_cfg,
+            oc_cfg=oc_cfg,
+            free_capped=free_capped,
+            cooling=cooling,
+            allow_cooling=True,
+        ):
+            return True
+        cur_base = cur_s.partition("#")[0]
+        if (cur_s in cooling or cur_base in cooling) and best not in cooling and best.partition("#")[0] not in cooling:
+            return True
+        is_template_val = (default_key in tpl_defaults and cur_s == tpl_defaults[default_key]) or uniform_free_template
+        if is_template_val:
+            return _ranks_better(best, cur_s, category)
+        return False
+
     changed = False
-    for field in ("model", "small_model"):
-        cur = oc_cfg.get(field)
-        if not isinstance(cur, str):
+    for field, category in (("model", "build"), ("small_model", "quick")):
+        if field not in oc_cfg:
             continue
-        if is_retired_model(cur) or (not has_nv and cur.startswith("nvidia/")) or (not has_omni and cur.startswith("omniroute/")):
-            oc_cfg[field] = fallback_model
+        best = resolved.get(category)
+        if _should_replace(oc_cfg.get(field), category, field, best) and best is not None:
+            oc_cfg[field] = best
             changed = True
 
-    agents = oc_cfg.setdefault("agents", {})
     if isinstance(agents, dict):
-        if has_omni:
-            title_cfg = agents.get("title")
-            if isinstance(title_cfg, dict) and title_cfg.get("model") == "opencode/muse-ember-1.1-free":
-                title_cfg["model"] = "omniroute/omni-quick"
+        for sub, category in (("title", "quick"), ("compaction", "explore")):
+            sub_cfg = agents.get(sub)
+            if not isinstance(sub_cfg, dict) or "model" not in sub_cfg:
+                continue
+            best = resolved.get(category)
+            if _should_replace(sub_cfg.get("model"), category, f"agents.{sub}", best) and best is not None:
+                sub_cfg["model"] = best
                 changed = True
-            comp_cfg = agents.get("compaction")
-            if isinstance(comp_cfg, dict) and comp_cfg.get("model") == "opencode/muse-ember-1.1-free":
-                comp_cfg["model"] = "omniroute/omni-explore"
-                changed = True
-        else:
-            for sub in ("title", "compaction"):
-                sub_cfg = agents.get(sub)
-                if isinstance(sub_cfg, dict):
-                    sub_m = str(sub_cfg.get("model", ""))
-                    if sub_m.startswith("omniroute/") or is_retired_model(sub_m):
-                        sub_cfg["model"] = fallback_model
-                        changed = True
 
     if changed:
         atomic_write_json(oc_path, oc_cfg)
@@ -625,7 +1124,17 @@ def _cli(argv: list[str]) -> int:
     parser.add_argument("--fresh-zenith-config", action="store_true", help="Treat zenith-config.json as freshly bootstrapped")
     parser.add_argument("--added-providers", default="", help="Comma-separated providers explicitly added during setup")
     parser.add_argument("--align-models", action="store_true", help="Align opencode.json models with configured API keys")
+    parser.add_argument("--print-env", metavar="CONFIG_DIR", help="Print validated non-placeholder KEY=VALUE entries from free-models.env")
     args = parser.parse_args(argv[1:])
+
+    if args.print_env:
+        env_file = Path(args.print_env) / "free-models.env"
+        if env_file.is_file():
+            with contextlib.suppress(OSError):
+                for k, v in parse_env_keys(env_file.read_text(encoding="utf-8", errors="replace")).items():
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k) and not any(ch in v for ch in ("\r", "\n", "\x00")):
+                        print(f"{k}={v}")
+        return 0
 
     if args.merge_opencode:
         cfg_dir = Path(args.merge_opencode)
@@ -638,8 +1147,6 @@ def _cli(argv: list[str]) -> int:
     if args.sync_providers:
         cfg_dir = Path(args.sync_providers)
         added = [p.strip() for p in args.added_providers.split(",") if p.strip()]
-        if args.align_models and align_opencode_models(cfg_dir):
-            print("  [✓] Aligned default models with configured provider keys.")
         providers, changed = sync_zenith_providers(
             cfg_dir,
             fresh=args.fresh_zenith_config,
@@ -647,6 +1154,8 @@ def _cli(argv: list[str]) -> int:
         )
         if changed:
             print("  [✓] Enabled configured providers in zenith-config.json: " + ", ".join(providers))
+        if args.align_models and align_opencode_models(cfg_dir):
+            print("  [✓] Aligned default models with configured provider keys.")
         return 0
 
     if args.target:

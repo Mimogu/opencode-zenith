@@ -34,6 +34,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+_CONFIG_ROOT = Path(__file__).resolve().parent.parent
+if str(_CONFIG_ROOT) not in sys.path:
+    sys.path.insert(0, str(_CONFIG_ROOT))
+import oclib
+
 
 def _get_config_dir(config_dir: Path | None = None) -> Path:
     if config_dir is not None:
@@ -92,12 +97,6 @@ _VENDOR_TAIL_PREFIXES = (
     "tencent-",
     "bytedance-",
     "mistralai-",
-)
-_FREE_FALLBACK_MODELS = (
-    "opencode/muse-ember-1.1-free",
-    "opencode/deepseek-v4.1-flash-free",
-    "opencode/nemotron-3.5-super-vl-free",
-    "opencode/flint-v1.1-free",
 )
 
 WorkerFn = Callable[[str | None, str, Path, dict[str, str], int, bool, list[Path] | None], subprocess.CompletedProcess[str]]
@@ -292,47 +291,29 @@ def _is_bwrap_usable() -> bool:
 
 
 def _resolve_opencode_cmd(config_dir: Path | None = None) -> list[str]:
-    """Resolve the OpenCode CLI command across POSIX and Windows (aligned with oclib)."""
-    if config_dir is not None:
-        cfg_dir_str = os.path.expanduser(str(config_dir))
-    else:
-        env_dir = os.environ.get("OPENCODE_CONFIG_DIR") or os.environ.get("OPENCODE_CFG_DIR")
-        cfg_dir_str = os.path.expanduser(env_dir) if env_dir else str(_get_config_dir())
-    paths_data: dict[str, Any] = {}
-    paths_file = os.path.join(cfg_dir_str, "paths.json")
-    if os.path.exists(paths_file):
-        with contextlib.suppress(OSError, json.JSONDecodeError):
-            with open(paths_file, encoding="utf-8-sig") as fh:
-                loaded = json.load(fh)
-            if isinstance(loaded, dict):
-                paths_data = loaded
-
+    """Resolve the OpenCode CLI command via oclib.OPENCODE_CMD (honoring explicit config_dir paths.json overrides)."""
+    env_dir = os.environ.get("OPENCODE_CONFIG_DIR") or os.environ.get("OPENCODE_CFG_DIR")
+    if config_dir is not None or env_dir:
+        cfg_dir_str = os.path.expanduser(str(config_dir)) if config_dir is not None else os.path.expanduser(str(env_dir))
+        paths_file = os.path.join(cfg_dir_str, "paths.json")
+        if os.path.exists(paths_file):
+            with contextlib.suppress(OSError, json.JSONDecodeError):
+                with open(paths_file, encoding="utf-8-sig") as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    cmd_val = loaded.get("cmd")
+                    if isinstance(cmd_val, str) and cmd_val.strip():
+                        return [cmd_val.strip()]
+                    if isinstance(cmd_val, list) and cmd_val:
+                        return [str(x) for x in cmd_val]
+                    bin_val = loaded.get("bin")
+                    if isinstance(bin_val, str) and bin_val.strip() and os.name != "nt":
+                        return [bin_val.strip()]
+        if os.name == "nt":
+            return [shutil.which("opencode") or "opencode"]
     if os.name == "nt":
-        cmd_val = paths_data.get("cmd")
-        if isinstance(cmd_val, str) and cmd_val.strip():
-            return [cmd_val.strip()]
-        if isinstance(cmd_val, list) and cmd_val:
-            return [str(x) for x in cmd_val]
-        return [shutil.which("opencode") or "opencode"]
-
-    for cand in ("/usr/share/opencode/opencode-cli", "/usr/lib/opencode-desktop/opencode-cli"):
-        if os.path.isfile(cand) and os.access(cand, os.X_OK):
-            return [cand]
-    which_bin = shutil.which("opencode")
-    if which_bin:
-        return [which_bin]
-    cmd_val = paths_data.get("cmd")
-    if isinstance(cmd_val, str) and cmd_val.strip():
-        return [cmd_val.strip()]
-    if isinstance(cmd_val, list) and cmd_val:
-        return [str(x) for x in cmd_val]
-    bin_val = paths_data.get("bin")
-    if isinstance(bin_val, str) and bin_val.strip():
-        return [bin_val.strip()]
-    local_bin = os.path.expanduser("~/.local/bin/opencode")
-    if os.path.isfile(local_bin) and os.access(local_bin, os.X_OK):
-        return [local_bin]
-    return ["opencode"]
+        return list(oclib.OPENCODE_CMD) if oclib.OPENCODE_CMD else [shutil.which("opencode") or "opencode"]
+    return list(oclib.OPENCODE_CMD)
 
 
 def model_family(model_id: str) -> str:
@@ -459,15 +440,27 @@ def _is_model_permitted(model: str, zcfg: dict[str, Any]) -> bool:
     )
 
 
+def _load_ladders_for(cfg_dir: Path) -> dict[str, Any]:
+    ladders_path = cfg_dir / "ladders.json"
+    if ladders_path.exists():
+        loaded = oclib.load_json(str(ladders_path), None)
+        if isinstance(loaded, dict):
+            return loaded
+    if cfg_dir.resolve() == Path(oclib.CONFIG_DIR).resolve():
+        loaded = oclib.load_ladders()
+        if isinstance(loaded, dict):
+            return loaded
+    return {}
+
+
 def resolve_default_models(
     config_dir: Path | None = None,
     count: int = 3,
 ) -> tuple[list[str], str]:
-    """Pick default worker models and a synthesizer model respecting zenith-config.json & ladders.json."""
+    """Pick default healthy worker models and a synthesizer model respecting zenith-config.json, ladders.json, cooldowns, and free-tier caps."""
     cfg_dir = _get_config_dir(config_dir)
     zenith_cfg_path = cfg_dir / "zenith-config.json"
     opencode_cfg_path = cfg_dir / "opencode.json"
-    ladders_path = cfg_dir / "ladders.json"
 
     zcfg: dict[str, Any] = {}
     if zenith_cfg_path.exists():
@@ -483,12 +476,13 @@ def resolve_default_models(
             if isinstance(loaded, dict):
                 ocfg = loaded
 
-    ladders: dict[str, Any] = {}
-    if ladders_path.exists():
-        with contextlib.suppress(OSError, json.JSONDecodeError):
-            loaded = json.loads(ladders_path.read_text(encoding="utf-8-sig"))
-            if isinstance(loaded, dict):
-                ladders = loaded
+    ladders = _load_ladders_for(cfg_dir)
+    ledger = oclib.load_json(str(cfg_dir / ".cooldown_state.json"), {}) or {}
+    if not isinstance(ledger, dict):
+        ledger = {}
+    now = time.time()
+    capped = oclib.opencode_free_capped(now=now, ledger=ledger, config_dir=str(cfg_dir))
+    free_policy = zcfg if zcfg.get("version") == 1 else {}
 
     weak_models = [str(m) for m in (zcfg.get("weakModels") or [])]
     go_economy = {str(m) for m in (zcfg.get("goEconomy") or [])}
@@ -538,12 +532,28 @@ def resolve_default_models(
                         _add(pool, full_id)
                         _add(synth_raw, full_id)
 
+    def _is_uncapped(m: str) -> bool:
+        return not (capped and oclib.is_opencode_free(m, free_policy))
+
+    def _is_healthy(m: str) -> bool:
+        return _is_uncapped(m) and oclib.ledger_available(ledger, m, now)
+
+    def _prefer_healthy(cands: list[str]) -> list[str]:
+        healthy = [m for m in cands if _is_healthy(m)]
+        if healthy:
+            return healthy
+        uncapped = [m for m in cands if _is_uncapped(m)]
+        return uncapped if uncapped else cands
+
     permitted = [m for m in pool if _is_model_permitted(m, zcfg)]
     permitted_synth = [m for m in synth_raw if _is_model_permitted(m, zcfg)]
     non_weak = [m for m in permitted if not _listed(m, weak_models)]
     non_weak_synth = [m for m in permitted_synth if not _listed(m, weak_models)]
-    filtered = non_weak if non_weak else permitted
-    synth_candidates = non_weak_synth if non_weak_synth else permitted_synth
+    base_workers = non_weak if non_weak else permitted
+    base_synth = non_weak_synth if non_weak_synth else permitted_synth
+
+    filtered = _prefer_healthy(base_workers)
+    synth_candidates = _prefer_healthy(base_synth)
 
     selected: list[str] = []
     seen_families: set[str] = set()
@@ -562,16 +572,49 @@ def resolve_default_models(
         if m not in selected:
             selected.append(m)
 
+    if len(selected) < count:
+        for m in base_workers:
+            if len(selected) >= count:
+                break
+            if m not in selected and _is_uncapped(m):
+                fam = model_family(m)
+                if fam and fam not in seen_families:
+                    selected.append(m)
+                    seen_families.add(fam)
+        for m in base_workers:
+            if len(selected) >= count:
+                break
+            if m not in selected and _is_uncapped(m):
+                selected.append(m)
+
     if not selected:
-        profile = zcfg.get("routingProfile")
-        free_fallbacks = [m for m in _FREE_FALLBACK_MODELS if _is_model_permitted(m, zcfg)]
-        if free_fallbacks:
-            selected = free_fallbacks[: max(1, count)]
-        elif profile in ("free-only", "subscription-saver"):
-            selected = list(_FREE_FALLBACK_MODELS[: max(1, count)])
-        else:
-            selected = ["opencode-go/kimi-k3.1-pro"]
+        dyn_ladders = oclib.load_ladders()
+        dyn_cats = dyn_ladders.get("categories") if isinstance(dyn_ladders, dict) else {}
+        dyn_pool: list[str] = []
+        if isinstance(dyn_cats, dict):
+            for cat in ("build", "plan", "explore", "review", "quick"):
+                for m in dyn_cats.get(cat) or []:
+                    _add(dyn_pool, m)
+        dyn_permitted = [m for m in dyn_pool if _is_model_permitted(m, zcfg)]
+        dyn_candidates = _prefer_healthy(dyn_permitted if dyn_permitted else dyn_pool)
+        target_count = max(1, count)
+        for m in dyn_candidates:
+            fam = model_family(m)
+            if fam and fam not in seen_families:
+                selected.append(m)
+                seen_families.add(fam)
+            if len(selected) >= target_count:
+                break
+        for m in dyn_candidates:
+            if len(selected) >= target_count:
+                break
+            if m not in selected:
+                selected.append(m)
+        if not selected:
+            selected = [oclib.ladder_head("build")]
         seen_families = {model_family(m) for m in selected}
+        if not synth_candidates:
+            synth_candidates = dyn_candidates
 
     synthesizer = selected[0]
     for m in synth_candidates:

@@ -35,7 +35,11 @@ export const PAID_OR_PLAN_PROVIDERS = new Set([
 
 export const PAID_PROVIDER_SUFFIX_RE = /-(?:plan|pro|sub|subscription|copilot|enterprise)$/i;
 
-const KNOWN_1M_ID = /(?:^|\/)(?:omni-(?!image\b)[\w.-]+|gemini-[\w.-]+|nemotron-3\.5-[\w.-]+)/i;
+const KNOWN_1M_ID = /(?:^|\/)(?:omni-(?!image\b)[\w.-]+|gemini-[\w.-]+|nemotron-3\.5-(?!lightning\b)[\w.-]+)/i;
+const KNOWN_262K_ID = /(?:^|\/)nemotron-3\.5-lightning[\w.-]*/i;
+
+const KNOWN_TEXT_ONLY_ID = /(?:^|\/)(?:nemotron-3\.5-lightning[\w.-]*|flint(?:-[\w.-]+)?|deepseek-v4[\w.-]*|minimax-m3[\w.-]*|omni-image\b)/i;
+const KNOWN_VISION_ID = /(?:-vl\b|vision|gemini-[234]|claude-(?:3|4|sonnet|opus|haiku|fable)|gpt-[456]|(?:^|[/\-_])o[134](?:$|[-._]))/i;
 
 const KNOWN_NON_REASONING_ID = /(?:^|\/)(?:omni-image|gpt-4o(?:-mini)?|gpt-4-turbo|gpt-3\.5|llama-3(?:\.\d+)?-\d+b-instruct|qwen2\.5-coder|lfm-\d)/i;
 const KNOWN_REASONING_ID = /(?:^|\/)(?:claude-(?:opus|sonnet|fable|haiku-[4-9][\w.-]*)|.*thinking.*|gpt-[5-9][\w.-]*|o[134](?:-[\w.-]+)?|gemini-(?:2\.5|[3-9])[\w.-]*|deepseek-(?:r\d|v[3-9])[\w.-]*|nemotron-3[\w.-]*|kimi-k\d[\w.-]*|qwen[3-9][\w.-]*|glm-(?:4\.7|[5-9])[\w.-]*|grok-[3-9][\w.-]*|minimax-m[3-9][\w.-]*|subq-savant[\w.-]*|mimo-v2[\w.-]*|muse-ember[\w.-]*|flint[\w.-]*|step-5[\w.-]*|omni-(?:code|review|explore|quick)|auto\/best-(?:reasoning|coding))/i;
@@ -105,6 +109,116 @@ export function parseModelRef(model) {
 
 const validLimit = (n) => Number.isSafeInteger(n) && n > 0 ? n : null;
 
+function normalizeBaseModelId(ref) {
+  if (!ref || typeof ref !== "string") return "";
+  const clean = ref.split("#")[0].trim().toLowerCase();
+  if (!clean) return "";
+  const leaf = clean.includes("/") ? clean.slice(clean.lastIndexOf("/") + 1) : clean;
+  return leaf.replace(/(?::free|-free)$/i, "");
+}
+
+function explicitVisionFlag(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  if (entry.type === "image") return false;
+  if (typeof entry.capabilities?.vision === "boolean") return entry.capabilities.vision;
+  if (Array.isArray(entry.modalities?.input)) {
+    return entry.modalities.input.some((m) => String(m).toLowerCase() === "image");
+  }
+  if (typeof entry.attachment === "boolean") return entry.attachment;
+  return null;
+}
+
+const ladderMetaIndexCache = new WeakMap();
+
+function getLadderMetaIndex(ladders) {
+  const meta = ladders?.meta;
+  if (!meta || typeof meta !== "object") return null;
+  let idx = ladderMetaIndexCache.get(meta);
+  if (idx) return idx;
+  const byBase = new Map();
+  for (const [k, v] of Object.entries(meta)) {
+    if (!v || typeof v !== "object") continue;
+    const base = normalizeBaseModelId(k);
+    if (!base) continue;
+    const prev = byBase.get(base);
+    if (!prev) {
+      byBase.set(base, v);
+    } else if (explicitVisionFlag(prev) !== true && explicitVisionFlag(v) === true) {
+      byBase.set(base, { ...prev, ...v });
+    }
+  }
+  idx = { meta, byBase };
+  ladderMetaIndexCache.set(meta, idx);
+  return idx;
+}
+
+function findLadderMeta(ladders, fullKey, id) {
+  const idx = getLadderMetaIndex(ladders);
+  if (!idx) return null;
+  const { meta, byBase } = idx;
+  if (fullKey && meta[fullKey]) return meta[fullKey];
+  if (id && meta[id]) return meta[id];
+  const stripped = fullKey && fullKey.startsWith("omniroute/") ? fullKey.slice("omniroute/".length) : null;
+  if (stripped && meta[stripped]) return meta[stripped];
+  const base = normalizeBaseModelId(fullKey || id);
+  if (base && byBase.has(base)) return byBase.get(base);
+  return null;
+}
+
+function rankedVisionMatch(dir, fullKey, id) {
+  const vf = readJsonCached(path.join(dir, "state", "vision-models.json"));
+  if (!vf || typeof vf !== "object") return null;
+
+  const targetKeys = new Set();
+  const addTarget = (s) => {
+    if (!s || typeof s !== "string") return;
+    const clean = s.split("#")[0].trim().toLowerCase();
+    if (clean) targetKeys.add(clean);
+  };
+  addTarget(fullKey);
+  addTarget(id);
+  if (fullKey && fullKey.startsWith("omniroute/")) addTarget(fullKey.slice("omniroute/".length));
+  const targetBase = normalizeBaseModelId(fullKey || id);
+
+  const keyMatches = (rawKey) => {
+    if (!rawKey || typeof rawKey !== "string") return false;
+    const k = rawKey.split("#")[0].trim().toLowerCase();
+    if (!k) return false;
+    if (targetKeys.has(k) || targetKeys.has(`omniroute/${k}`)) return true;
+    if (k === "auto" || k === "auto/vision" || k === "auto/best-vision") return false;
+    const kb = normalizeBaseModelId(k);
+    return Boolean(targetBase && kb && kb === targetBase);
+  };
+
+  if (Array.isArray(vf)) {
+    return vf.some((item) => keyMatches(typeof item === "string" ? item : item?.model || item?.id)) ? true : null;
+  }
+  if (Array.isArray(vf.ranked)) {
+    if (vf.ranked.some((item) => keyMatches(typeof item === "string" ? item : item?.model || item?.id))) return true;
+  }
+  if (Array.isArray(vf.models)) {
+    if (vf.models.some((item) => keyMatches(typeof item === "string" ? item : item?.model || item?.id))) return true;
+  } else if (vf.models && typeof vf.models === "object") {
+    for (const [k, entry] of Object.entries(vf.models)) {
+      if (!keyMatches(k)) continue;
+      if (entry === true) return true;
+      if (entry && typeof entry === "object") {
+        if (Array.isArray(entry.runs)) {
+          const bestScore = entry.runs.reduce((mx, r) => Math.max(mx, Number(r?.score) || 0), 0);
+          if (bestScore > 0) return true;
+          continue;
+        }
+        if (typeof entry.score === "number") {
+          if (entry.score > 0) return true;
+          continue;
+        }
+        if (entry.kind === "vision") return true;
+      }
+    }
+  }
+  return null;
+}
+
 function matchesEntry(fullKey, rawRef, list) {
   if (!Array.isArray(list)) return false;
   for (const item of list) {
@@ -145,14 +259,51 @@ export function providerCapabilities(model, configDir) {
   const declaredModel = provider && id ? opencodeCfg?.providers?.[provider]?.models?.[id] : null;
   const ladders = id ? readJsonCached(path.join(dir, "ladders.json")) : null;
   const fullKey = provider && id ? `${provider}/${id}` : id;
-  const ladderMeta = fullKey ? (ladders?.meta?.[fullKey] ?? (id ? ladders?.meta?.[id] : null)) : null;
+  const ladderMeta = fullKey ? findLadderMeta(ladders, fullKey, id) : null;
 
   let contextWindow = validLimit(obj?.limit?.context);
   if (!contextWindow && id) {
     contextWindow =
       validLimit(declaredModel?.limit?.context) ??
       validLimit(ladderMeta?.context) ??
+      (KNOWN_262K_ID.test(fullKey || id) ? 262_144 : null) ??
       (KNOWN_1M_ID.test(id) ? 1_000_000 : null);
+  }
+
+  // Vision support resolution priority:
+  // (1) Inline model object / opencode.json declared model (attachment, capabilities.vision, modalities.input)
+  // (2) ladders.json meta (exact ID or normalized base ID)
+  // (3) state/vision-models.json ranked vision models
+  // (4) clean regex fallback (excluding known text-only models)
+  const objVision = explicitVisionFlag(obj);
+  const declaredVision = explicitVisionFlag(declaredModel);
+  const ladderVision = explicitVisionFlag(ladderMeta);
+  let supportsVision = false;
+  if (objVision !== null) {
+    supportsVision = objVision;
+  } else if (declaredVision !== null) {
+    supportsVision = declaredVision;
+  } else if (ladderVision !== null) {
+    // Guard against stale attachment:false in ladders.json for explicit -vl models when another
+    // route or regex clearly identifies them as vision-capable only if not an exact negative override
+    // on non-VL models; exact ladderMeta wins otherwise.
+    const isExactLadderEntry = Boolean(
+      (fullKey && ladders?.meta?.[fullKey]) ||
+      (id && ladders?.meta?.[id])
+    );
+    if (ladderVision === false && !isExactLadderEntry && fullKey && /(?:-vl\b)/i.test(fullKey)) {
+      supportsVision = true;
+    } else {
+      supportsVision = ladderVision;
+    }
+  } else {
+    const rankedVis = fullKey ? rankedVisionMatch(dir, fullKey, id) : null;
+    if (rankedVis !== null) {
+      supportsVision = rankedVis;
+    } else if (fullKey || id) {
+      const target = fullKey || id;
+      supportsVision = !KNOWN_TEXT_ONLY_ID.test(target) && KNOWN_VISION_ID.test(target);
+    }
   }
 
   let caching = null;
@@ -212,12 +363,19 @@ export function providerCapabilities(model, configDir) {
     provider,
     contextWindow,
     caching,
+    supportsVision,
     supportsReasoning,
     explicitlyNonReasoning: explicitReasoning === false || (explicitReasoning === null && knownNonReasoning),
     isPaidOrPlan,
     isFrontier,
     unsupportedParams: [...unsupportedSet],
   };
+}
+
+/** Convenience helper: returns true when `model` supports image/vision input. */
+export function isVisionModel(model, configDir) {
+  if (!model) return false;
+  return Boolean(providerCapabilities(model, configDir).supportsVision);
 }
 
 /** Adaptive SSE idle-stall budget per model:

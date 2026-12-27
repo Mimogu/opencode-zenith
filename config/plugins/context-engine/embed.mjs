@@ -134,9 +134,10 @@ async function reachable(timeoutMs = 600) {
 export async function ensureServer(waitMs = 20_000) {
   if (await reachable()) return true;
   if (process.env.OPENCODE_NO_OLLAMA_START === "1") return false;
+  if (process.platform === "win32") return false;
   try {
     const { spawn } = await import("child_process");
-    spawn("systemctl", ["start", "--no-block", "ollama.service"], { stdio: "ignore", detached: true }).unref();
+    spawn("systemctl", ["start", "--no-block", "ollama.service"], { stdio: "ignore", detached: true, windowsHide: true }).unref();
   } catch {
     return false;
   }

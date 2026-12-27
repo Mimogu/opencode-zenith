@@ -30,7 +30,7 @@ def main() -> int:
     now = time.time()
 
     print(f"opencode   {sh([*oclib.OPENCODE_CMD, '--version']) or '?'}")
-    pkg = oclib.package_version_info()
+    pkg = oclib.package_version_info(check_updates=False)
     method = pkg.get("method") or "pacman"
     pkg_label = pkg.get("package")
     if pkg.get("behind"):
@@ -99,9 +99,15 @@ def main() -> int:
     if results:
         quota = "quota hit" if results.get("quota_hit") else "complete"
         raw_scored = results.get("scores") or {}
+        excluded = policy.get("excludedModels") if policy else list(oclib.DEFAULT_EXCLUDED_MODELS)
+        weak = policy.get("weakModels", []) if policy else []
         scored = {
             m: sc for m, sc in raw_scored.items()
-            if isinstance(sc, dict) and sc
+            if isinstance(m, str)
+            and isinstance(sc, dict) and sc
+            and not oclib.RETIRED_MODEL_RE.search(m.partition("#")[0])
+            and not oclib._listed(m, excluded)
+            and not oclib._listed(m, weak)
         } if isinstance(raw_scored, dict) else {}
         print(f"\nlast lab   {results.get('ts')}  spent={results.get('spent', '?')}  "
               f"{quota}  models={len(scored)}")

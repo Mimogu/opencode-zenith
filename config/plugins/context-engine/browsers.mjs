@@ -9,7 +9,14 @@
 //   OPENCODE_NO_BROWSER_INTENT=1  off
 import { execFile } from "child_process";
 
-const TTL_MS = 60_000;
+export const TTL_MS = 900_000; // 15 minutes
+const BROWSER_INTENT_RE = /\b(browser|browsers|tab|tabs|url|urls|https?:|www\.|web|webpage|website|site|navigate|browse|firefox|chrome|chromium|brave|edge|safari|opera|gx|vivaldi|arc|zen|librewolf|waterfox|floorp|thorium|tor|falkon|epiphany|midori|camofox|rune|youtube|github|gmail|inbox|log ?in|open\s+(?:it|this|that|the|a|my)?\s*(?:\S+\s+){0,3}(?:in|with))\b/i;
+
+export function hasBrowserIntent(text) {
+  const s = String(text || "");
+  if (!s) return false;
+  return OWN_BROWSER.some((r) => r.test(s)) || BROWSER_INTENT_RE.test(s);
+}
 const OWN_BROWSER = [
   /\b(my|own|real|actual|personal|the user'?s|desktop|visible|regular|normal|everyday|default) (web ?)?browsers?\b(?!\s*(?:\(|routing|tools?|namespace|MCP|support|configuration))/i,
   /\b(automate|control|drive|operate|take over|use|run)\s+(?:the |a )?browser\b(?!\W+(search|tool|mcp|devtools|subagent|namespace))/i,
@@ -49,7 +56,7 @@ export class Browsers {
     if (this.list && Date.now() - this.at < TTL_MS) return Promise.resolve(this.list);
     if (this.loading) return this.loading;
     this.loading = new Promise((resolve) => {
-      execFile(this.bin, ["list", "--json", "--no-state"], { timeout: 30_000 }, (err, out) => {
+      execFile(this.bin, ["list", "--json", "--no-state"], { timeout: 30_000, windowsHide: true }, (err, out) => {
         this.loading = null;
         try {
           if (err) throw err;
@@ -76,16 +83,33 @@ export class Browsers {
   async decide(text) {
     if (process.env.OPENCODE_NO_BROWSER_INTENT === "1" || !text) return null;
     const own = OWN_BROWSER.some((r) => r.test(text));
-    let timer = null;
-    const list = await Promise.race([
-      this.load(),
-      new Promise((resolve) => {
-        timer = setTimeout(() => resolve(this.list || []), own ? 5000 : 2000);
-        timer.unref?.();
-      }),
-    ]);
-    if (timer) clearTimeout(timer);
-    const hits = this.named(text, list);
+    const stale = !this.list || Date.now() - this.at >= TTL_MS;
+    const cachedHits = Array.isArray(this.list) ? this.named(text, this.list) : [];
+    const wantsBrowser = own || cachedHits.length > 0 || BROWSER_INTENT_RE.test(text);
+
+    // Avoid blocking spawns on non-browser prompts:
+    // - If cache already exists and is stale, refresh asynchronously in background.
+    // - If cache is empty and prompt has no browser intent, do not block (return null immediately).
+    if (!wantsBrowser) {
+      if (this.list && stale && !this.loading) {
+        this.load().catch(() => {});
+      }
+      return null;
+    }
+
+    let list = this.list;
+    if (!list || stale) {
+      let timer = null;
+      list = await Promise.race([
+        this.load(),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(this.list || []), own ? 5000 : 2000);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
+    const hits = this.named(text, list || []);
     const fmt = (b) => `${b.name} (id \`${b.id}\`, check its browse connection before use)`;
     if (hits.length) {
       const b = hits[0];

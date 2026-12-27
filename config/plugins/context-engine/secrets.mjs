@@ -8,6 +8,8 @@ import fs from "fs";
 import { resultText } from "./linkcheck.mjs";
 
 const SECRET_NAME = /(KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIALS?)$/i;
+const ENV_SECRET_NAME = /(?:KEY|TOKEN|SECRET|PASS(?:WORD|WD)?|AUTH|CRED(?:ENTIAL)?S?|COOKIE|BEARER|PRIVATE)/i;
+const SECRET_VALUE_PREFIX = /^(?:sk-|ghp_|gho_|ghu_|ghs_|github_pat_|AIza|nvapi-|gsk_|xai-|hf_|eyJ|AKIA|glpat-|xox[bprs]-|r8_)/;
 const MIN_LEN = 12;
 
 /** NAME -> value pairs from `KEY=value` lines (export, quotes and comments allowed). */
@@ -24,8 +26,9 @@ export function parseEnv(text) {
   return out;
 }
 
-/** [[value, NAME]] longest first. Every value in the env files counts (they hold only keys and
- *  settings); from the process environment only names that look like secrets. */
+/** [[value, NAME]] longest first. From env files, collects only values whose key name looks like a
+ *  secret or whose value starts with a known token prefix (preserving non-secret config paths/IDs like
+ *  GRAPHIFY_HOME or CLOUDFLARE_ACCOUNT_ID). From process.env, only names matching SECRET_NAME. */
 export function collectSecrets({ files = [], env = process.env } = {}) {
   const found = new Map();
   const add = (name, value) => {
@@ -36,7 +39,9 @@ export function collectSecrets({ files = [], env = process.env } = {}) {
   for (const f of files) {
     let text = "";
     try { text = fs.readFileSync(f, "utf-8"); } catch { continue; }
-    for (const [k, v] of parseEnv(text)) add(k, v);
+    for (const [k, v] of parseEnv(text)) {
+      if (ENV_SECRET_NAME.test(k) || SECRET_VALUE_PREFIX.test(String(v || ""))) add(k, v);
+    }
   }
   for (const [k, v] of Object.entries(env || {})) if (SECRET_NAME.test(k)) add(k, v);
   return [...found.entries()].sort((a, b) => b[0].length - a[0].length);

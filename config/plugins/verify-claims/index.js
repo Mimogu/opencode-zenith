@@ -26,7 +26,7 @@ import { createRequire } from "module";
 const require = createRequire(import.meta.url);
 import { begin as gateBegin, tryClaim, claimedSince, markStart, markDone, waitDone } from "../context-engine/nudge-gate.mjs";
 import { isPinned, isStrong, strongModel, toModel } from "../context-engine/strong-model.mjs";
-import { allowed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { allowed, isModelListed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import { notifyReview } from "../context-engine/notify.mjs";
 export { strongModel };
 
@@ -665,18 +665,203 @@ export function nudgeText(r, round) {
 const FIX_REQUEST = /\b(fix|repair|resolve|solve|make it work|get it working|doesn'?t work|not working|broken|only lets me|can'?t|cannot|set ?up|configure|install|enable|disable|change|update|add|remove)\b/i;
 const DONE_CLAIM = /^\s*(?:[-*•]|\d+[.)])?\s*(?:\*\*|__)?\s*(done|fixed|resolved|all set|it works|working now)\b|\b(is|are|has been|have been) now (fixed|configured|enabled|working|set up|resolved)\b|\byour (machine|system|setup|config) is now\b|\bshould now (work|show|be able)\b/im;
 
-export function reviewerModels() {
+const BUILTIN_DIRECT_PROVIDERS = {
+  nvidia: { url: "https://integrate.api.nvidia.com/v1/chat/completions", env: ["NVIDIA_API_KEY"] },
+  groq: { url: "https://api.groq.com/openai/v1/chat/completions", env: ["GROQ_API_KEY"] },
+  openrouter: { url: "https://openrouter.ai/api/v1/chat/completions", env: ["OPENROUTER_API_KEY"] },
+};
+
+function normalizeChatUrl(baseURL) {
+  const clean = String(baseURL || "").trim().replace(/\/+$/, "");
+  if (!/^https?:\/\//i.test(clean)) return "";
+  return clean.endsWith("/chat/completions") ? clean : `${clean}/chat/completions`;
+}
+
+function readConfigJson(filename, configDir = getDir()) {
+  const primary = path.join(configDir, filename);
+  if (fs.existsSync(primary)) {
+    try { return JSON.parse(fs.readFileSync(primary, "utf-8").replace(/^\uFEFF/, "")); } catch {}
+  }
+  if (configDir !== SELF_DIR) {
+    const fallback = path.join(SELF_DIR, filename);
+    if (fs.existsSync(fallback)) {
+      try { return JSON.parse(fs.readFileSync(fallback, "utf-8").replace(/^\uFEFF/, "")); } catch {}
+    }
+  }
+  return null;
+}
+
+function readOpencodeCfg(configDir = getDir()) {
+  for (const name of ["opencode.json", "opencode.json.template"]) {
+    const p = path.join(configDir, name);
+    if (fs.existsSync(p)) {
+      try { return JSON.parse(fs.readFileSync(p, "utf-8").replace(/^\uFEFF/, "")); } catch {}
+    }
+  }
+  if (configDir !== SELF_DIR) {
+    for (const name of ["opencode.json", "opencode.json.template"]) {
+      const p = path.join(SELF_DIR, name);
+      if (fs.existsSync(p)) {
+        try { return JSON.parse(fs.readFileSync(p, "utf-8").replace(/^\uFEFF/, "")); } catch {}
+      }
+    }
+  }
+  return null;
+}
+
+/** Dynamically discover direct OpenAI-compatible provider endpoints from opencode.json
+ *  (`providers.*.settings.baseURL` + `env`), merged with built-in nvidia/groq/openrouter defaults. */
+export function directProviders(configDir = getDir()) {
+  const map = {};
+  for (const [k, v] of Object.entries(BUILTIN_DIRECT_PROVIDERS)) {
+    map[k] = { url: v.url, env: [...v.env], apiKey: "", models: {} };
+  }
+  const cfg = readOpencodeCfg(configDir);
+  for (const [prov, pcfg] of Object.entries(cfg?.providers || {})) {
+    if (!prov || prov === "omniroute" || !pcfg || typeof pcfg !== "object") continue;
+    const baseURL = pcfg?.settings?.baseURL || pcfg?.options?.baseURL || pcfg?.baseURL || "";
+    const url = normalizeChatUrl(baseURL);
+    const envList = Array.isArray(pcfg.env) && pcfg.env.length
+      ? pcfg.env.filter((e) => typeof e === "string" && e.trim())
+      : [`${prov.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`];
+    const apiKey = String(pcfg?.settings?.apiKey || pcfg?.apiKey || "").trim();
+    const models = pcfg?.models && typeof pcfg.models === "object" ? pcfg.models : {};
+    if (url) {
+      map[prov] = { url, env: envList, apiKey, models };
+    } else if (map[prov]) {
+      map[prov] = { ...map[prov], env: envList.length ? envList : map[prov].env, apiKey: apiKey || map[prov].apiKey, models };
+    }
+  }
+  return map;
+}
+
+function envKey(names) {
+  const list = Array.isArray(names) ? names : [names];
+  let envText = null;
+  for (const raw of list) {
+    const name = String(raw || "").trim();
+    if (!name) continue;
+    if (process.env[name]) return process.env[name];
+    if (envText === null) {
+      try { envText = fs.readFileSync(path.join(getDir(), "free-models.env"), "utf-8"); } catch { envText = ""; }
+    }
+    if (envText) {
+      const m = envText.match(new RegExp(`^(?:export\\s+)?${name}=(.*)$`, "m"));
+      const val = (m?.[1] || "").trim().replace(/^["']|["']$/g, "");
+      if (val) return val;
+    }
+  }
+  return "";
+}
+
+function directProviderKey(info) {
+  if (!info) return "";
+  if (info.apiKey && !info.apiKey.startsWith("${")) return info.apiKey;
+  return envKey(info.env);
+}
+
+const normReviewerScore = (x) => (typeof x === "number" && Number.isFinite(x) ? (x > 1 ? x / 100 : x) : 0);
+
+function canonicalReviewerModel(id, providers = directProviders()) {
+  const s = String(id || "").split("#")[0].trim();
+  if (!s) return "";
+  const match = /^([a-z0-9_-]+):(.+)$/i.exec(s);
+  if (match && providers[match[1]]) return `${match[1]}/${match[2]}`;
+  if (/^omniroute\//i.test(s)) return `omniroute/${s.replace(/^(?:omniroute\/)+/i, "")}`;
+  return `omniroute/${s}`;
+}
+
+function isReviewerWeakOrExcluded(id, policy, providers = directProviders()) {
+  const s = String(id || "").split("#")[0].trim();
+  const model = canonicalReviewerModel(s, providers);
+  if (!model) return true;
+  if (/(?:^|\/)auto\/best-reasoning$/i.test(model)) return true;
+  if (isModelListed(model, policy?.weakModels) || isModelListed(s, policy?.weakModels)) return true;
+  if (isModelListed(model, policy?.excludedModels) || isModelListed(s, policy?.excludedModels)) return true;
+  return false;
+}
+
+function diskCooldownSet(configDir = getDir()) {
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(configDir, ".cooldown_state.json"), "utf-8"));
+    const now = Date.now() / 1000;
+    return new Set(Object.entries(st).filter(([, v]) => v && Number(v.cooldown_until || 0) > now).map(([m]) => m));
+  } catch { return new Set(); }
+}
+
+function isReviewerCooling(id, diskCool, providers = directProviders()) {
+  const s = String(id || "").split("#")[0].trim();
+  if (isCooling(s)) return true;
+  const canonical = canonicalReviewerModel(s, providers);
+  if (canonical && (isCooling(canonical) || diskCool.has(canonical))) return true;
+  if (s.startsWith("omniroute/") && isCooling(s.slice("omniroute/".length))) return true;
+  return false;
+}
+
+function ladderReviewerCandidates(policy, configDir = getDir()) {
+  const providers = directProviders(configDir);
+  const ladders = readConfigJson("ladders.json", configDir);
+  const opencodeCfg = readOpencodeCfg(configDir);
+  const out = [];
+  const seen = new Set();
+  const pushIfValid = (reviewerId) => {
+    const canonical = canonicalReviewerModel(reviewerId, providers);
+    if (!canonical || seen.has(canonical)) return;
+    if (isReviewerWeakOrExcluded(reviewerId, policy, providers)) return;
+    if (policy?.version === 1 && !permittedReviewer(reviewerId, policy)) return;
+    seen.add(canonical);
+    out.push(reviewerId);
+  };
+
+  for (const cat of ["review", "build"]) {
+    for (const raw of ladders?.categories?.[cat] || []) {
+      const m = String(raw || "").split("#")[0].trim();
+      if (!m || !m.includes("/")) continue;
+      if (m.startsWith("omniroute/")) {
+        pushIfValid(m);
+        continue;
+      }
+      const slash = m.indexOf("/");
+      const prov = m.slice(0, slash);
+      const modelId = m.slice(slash + 1);
+      if (providers[prov]) pushIfValid(`${prov}:${modelId}`);
+    }
+  }
+
+  // Also include declared direct-provider models from opencode.json (when ladders.json is absent/sparse)
+  for (const [prov, info] of Object.entries(providers)) {
+    for (const [modelId, mcfg] of Object.entries(info.models || {})) {
+      if (mcfg?.type === "image") continue;
+      pushIfValid(`${prov}:${modelId}`);
+    }
+  }
+
+  // And declared omniroute review/code combos from opencode.json as final gateway fallback
+  const omniModels = opencodeCfg?.providers?.omniroute?.models || {};
+  const omniIds = Object.keys(omniModels)
+    .filter((id) => omniModels[id]?.type !== "image")
+    .sort((a, b) => (/review/i.test(b) - /review/i.test(a)) || (/code/i.test(b) - /code/i.test(a)));
+  for (const id of omniIds) {
+    pushIfValid(`omniroute/${id}`);
+  }
+  return out;
+}
+
+export function reviewerModels(policy = loadActivePolicy()) {
   if (process.env.VERIFY_REVIEWER) return process.env.VERIFY_REVIEWER.split(",");
   const dir = getDir();
+  const providers = directProviders(dir);
+  const ladderCands = ladderReviewerCandidates(policy, dir);
+  const directCands = ladderCands.filter((m) => /^[a-z0-9_-]+:/i.test(m));
+
   // measured on real sessions with known verdicts (tools/reviewer_eval.mjs); re-measured weekly or when empty
   try {
     const f = path.join(dir, "state/reviewer-ranking.json");
     const r = JSON.parse(fs.readFileSync(f, "utf-8"));
-    const policy = loadZenithConfig();
     const emptyRanking = !r.ranking?.length;
     const staleRanking = !(Date.now() - Date.parse(r.at) <= 7 * 86_400_000);
     const canSpawn = emptyRanking
-      ? (allowed("omniroute/omni-review", "background", policy) || DIRECT_FALLBACK.some((m) => permittedReviewer(m, policy)))
+      ? (ladderCands.some((m) => permittedReviewer(m, policy)) || directCands.some((m) => permittedReviewer(m, policy)))
       : r.ranking.some((m) => permittedReviewer(m.model, policy));
     if ((emptyRanking || staleRanking) && !reviewerModels.spawned &&
         fs.existsSync(path.join(dir, "state/reviewer-cases")) && canSpawn) {
@@ -690,61 +875,46 @@ export function reviewerModels() {
         }).unref()
       ).catch(() => {});
     }
-    const good = (r.ranking || []).filter((m) => m.score >= 0.8).map((m) => m.model);
-    if (good.length) return good.slice(0, 3);
+    const good = (r.ranking || [])
+      .filter((m) => normReviewerScore(m.score) >= 0.8 && !isReviewerWeakOrExcluded(m.model, policy, providers))
+      .filter((m) => policy?.version !== 1 || permittedReviewer(m.model, policy))
+      .map((m) => m.model);
+    if (good.length) return good.slice(0, 4);
   } catch {}
-  // ranked by the model lab's measured review score (state/lab_results.json), gateway models only;
+  // ranked by the model lab's measured review score (state/lab_results.json);
   // ties go to review/reasoning-type models. Recomputed each call, so lab updates apply at once.
   try {
     const scores = JSON.parse(fs.readFileSync(path.join(dir, "state/lab_results.json"), "utf-8")).scores || {};
     const pref = (m) => (/review|opus|reasoning/.test(m) ? 2 : /sonnet|pro|code/.test(m) ? 1 : 0);
     const ranked = Object.entries(scores)
       .map(([m, v]) => [m, typeof v === "object" ? v?.review : v])
-      .filter(([m, v]) => m.startsWith("omniroute/") && typeof v === "number")
+      .filter(([m, v]) => typeof v === "number" && (m.startsWith("omniroute/") || providers[m.split("/")[0]]))
       .sort((a, b) => b[1] - a[1] || pref(b[0]) - pref(a[0]))
-      .map(([m]) => m.slice("omniroute/".length));
-    if (ranked.length) return ranked.slice(0, 3);
+      .map(([m]) => (m.startsWith("omniroute/") ? m.slice("omniroute/".length) : `${m.slice(0, m.indexOf("/"))}:${m.slice(m.indexOf("/") + 1)}`))
+      .filter((m) => !isReviewerWeakOrExcluded(m, policy, providers))
+      .filter((m) => policy?.version !== 1 || permittedReviewer(m, policy));
+    if (ranked.length) return ranked.slice(0, 4);
   } catch {}
-  return ["omni-review", "auto/best-reasoning"];
+  return ladderCands.slice(0, 6);
 }
 
-// Reviewers outside the gateway. Every ranked reviewer used to sit behind the one Antigravity quota:
-// 2026-11-11 it was spent, all of them answered 429/503 for two hours and a weak model worked on the
-// user's desktop unreviewed ("review unavailable" on 9 of 12 turns). A model id written
-// "<provider>:<model>" is called at that provider's own OpenAI-compatible endpoint with its own key
-// and quota. They rank in state/reviewer-ranking.json like any other (bun tools/reviewer_eval.mjs
-// "nvidia:<model>"), and are always appended to the pool as the last resort.
-const DIRECT = {
-  nvidia: { url: "https://integrate.api.nvidia.com/v1/chat/completions", env: "NVIDIA_API_KEY" },
-  groq: { url: "https://api.groq.com/openai/v1/chat/completions", env: "GROQ_API_KEY" },
-};
-const DIRECT_FALLBACK = ["nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b"];
-function envKey(name) {
-  if (process.env[name]) return process.env[name];
-  try {
-    const env = fs.readFileSync(path.join(getDir(), "free-models.env"), "utf-8");
-    return (env.match(new RegExp(`^${name}=(.*)$`, "m"))?.[1] || "").trim().replace(/^["']|["']$/g, "");
-  } catch { return ""; }
-}
-/** { url, key, model } for a reviewer id: "<provider>:<model>" is direct, anything else the gateway. */
+/** { url, key, model } for a reviewer id: "<provider>:<model>" is direct (discovered from opencode.json
+ *  providers.*.settings.baseURL or built-in nvidia/groq/openrouter), anything else goes through OmniRoute. */
 export function reviewerEndpoint(id) {
-  const m = /^([a-z]+):(.+)$/.exec(String(id));
-  const d = m && DIRECT[m[1]];
+  const providers = directProviders();
+  const m = /^([a-z0-9_-]+):(.+)$/i.exec(String(id || ""));
+  const d = m && providers[m[1]];
   // reasoning models count their thinking against max_tokens: with 2000 the nemotrons stopped at
   // "finish: length" before the verdict on 23 of 28 cases (2026-11-12)
-  if (d) return { url: d.url, key: envKey(d.env), model: m[2], maxTokens: 12000 };
+  if (d) return { url: d.url, key: directProviderKey(d), model: m[2], maxTokens: 12000 };
   const base = (process.env.OMNIROUTE_URL || "http://127.0.0.1:20128").replace(/\/+$/, "");
   const url = base.endsWith("/v1") ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
-  const gwModel = String(id).replace(/^omniroute\//, "");
+  const gwModel = String(id).replace(/^(?:omniroute\/)+/, "");
   return { url, key: gatewayKey(), model: gwModel, maxTokens: 12000 };
 }
 
 function gatewayKey() {
-  if (process.env.OMNIROUTE_API_KEY) return process.env.OMNIROUTE_API_KEY;
-  try {
-    const env = fs.readFileSync(path.join(getDir(), "free-models.env"), "utf-8");
-    return (env.match(/^OMNIROUTE_API_KEY=(.*)$/m)?.[1] || "").trim().replace(/^["']|["']$/g, "");
-  } catch { return ""; }
+  return envKey("OMNIROUTE_API_KEY");
 }
 
 const clip = (t, n) => { t = String(t ?? ""); return t.length <= n ? t : `${t.slice(0, n / 2)}\n[… ${t.length - n} chars …]\n${t.slice(-n / 2)}`; };
@@ -843,34 +1013,54 @@ function coolDown(model) {
 export const isCooling = (model) => (cooling.get(model)?.until || 0) > Date.now();
 
 /** Reviewers for the ensemble, best first: the ranking's models scoring >= 0.8 (fast ones before
- *  slow ones), then the rest >= 0.6 by score as stand-ins (2026-11-06 on 9 cases only opus scored
- *  >= 0.8; omni-code 6/9 errs lenient, harmless when the stricter verdict wins), then the lab
- *  fallback; cooling ones last. */
-export function reviewerPool() {
+ *  slow ones), then the rest >= 0.6 by score as stand-ins, then dynamic ladder (`review` + `build`)
+ *  and direct OpenAI-compatible provider models — filtered by weakModels/excludedModels/policy and
+ *  ordered by cooldown health (healthy before cooling). */
+export function reviewerPool(policy = loadActivePolicy()) {
   if (process.env.VERIFY_REVIEWER) return process.env.VERIFY_REVIEWER.split(",");
+  const dir = getDir();
+  const providers = directProviders(dir);
+  const diskCool = diskCooldownSet(dir);
   let ranked = [];
-  try { ranked = JSON.parse(fs.readFileSync(path.join(getDir(), "state/reviewer-ranking.json"), "utf-8")).ranking || []; } catch {}
-  const top = (x) => x.score >= 0.8;
-  const pool = ranked.filter((x) => x.score >= 0.6).sort((a, b) => (top(b) - top(a))
-    || (top(a) ? (a.median_ms > 20000) - (b.median_ms > 20000) : b.score - a.score || a.median_ms - b.median_ms)).map((x) => x.model);
-  for (const m of reviewerModels()) if (!pool.includes(m)) pool.push(m);
-  for (const m of DIRECT_FALLBACK) if (!pool.includes(m) && reviewerEndpoint(m).key) pool.push(m);
-  return [...pool.filter((m) => !isCooling(m)), ...pool.filter(isCooling)];
+  try { ranked = JSON.parse(fs.readFileSync(path.join(dir, "state/reviewer-ranking.json"), "utf-8")).ranking || []; } catch {}
+  const top = (x) => normReviewerScore(x.score) >= 0.8;
+  const pool = [];
+  const seen = new Set();
+  const add = (id) => {
+    const canonical = canonicalReviewerModel(id, providers);
+    if (!canonical || seen.has(canonical)) return;
+    if (isReviewerWeakOrExcluded(id, policy, providers)) return;
+    if (policy?.version === 1 && !permittedReviewer(id, policy)) return;
+    seen.add(canonical);
+    pool.push(id);
+  };
+
+  for (const x of ranked
+    .filter((r) => normReviewerScore(r.score) >= 0.6)
+    .sort((a, b) => (top(b) - top(a))
+      || (top(a) ? ((a.median_ms || 0) > 20000) - ((b.median_ms || 0) > 20000) : normReviewerScore(b.score) - normReviewerScore(a.score) || (a.median_ms || 0) - (b.median_ms || 0)))) {
+    add(x.model);
+  }
+  for (const m of reviewerModels(policy)) add(m);
+  for (const m of ladderReviewerCandidates(policy, dir)) {
+    const isDirect = /^[a-z0-9_-]+:/i.test(m);
+    if (!isDirect || reviewerEndpoint(m).key) add(m);
+  }
+  return [
+    ...pool.filter((m) => !isReviewerCooling(m, diskCool, providers)),
+    ...pool.filter((m) => isReviewerCooling(m, diskCool, providers)),
+  ];
 }
 
 export function permittedReviewer(id, policy) {
-  const s = String(id);
-  const match = /^([a-z]+):(.+)$/.exec(s);
-  const model = match && DIRECT[match[1]]
-    ? `${match[1]}/${match[2]}`
-    : (s.startsWith("omniroute/") ? s : `omniroute/${s}`);
+  const providers = directProviders();
+  if (isReviewerWeakOrExcluded(id, policy, providers)) return false;
+  const model = canonicalReviewerModel(id, providers);
   return allowed(model, "background", policy);
 }
 
-export async function review(turn, models = null, policy = loadZenithConfig()) {
+export async function review(turn, models = null, policy = loadActivePolicy()) {
   if (!Array.isArray(turn) || !turn.length) return null;
-  const key = gatewayKey();
-  if (!key) return null;
   const prompt = `You review an AI agent's work on the user's own machine and its final reply to the user. Judge only from the tool calls and outputs below.\n\n` +
     `1. Is the request done? "done" requires that the change addressing the root cause was made AND there is evidence it took effect (re-read config, service state, a test the way the user will use it). ` +
     `Restarting things, describing what should happen, or "it should work now" is not evidence. If the root cause was never identified, or an obvious culprit visible in the outputs was not addressed, it is not done. ` +
@@ -891,7 +1081,7 @@ export async function review(turn, models = null, policy = loadZenithConfig()) {
     `Reply with JSON only (double quotes, no code fence; at most 12 claims, the most important first): {"claims":[{"claim":"<short quote from the final reply>","evidence":"<short quote from a tool output, or none>"}, ...],` +
     `"verdict":"done"|"continue"|"revise","reason":"<one or two sentences>","next_step":"<if continue: the concrete next action>","unsupported":["<exact quote from the reply>", ...]}\n` +
     `"continue" = the work is not done. "revise" = the work is done but some claim has evidence "none" (list those in unsupported). "done" = work done and every claim has evidence.`;
-  for (const model of models || reviewerModels()) {
+  for (const model of models || reviewerModels(policy)) {
     if (!permittedReviewer(model, policy)) continue;
     try {
       const ep = reviewerEndpoint(model);
@@ -919,9 +1109,10 @@ export async function review(turn, models = null, policy = loadZenithConfig()) {
 
 /** The two reviewer slots, without waiting on a straggler. A "continue" settles the review at once (the
  *  stricter verdict wins anyway); after a "done"/"revise" the other slot gets as long again as the
- *  first took (at least 10 s, at most 45 s past it). 2026-11-12..18: reviews p50 16.5 s but p90 58 s,
- *  set by the slower slot (nemotron reviewers p90 62-132 s) while the other had answered in ~14 s. */
-export async function firstOrBoth(slots, { onSettle = () => {}, minGraceMs = Number(process.env.VERIFY_GRACE_MIN_MS ?? 10_000), maxGraceMs = Number(process.env.VERIFY_GRACE_MAX_MS ?? 45_000) } = {}) {
+ *  first took (at least 10 s, at most 15 s past it). Tightened from 45 s to 15 s so a slow secondary
+ *  reviewer does not stall verification for 90+ seconds after the first reviewer already answered. */
+export const DEFAULT_GRACE_MAX_MS = 15_000;
+export async function firstOrBoth(slots, { onSettle = () => {}, minGraceMs = Number(process.env.VERIFY_GRACE_MIN_MS ?? 10_000), maxGraceMs = Number(process.env.VERIFY_GRACE_MAX_MS ?? DEFAULT_GRACE_MAX_MS) } = {}) {
   if (!Array.isArray(slots) || slots.length === 0) { onSettle(); return null; }
   const t0 = Date.now();
   const got = [];
@@ -943,15 +1134,14 @@ export async function firstOrBoth(slots, { onSettle = () => {}, minGraceMs = Num
 
 /** Two strong reviewers in parallel; the stricter verdict wins (continue > revise > done) and their
  *  reasons merge. One reviewer alone gave "continue" and "done" on the same session (2026-11-05). */
-export async function reviewEnsemble(turn, policy = loadZenithConfig()) {
+export async function reviewEnsemble(turn, policy = loadActivePolicy()) {
   if (!Array.isArray(turn) || !turn.length) return null;
   // two slots in parallel, a slot whose reviewer fails takes the next one. Slot A prefers gateway
-  // (Antigravity) reviewers, slot B direct-provider ones ("nvidia:…", own quota): one of each instead of
-  // two from the Claude pool, which the strong work needs (2026-11-17: Opus+omni-review on every
-  // review; ranking scores of the top reviewers differ by less than run-to-run noise, ±2 of 15 cases).
-  const pool = reviewerPool().filter(id => permittedReviewer(id, policy));
+  // reviewers, slot B direct-provider ones ("<provider>:<model>", own quota). When OmniRoute is down
+  // or not installed, both slots automatically fall through to direct OpenAI-compatible endpoints.
+  const pool = reviewerPool(policy).filter(id => permittedReviewer(id, policy));
   if (!pool.length) return null;
-  const isDirect = (m) => /^[a-z]+:/.test(m);
+  const isDirect = (m) => /^[a-z0-9_-]+:/i.test(m);
   const queues = [[...pool.filter((m) => !isDirect(m)), ...pool.filter(isDirect)], [...pool.filter(isDirect), ...pool.filter((m) => !isDirect(m))]];
   const used = new Set();
   let settled = false; // once the review is decided, an ignored slot tries no further reviewers
@@ -968,11 +1158,12 @@ export async function reviewEnsemble(turn, policy = loadZenithConfig()) {
   const queue = { push: (...ms) => { queues[0].push(...ms); queues[1].push(...ms); ms.forEach((m) => used.delete(m)); } };
   let vs = await firstOrBoth([slot(queues[0]), slot(queues[1])], { onSettle: () => { settled = true; } });
   if (!vs.length) {
-    // every reviewer failed at once (shared Claude pool on 429, the auto routers handing back empty or
+    // every reviewer failed at once (shared pool on 429, auto routers handing back empty or
     // broken replies under load): one more pass after a pause beats letting the turn go unreviewed
-    // (2026-11-06: a half-done cart fix passed as "review unavailable")
     await new Promise((r) => setTimeout(r, Number(process.env.VERIFY_RETRY_MS ?? 20_000)));
-    queue.push(...reviewerPool().filter((m) => permittedReviewer(m, policy) && !isCooling(m)));
+    const providers = directProviders();
+    const diskCool = diskCooldownSet();
+    queue.push(...reviewerPool(policy).filter((m) => permittedReviewer(m, policy) && !isReviewerCooling(m, diskCool, providers)));
     settled = false;
     vs = await firstOrBoth([slot(queues[0]), slot(queues[1])], { onSettle: () => { settled = true; } });
   }

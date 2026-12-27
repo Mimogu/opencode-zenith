@@ -364,7 +364,20 @@ When a 1M-context primary model hits a quota wall or error mid-session, dropping
 - **Always verify `omniroute/*` combos & downgraded sessions:** `verify-claims` never blindly skips `omniroute/*` proxy/combo routes or any session that suffered a mid-session capability/window downgrade (which also receives a `[downgrade_guard]` invariant). Only truly frontier non-downgraded paid/strong models skip LLM outcome review automatically.
 - **Zero-cost deterministic stub detector (`detectIntroducedStubs`):** When the assistant claims completion (`done`, `completed`, `implemented`, `fixed`, `ready`, `finished`, `all set`), Zenith inspects newly added `git diff` lines (or untracked edited files, ignoring test/mock files and HTML `placeholder=` attributes) for `todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `raise NotImplementedError`, `throw new Error("not implemented")`, `// TODO: implement`, and `# TODO: implement` — catching incomplete work with zero LLM calls.
 - **Mandatory GUI visual verification (`[GUARDRAIL]`):** The `gui-visual-verify` playbook (and `change-code` checklist) requires launching the real app for any GUI/frontend change (GTK, egui, WebKit, QML, QuickShell, Tauri, Electron, ImGui, Qt, web UI), capturing a screenshot (`grim`/`hyprctl` or headless), and inspecting it with `bin/see` for clipping, overlap, and alignment before claiming done.
-- **Cross-family `verifier` & `code-reviewer` routing:** Both `verifier` and `code-reviewer` default to `omniroute/omni-review` with evidence-first rules (never trusting builder summaries, auditing diffs for stubs, and requiring GUI visual verification).
+- **Cross-family `verifier` & `code-reviewer` routing:** Both `verifier` and `code-reviewer` default to `omniroute/omni-review` with evidence-first rules (never trusting builder summaries, auditing diffs for stubs, and requiring GUI visual verification). `verify-claims` dynamically discovers its reviewer pool from `reviewer-ranking.json`, `lab_results.json`, `ladders.json`, and `opencode.json` (including direct OpenAI-compatible endpoints via `directProviders()` when OmniRoute is offline, with a `15 s` straggler grace cap).
+
+### 5. Inline & Stacked `/commands` (47 Commands) & `/boost` Escalation
+Stock OpenCode only expands a single slash command at position 0. Zenith's **`slash-commands.mjs`** expander unlocks all **47 slash commands** (including the 13 AGY operational & skill-mirror commands such as `/teamwork`, `/boost`, `/learn`, `/compact`, `/schedule`, `/browser`, `/brainstorming`, `/systematic-debugging`, `/verification-before-completion`, `/plans`, `/git-workflow`, `/skill-creator`, and `/find-skills`) across OpenCode CLI and Desktop on both Linux and Windows:
+- **Mid-message & stacked syntax:** Write `this is a test /code-review` or stack multiple workflows (`/grill-me /goal /swarm fix the retry race`). Zenith expands up to 4 commands per turn (capped at `16,000` chars) with cleaned `$ARGUMENTS` substitution and injects them KV-cache-safely via `turnEnvelopes` without mutating `ev.system`.
+- **False-positive guards:** Code fences, inline backticks, URLs/URIs, POSIX/Windows file paths (`/usr/bin/python`, `src/app/debug`), unknown `/tokens`, and already-expanded native commands are ignored cleanly.
+- **`/boost` escalation:** Including `/boost` anywhere in your message automatically raises `effort-router.mjs` to `xhigh` (preserving Anthropic `xhigh → high` and Google wire safety) and triggers policy-respecting `strongStart` strong-model routing.
+- **Opt-outs:** Add `#nocmds` to a single message or set `OPENCODE_NO_SLASH_EXPANDER=1`.
+
+### 6. Modality-Aware Vision Failover, Anti-Hallucination Safety Net & Full Dynamic Resolution
+- **Modality-aware vision failover:** `provider-capabilities.mjs` (`supportsVision` / `isVisionModel`) and `media.mjs` (`hasImageInput` / `hasVisionTranscript`) detect attached images across `m.files[]`, `m.attachments[]`, `m.content[]`, and nested tool results. When a turn carries an untranscribed image, `auto-failover` restricts failover strictly to vision-capable candidates across your category ladder, `ladders.vision`, the dedicated **`omni-vision`** combo, and `state/vision-models.json`.
+- **Auto-transcription & direct vision fallback:** `vision.mjs` transcribes attached images via `bin/see` (`--model auto` ranked via `state/vision-models.json`), and `bin/see` automatically falls back to direct OpenAI-compatible vision endpoints discovered from `opencode.json` + `free-models.env` + `ladders.json` whenever OmniRoute is offline or absent.
+- **`[VISION_UNAVAILABLE_GUARD]` anti-hallucination net:** If zero vision models are healthy and failover must drop to a text-only model, `auto-failover` injects a single-use `[VISION_UNAVAILABLE_GUARD]` reminder instructing the model never to guess or fabricate what an image contains (and `vision.mjs` emits an anti-hallucination warning if transcription fails on a non-vision model).
+- **Full dynamic resolution & non-blocking cooldowns:** A single canonical `config/lib/agent-categories.mjs` maps all **23 agents** across `auto-failover` and `subagent-dedupe`. `deploy_bundle.py`, `oclib.py` (`subscription_free_capped`, normalized `enrich_model_meta`), `strong-model.mjs` (double-prefix fix + cached readonly SQLite), `verify-claims`, `zenith-race`, `zenith-swarm`, and `skill-finder.mjs` resolve models dynamically from live ladders, policies, and cooldowns — with zero hardcoded defaults and non-blocking atomic cooldown writes (`writeCooldownFallback` + async ledger sync).
 
 ---
 
@@ -374,12 +387,13 @@ When a 1M-context primary model hits a quota wall or error mid-session, dropping
 Before changing settings, run Zenith's read-only diagnostics (zero model calls):
 ```bash
 zenith-doctor                    # Checks config, policy, plugins, MCPs, and env
-~/.config/opencode/oc-status.py  # Shows live ladders, cooldowns, services, and memory
+~/.config/opencode/oc-status.py  # Fast (<1s) live ladders, cooldowns, services, and memory
 undo-list                        # Lists undo-guard snapshots available for /rewind
 ```
 
 ### Per-Prompt Opt-Outs
 Add any of these tags anywhere in your chat message for a single turn:
+- `#nocmds` — Skip inline/stacked `/command` expansion for this turn
 - `#noskills` — Skip automatic skill injection for this turn
 - `#nomem` — Skip memory recall for this turn
 - `#noimgread` — Skip automatic `<image_transcript>` vision lookup
@@ -391,6 +405,7 @@ Prefix any `opencode` command with one of these flags (or export it in your shel
 | Environment Variable | What It Disables |
 | :--- | :--- |
 | `OPENCODE_CONTEXT_ENGINE=0` | Master switch — disables the entire `context-engine` plugin |
+| `OPENCODE_NO_SLASH_EXPANDER=1` | Inline & stacked `/command` expansion (`slash-commands.mjs`) |
 | `OPENCODE_NO_FAILOVER=1` | Automatic model failover & retry switching |
 | `OPENCODE_NO_HASHLINE_EDIT=1` | `hashline_read`, `hashline_edit`, and `rlm_analyze` tools |
 | `OPENCODE_NO_READONLY_GUARD=1` | Programmatic read-only agent write/shell mutation blocking |
@@ -444,7 +459,12 @@ Re-running `./install.sh` (Linux) or `windows\install.bat` (Windows) is the supp
 
 `ladders.json` (your live model rankings, including paid / `google-ai-plan` routes) and `memory-calibration.json` (your calibrated embedding model) are runtime state: an existing copy is kept, the bundle only adds keys it is missing, and retired models are removed from the ladders.
 
-`opencode.json` is re-rendered from `opencode.json.template` and then merged with your previous file: your default `model` / `small_model` (for example `google-ai-plan/gemini-4-neon`), theme, keybinds, `plugins`, MCP servers, title/compaction agents and your own providers and models are kept. Retired models (`nemotron-3-ultra-550b-a55b`, `ddgw/*`) are dropped from the merge. Scripts in `bin/` and `scripts/` are made executable.
+`opencode.json` is re-rendered from `opencode.json.template` and then merged with your previous file: your default `model` / `small_model` (for example `google-ai-plan/gemini-4-neon`), theme, keybinds, `plugins`, MCP servers, title/compaction agents and your own providers and models are kept. When defaults need alignment, `deploy_bundle.py` resolves models dynamically from `ladders.json`, configured env keys, `zenith-config.json`, `.cooldown_state.json`, and `state/subscription.json` (skipping capped `opencode/*-free` when OpenCode Go is active). Retired models (`nemotron-3-ultra-550b-a55b`, `ddgw/*`) are dropped from the merge, and legacy flat-int `browse` MCP timeouts are auto-upgraded to the canonical object form `{"startup": 60000, "catalog": 60000, "execution": 600000}`. Scripts in `bin/` and `scripts/` are made executable.
+
+### Deleted-CWD Crash Guard (`uv_cwd`)
+Launching OpenCode from a shell whose working directory was deleted causes Node/libuv `uv_cwd` crashes. Both installers protect against this automatically:
+- **Linux (`install.sh`):** wraps `~/.local/bin/opencode` and `~/.local/bin/opencode-desktop` (preserving custom non-Zenith wrappers) to fall back to `$HOME` (or `/`) when `$PWD` no longer exists.
+- **Windows (`windows/install.ps1`):** `opencode.cmd` / `opencode2.cmd` check `if not exist "%CD%\." cd /d "%USERPROFILE%"` and load `free-models.env` before launching OpenCode.
 
 ### Provider Auto-Detection in `zenith-config.json`
 `providers` in `zenith-config.json` gates which providers automation may use (failover, background fact extraction, races). The installers fill it in for you, without touching a file you edited:
@@ -464,6 +484,7 @@ Re-running `./install.sh` (Linux) or `windows\install.bat` (Windows) is the supp
 `opencode-stack` (run by `opencode-stack-watch.service`) starts `ollama.service` when OpenCode opens and Ollama is down, and remembers that it did. When OpenCode has been closed for 45 seconds it unloads the active embedding model (`OPENCODE_EMBED_MODEL`, else `_active` in `memory-calibration.json`, else `embeddinggemma`; `OLLAMA_HOST` is honored) and stops only an `ollama.service` it started. Set `OPENCODE_STOP_OLLAMA_ON_IDLE=1` in `free-models.env` to also stop an Ollama you started yourself; `OPENCODE_NO_OLLAMA_START=1` stops it from starting Ollama at all. `opencode-stack status` shows `ollama active (managed:…)` or `(external:…)`.
 
 ### Windows Notes
-- Shims live in `%USERPROFILE%\.config\opencode\bin` (added to your user PATH): `opencode.cmd`, `zenith-dream|loop|race|evolve|swarm.cmd`, and one `.cmd` per `config/bin` tool (Python tools run with your Python; bash tools through Git Bash).
+- Shims live in `%USERPROFILE%\.config\opencode\bin` (added to your user PATH): `opencode.cmd` / `opencode2.cmd` (with deleted-CWD `uv_cwd` crash guard + `free-models.env` loader), `zenith-dream|loop|race|evolve|swarm.cmd`, and one `.cmd` per `config/bin` tool (Python tools run with your Python; bash tools through Git Bash).
+- `windows\install.ps1` (100% PowerShell 5.1 compatible) configures the `browse` MCP server with the canonical object timeout `@{ startup = 60000; catalog = 60000; execution = 600000 }` and strips retired models from `omniroute-combos.json` via `Test-RetiredModel`.
 - Scheduled tasks replace the Linux timers: **OpenCode Model Lab** (daily 04:00), **OpenCode Dream** (every 6 h), **OpenCode Evolve** (Sunday 05:00).
 - `windows\uninstall.bat -y` (or `ZENITH_YES=1`) answers yes to every prompt and also removes the `bin` folder from your PATH.

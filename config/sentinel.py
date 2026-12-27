@@ -24,6 +24,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -106,6 +107,8 @@ def probe(model: str) -> str:
     """Re-check authorization at dispatch, including manual probe invocations."""
     if not oclib.route_allowed(model, "background", oclib.routing_policy()):
         return "blocked"
+    if is_opencode_free(model) and oclib.subscription_free_capped():
+        return "capped"
     os.makedirs(PROBE_DIR, exist_ok=True)
     r = oclib.run_model(model, "Reply with the single word OK.", PROBE_DIR,
                         timeout=PROBE_TIMEOUT, agent="build")
@@ -315,6 +318,8 @@ def gateway_says(model: str) -> str:
 
 
 def notify(summary: str, body: str, urgency: str = "critical") -> None:
+    if sys.platform == "win32" or not shutil.which("notify-send"):
+        return
     try:
         subprocess.run(["notify-send", "-a", "OpenCode", "-u", urgency, "-h",
                         "string:x-dunst-stack-tag:opencode-strong-models", summary, body],
@@ -423,9 +428,11 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
     ledger = oclib.load_ledger()
     _clear_recovered_paid_ledger(ledger, policy, now)
 
-    if not st.capped and oclib.opencode_free_capped(now, ledger, CAP_LOOKBACK, st.cap_cleared_at):
+    sub_capped = oclib.subscription_free_capped(now)
+    if not st.capped and (sub_capped or oclib.opencode_free_capped(now, ledger, CAP_LOOKBACK, st.cap_cleared_at)):
         st.capped = True
-        oclib.log("sentinel", "OpenCode free allowance exhausted — routing new sessions past opencode/*-free")
+        reason = "OpenCode Go active / subscription cap" if sub_capped else "OpenCode free allowance exhausted"
+        oclib.log("sentinel", f"{reason} — routing new sessions past opencode/*-free")
 
     try:
         check_strong(st, cfg, ledger, now, ladders=raw_ladders)
@@ -461,6 +468,8 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
         if (not capped_free and m not in ledger) or not backoff_over(m, ledger, now):
             continue  # already usable once cap lifted, or still inside its backoff
         if capped_free:
+            if sub_capped:
+                continue  # Go subscription / explicit subscription cap: never burn probes on opencode/*-free
             if (capped_probe_done or now - st.last_cap_probe < PROBE_INTERVAL
                     or not _account_cap_backoff_over(ledger, now)):
                 continue  # the cap is account-wide: one probe answers for every free model

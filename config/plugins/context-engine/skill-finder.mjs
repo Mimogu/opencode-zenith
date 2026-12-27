@@ -156,14 +156,56 @@ export class SkillFinder {
     return cfgFile && fs.existsSync(cfgFile) ? loadZenithConfig(cfgFile) : loadZenithConfig();
   }
 
-  settings() {
+  resolveDynamicModels(policy) {
+    const pickFrom = (list) => {
+      const out = [];
+      if (!Array.isArray(list)) return out;
+      for (const raw of list) {
+        if (typeof raw !== "string" || !raw.startsWith("omniroute/")) continue;
+        const clean = raw.split("#")[0].trim();
+        if (!allowed(clean, "background", policy)) continue;
+        const gid = clean.slice("omniroute/".length);
+        if (gid && !out.includes(gid)) out.push(gid);
+      }
+      return out;
+    };
     try {
-      const raw = JSON.parse(fs.readFileSync(this.routesPath, "utf-8")).auto_install || {};
-      const merged = { ...DEFAULTS, ...raw };
-      if (merged.plan_model === "auto/best-fast") merged.plan_model = DEFAULTS.plan_model;
-      if (merged.judge_model === "auto/best-fast") merged.judge_model = DEFAULTS.judge_model;
-      return merged;
-    } catch { return { ...DEFAULTS }; }
+      const laddersPath = path.join(this.dir, "ladders.json");
+      if (!fs.existsSync(laddersPath)) return { quick: [], explore: [] };
+      const ladders = JSON.parse(fs.readFileSync(laddersPath, "utf-8").replace(/^\uFEFF/, ""));
+      return {
+        quick: pickFrom(ladders?.categories?.quick),
+        explore: pickFrom(ladders?.categories?.explore),
+      };
+    } catch {
+      return { quick: [], explore: [] };
+    }
+  }
+
+  settings() {
+    let raw = {};
+    try {
+      raw = JSON.parse(fs.readFileSync(this.routesPath, "utf-8")).auto_install || {};
+    } catch {}
+    const policy = this.resolvePolicy();
+    const dyn = this.resolveDynamicModels(policy);
+    const dynamicPlan = dyn.quick[0] || dyn.explore[0] || DEFAULTS.plan_model;
+    const dynamicFallback =
+      dyn.explore.find((m) => m !== dynamicPlan) ||
+      dyn.quick.find((m) => m !== dynamicPlan) ||
+      DEFAULTS.fallback_model;
+
+    const merged = {
+      ...DEFAULTS,
+      plan_model: dynamicPlan,
+      judge_model: dynamicPlan,
+      fallback_model: dynamicFallback,
+      ...raw,
+    };
+    if (merged.plan_model === "auto/best-fast") merged.plan_model = dynamicPlan;
+    if (merged.judge_model === "auto/best-fast") merged.judge_model = dynamicPlan;
+    if (merged.fallback_model === "auto/best-fast") merged.fallback_model = dynamicFallback;
+    return merged;
   }
 
   save() {
@@ -249,7 +291,7 @@ export class SkillFinder {
     const baseDir = process.env.OPENCODE_CONFIG_DIR || this.dir;
     return new Promise((resolve) => {
       execFile(path.join(baseDir, "bin/oc-skills"), ["add", c.source, c.skillId], {
-        timeout: cfg.install_timeout_ms, env: { ...process.env, OC_SKILLS_AUTO: "1" },
+        timeout: cfg.install_timeout_ms, env: { ...process.env, OC_SKILLS_AUTO: "1" }, windowsHide: true,
       }, (err, out, errOut) => resolve({ ok: !err, out: `${out}${errOut}`.slice(-600) }));
     });
   }

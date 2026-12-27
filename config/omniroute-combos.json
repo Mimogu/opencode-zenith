@@ -6,8 +6,7 @@
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
       "gemini/gemini-3-flash-preview",
       "gemini/gemini-2.5-flash",
-      "openrouter/recursive/flint-v1.1:free",
-      "xkiro/qwen/qwen3-coder-plus:free"
+      "openrouter/nvidia/nemotron-3.5-super-vl:free"
     ]
   },
   {
@@ -17,8 +16,7 @@
       "gemini/gemini-3-flash-preview",
       "gemini/gemini-2.5-flash",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-      "openrouter/recursive/flint-v1.1:free",
-      "xkiro/qwen/qwen3.8-max:free"
+      "openrouter/nvidia/nemotron-3.5-super-vl:free"
     ]
   },
   {
@@ -28,8 +26,7 @@
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
       "gemini/gemini-2.5-flash",
       "gemini/gemini-3-flash-preview",
-      "openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "xkiro/qwen/qwen3.5-397b-a17b:free"
+      "openrouter/nvidia/nemotron-3.5-super-vl:free"
     ]
   },
   {
@@ -37,9 +34,19 @@
     "strategy": "priority",
     "models": [
       "gemini/gemini-2.5-flash",
-      "groq/qwen/qwen3.8-27b",
+      "gemini/gemini-3-flash-preview",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-      "openrouter/nvidia/nemotron-3.5-lightning:free"
+      "openrouter/nvidia/nemotron-3.5-super-vl:free"
+    ]
+  },
+  {
+    "name": "omni-vision",
+    "strategy": "priority",
+    "models": [
+      "gemini/gemini-3-flash-preview",
+      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+      "gemini/gemini-2.5-flash",
+      "openrouter/nvidia/nemotron-3.5-super-vl:free"
     ]
   },
   {

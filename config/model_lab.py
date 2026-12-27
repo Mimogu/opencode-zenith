@@ -625,13 +625,28 @@ def plan_round(con, models: list[str], budget: int) -> tuple[dict[str, list[str]
 
 def notify(title: str, body: str) -> None:
     """Desktop notification so a background recalibration is visible."""
-    if not shutil.which("notify-send"):
+    if sys.platform == "win32" or not shutil.which("notify-send"):
         return
     try:
         subprocess.run(["notify-send", "-a", "opencode", "-i", "utilities-terminal",
                         title, body], check=False, timeout=5, capture_output=True)
     except (OSError, subprocess.SubprocessError) as exc:
         oclib.log("model_lab", f"notify failed: {exc!r}")
+
+
+def is_blocked_for_ladder(model: str, policy: dict | None = None) -> bool:
+    """True if a model is retired, excluded, or marked weak and must not appear in ladders or summaries."""
+    if not isinstance(model, str) or not model.strip():
+        return True
+    pol = policy if policy is not None else oclib.routing_policy()
+    excluded = pol.get("excludedModels") if pol else list(oclib.DEFAULT_EXCLUDED_MODELS)
+    weak = pol.get("weakModels", []) if pol else []
+    base = model.partition("#")[0]
+    return (
+        bool(oclib.RETIRED_MODEL_RE.search(base))
+        or oclib._listed(model, excluded)
+        or oclib._listed(model, weak)
+    )
 
 
 # -------------------------------------------------------------------- apply
@@ -680,17 +695,11 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
         settings = lab_settings(ladders)
         bias = settings["provider_bias"]
         policy = oclib.routing_policy()
-        excluded = policy.get("excludedModels", [])
-        weak = policy.get("weakModels", [])
         paid_known = {m.partition("#")[0] for m in
                       [r["model"] for r in (paid_ranked or [])] + list(unknown or [])}
 
         def blocked_for_ladder(model: str) -> bool:
-            return (
-                bool(oclib.RETIRED_MODEL_RE.search(model.partition("#")[0]))
-                or oclib._listed(model, excluded)
-                or oclib._listed(model, weak)
-            )
+            return is_blocked_for_ladder(model, policy)
 
         def known_paid(model: str) -> bool:
             """Known-paid evidence only: an exact nonFreeModels entry, a paidModels
@@ -754,13 +763,28 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
             ladders["categories"][cat] = chain
 
         ladders["scores"] = {
-            m: {"per_category": s, **facts.get(m, {})} for m, s in scores.items()
+            m: {"per_category": s, **facts.get(m, {})}
+            for m, s in scores.items()
+            if not blocked_for_ladder(m)
         }
         ladders["paid"] = paid_section(paid_ranked, unknown, None, policy)
-        if meta:
-            merged = dict(ladders.get("meta") or {})
-            merged.update({m: meta[m] for m in scores if m in meta})
-            ladders["meta"] = merged
+        all_ladder_models = {
+            m for ch in ladders["categories"].values() for m in ch
+        } | {m for m in scores if not blocked_for_ladder(m)}
+        merged_meta = {
+            m: v for m, v in (ladders.get("meta") or {}).items()
+            if isinstance(m, str) and isinstance(v, dict) and not oclib.RETIRED_MODEL_RE.search(m.partition("#")[0])
+        }
+        if isinstance(meta, dict):
+            for m in all_ladder_models:
+                if m in meta and isinstance(meta[m], dict):
+                    merged_meta[m] = meta[m]
+        enriched_meta = oclib.enrich_model_meta(merged_meta, model_ids=all_ladder_models, ladders=ladders)
+        for m in all_ladder_models:
+            if m in enriched_meta:
+                merged_meta[m] = enriched_meta[m]
+        if merged_meta:
+            ladders["meta"] = merged_meta
         oclib.save_ladders(ladders)
         return ladders
 
@@ -902,8 +926,12 @@ def main() -> int:
     matrix = latest_matrix(con)
     facts = model_facts(con)
     con.close()
-    scores = scores_from_matrix(matrix)
-    alive = {m for m, tasks in matrix.items() if any(task_value(v) > 0 for v in tasks.values())}
+    scores = {m: sc for m, sc in scores_from_matrix(matrix).items() if not is_blocked_for_ladder(m, policy)}
+    filtered_facts = {m: f for m, f in facts.items() if not is_blocked_for_ladder(m, policy)}
+    alive = {
+        m for m, tasks in matrix.items()
+        if not is_blocked_for_ladder(m, policy) and any(task_value(v) > 0 for v in tasks.values())
+    }
 
     if not args.rerank:  # a re-rank measured nothing: keep the last round's record
         with oclib._locked(oclib.LAB_RESULTS):
@@ -911,7 +939,7 @@ def main() -> int:
                 oclib.LAB_RESULTS,
                 {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
                  "quota_hit": quota_any, "spent": total_spent, "plans": all_plans,
-                 "scores": scores, "facts": facts},
+                 "scores": scores, "facts": filtered_facts},
             )
 
     # Paid ranking refresh (public scores only, no model calls). Runs with the
@@ -947,9 +975,9 @@ def main() -> int:
     meta = oclib.fetch_model_meta()
     if not meta:
         oclib.log("model_lab", "models.dev unreachable — keeping previous context metadata")
-        meta = oclib.load_ladders().get("meta") or {}
+        meta = oclib.enrich_model_meta(oclib.load_ladders().get("meta") or {}, model_ids=set(pool) | set(scores))
 
-    ladders = apply_ladders(scores, facts, alive, set(pool), meta, steps=None,
+    ladders = apply_ladders(scores, filtered_facts, alive, set(pool), meta, steps=None,
                             paid_ranked=snapshot.get("ranked", []),
                             unknown=snapshot.get("unknown", []),
                             observed=snapshot.get("observed", {}),
@@ -958,10 +986,10 @@ def main() -> int:
     oclib.sync_config_models(ladders)
     oclib.autocommit_models("lab")
 
-    heads =" | ".join(f"{c}:{ladders['categories'][c][0]}" for c in oclib.CATEGORIES)
+    heads = " | ".join(f"{c}:{ladders['categories'][c][0]}" for c in oclib.CATEGORIES)
     oclib.log("model_lab", f"applied ladders -> {heads}")
 
-    pkg = oclib.package_version_info()
+    pkg = oclib.package_version_info(check_updates=True, cache_ttl=0, update_timeout=60.0)
     if pkg.get("behind"):
         pkg_name = pkg.get("package") or "opencode"
         method = pkg.get("method") or "pacman"

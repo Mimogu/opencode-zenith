@@ -17,7 +17,8 @@
 //   OPENCODE_NO_VISION=1        disable image transcripts for attached images (vision.mjs)
 //   OPENCODE_NO_MEDIA_CAP=1     disable the cap on inlined images (media.mjs)
 //   OPENCODE_NO_STRONG_START=1  keep the ladder model for changes on the user's own machine
-//   "#noskills" / "#nomem" / "#noimgread"   opt out for one prompt
+//   OPENCODE_NO_SLASH_EXPANDER=1 disable inline/stacked slash command expansion (slash-commands.mjs)
+//   "#noskills" / "#nomem" / "#noimgread" / "#nocmds"   opt out for one prompt
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -66,6 +67,7 @@ import { Browsers, browserSheet, browserServers } from "./browsers.mjs";
 import { notifyReview } from "./notify.mjs";
 import { snapshot as cacheSnapshot, diffSnapshots as cacheDiff, record as cacheRecord, takePrevious as cacheTakePrev, observeRequest } from "./cache-diagnostics.mjs";
 import { applyEffortOption } from "./effort-router.mjs";
+import { SlashCommands } from "./slash-commands.mjs";
 import { runPostEditSensor } from "./post-edit-sensor.mjs";
 import { ReadViewport } from "./read-viewport.mjs";
 import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
@@ -154,21 +156,79 @@ function envKey(name, configDir = resolveConfigDir()) {
 }
 
 export const LEARN_MODEL_IDS = ["omni-review", "omni-explore", "omni-quick"];
-export function buildLearnModels() {
+
+const PROVIDER_CHAT_DEFAULTS = {
+  nvidia: { url: "https://integrate.api.nvidia.com/v1/chat/completions", key: "NVIDIA_API_KEY" },
+  openrouter: { url: "https://openrouter.ai/api/v1/chat/completions", key: "OPENROUTER_API_KEY" },
+  groq: { url: "https://api.groq.com/openai/v1/chat/completions", key: "GROQ_API_KEY" },
+};
+
+function chatCompletionsUrl(baseUrl, fallback) {
+  const raw = String(baseUrl || "").trim().replace(/\/+$/, "");
+  if (!raw) return fallback;
+  if (raw.endsWith("/chat/completions")) return raw;
+  return `${raw}/chat/completions`;
+}
+
+export function buildLearnModels(configDir = resolveConfigDir()) {
   const omniUrl = omnirouteChatUrl();
-  return [
-    ...LEARN_MODEL_IDS.map((model) => ({ url: omniUrl, key: "OMNIROUTE_API_KEY", model })),
-    { url: "https://integrate.api.nvidia.com/v1/chat/completions", key: "NVIDIA_API_KEY", model: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
-  ];
+  const out = [];
+  const seen = new Set();
+
+  const pushModel = (entry) => {
+    const idKey = `${entry.url}|${entry.model}`;
+    if (seen.has(idKey)) return;
+    seen.add(idKey);
+    out.push(entry);
+  };
+
+  let opencodeCfg = null;
+  try {
+    const ocFile = resolveConfigFile(configDir, "opencode.json");
+    if (fs.existsSync(ocFile)) opencodeCfg = JSON.parse(fs.readFileSync(ocFile, "utf-8").replace(/^\uFEFF/, ""));
+  } catch {}
+
+  try {
+    const laddersFile = resolveConfigFile(configDir, "ladders.json");
+    if (fs.existsSync(laddersFile)) {
+      const ladders = JSON.parse(fs.readFileSync(laddersFile, "utf-8").replace(/^\uFEFF/, ""));
+      const pool = [
+        ...(Array.isArray(ladders?.categories?.review) ? ladders.categories.review : []),
+        ...(Array.isArray(ladders?.categories?.quick) ? ladders.categories.quick : []),
+      ];
+      for (const raw of pool) {
+        if (typeof raw !== "string" || !raw.includes("/")) continue;
+        const clean = raw.split("#")[0].trim();
+        const slash = clean.indexOf("/");
+        const provider = clean.slice(0, slash);
+        const model = clean.slice(slash + 1);
+        if (!model) continue;
+        if (provider === "omniroute") {
+          pushModel({ url: omniUrl, key: "OMNIROUTE_API_KEY", model, fullId: clean });
+        } else if (Object.hasOwn(PROVIDER_CHAT_DEFAULTS, provider)) {
+          const def = PROVIDER_CHAT_DEFAULTS[provider];
+          const base = opencodeCfg?.providers?.[provider]?.settings?.baseURL || opencodeCfg?.providers?.[provider]?.options?.baseURL;
+          pushModel({ url: chatCompletionsUrl(base, def.url), key: def.key, model, fullId: clean });
+        }
+        if (out.length >= 8) break;
+      }
+    }
+  } catch {}
+
+  for (const model of LEARN_MODEL_IDS) {
+    pushModel({ url: omniUrl, key: "OMNIROUTE_API_KEY", model, fullId: `omniroute/${model}` });
+  }
+  return out;
 }
 
 async function learnChat(prompt, configDir = resolveConfigDir()) {
   let last = "";
   const cfgPath = path.join(configDir, "zenith-config.json");
   const policy = fs.existsSync(cfgPath) ? loadZenithConfig(cfgPath) : loadZenithConfig();
-  for (const m of buildLearnModels()) {
+  for (const m of buildLearnModels(configDir)) {
     const key = envKey(m.key, configDir);
-    if (!key || !allowed(`${m.key === "NVIDIA_API_KEY" ? "nvidia" : "omniroute"}/${m.model}`, "background", policy)) continue;
+    const fullId = m.fullId || `${m.key === "NVIDIA_API_KEY" ? "nvidia" : "omniroute"}/${m.model}`;
+    if (!key || !allowed(fullId, "background", policy)) continue;
     try {
       const r = await fetch(m.url, {
         method: "POST",
@@ -183,6 +243,33 @@ async function learnChat(prompt, configDir = resolveConfigDir()) {
     } catch (e) { last = `${m.model}: ${e.message}`; }
   }
   throw new Error(last || "no model");
+}
+
+function pickRankedVisionModel(rankingPath, cfg) {
+  try {
+    if (!fs.existsSync(rankingPath)) return "";
+    const rk = JSON.parse(fs.readFileSync(rankingPath, "utf-8").replace(/^\uFEFF/, ""));
+    const models = rk?.models;
+    if (!models || typeof models !== "object") return "";
+    const rows = [];
+    for (const [m, info] of Object.entries(models)) {
+      const runs = Array.isArray(info?.runs) ? info.runs.slice(-3) : [];
+      if (!runs.length) continue;
+      const score = runs.reduce((acc, r) => acc + Number(r?.score || 0), 0) / runs.length;
+      const lat = runs.reduce((acc, r) => acc + Number(r?.latency || 0), 0) / runs.length;
+      if (score >= 0.7) rows.push({ model: m, score, lat });
+    }
+    rows.sort((a, b) => b.score - a.score || a.lat - b.lat);
+    for (const row of rows) {
+      const gid = String(row.model).split("#")[0].trim().replace(/^omniroute\//, "");
+      if (!gid) continue;
+      const full = `omniroute/${gid}`;
+      if (cfg?.version !== 1 || allowed(full, "subagent", cfg) || allowed(full, "background", cfg)) {
+        return gid;
+      }
+    }
+  } catch {}
+  return "";
 }
 
 /** Rows of one session (oldest first) and its folder, read-only. */
@@ -326,13 +413,37 @@ function getSharedResources(configDir, { doRecall, doSkills, doPlaybooks }) {
     const zenithCfgPath = path.join(configDir, "zenith-config.json");
 
     const links = new LinkCheck({ log });
+    const visionRankingPath = path.join(stateDir, "vision-models.json");
+    const DIRECT_VISION_PROVIDERS = new Set(["nvidia", "openrouter", "groq", "google", "google-ai-plan", "openai", "anthropic", "explabs", "opencode", "opencode-go", "xai", "local", "ollama", "deepseek", "mistral", "together", "fireworks", "cerebras", "sambanova"]);
     const vision = new Vision({
       selectModel: () => {
         const cfg = fs.existsSync(zenithCfgPath) ? loadZenithConfig(zenithCfgPath) : loadZenithConfig();
         const model = cfg.visionModel;
-        return typeof model === "string" && model.startsWith("omniroute/") && allowed(model, "background", cfg)
-          ? model.slice("omniroute/".length)
-          : null;
+        if (typeof model === "string" && model.trim()) {
+          const clean = model.trim();
+          const colonIdx = clean.indexOf(":");
+          const slashIdx = clean.indexOf("/");
+          let full;
+          if (clean.startsWith("omniroute/")) {
+            full = clean;
+          } else if (colonIdx > 0 && /^[a-z0-9][a-z0-9_-]*$/i.test(clean.slice(0, colonIdx))) {
+            full = `${clean.slice(0, colonIdx).toLowerCase()}/${clean.slice(colonIdx + 1)}`;
+          } else if (slashIdx > 0 && DIRECT_VISION_PROVIDERS.has(clean.slice(0, slashIdx).toLowerCase())) {
+            full = clean;
+          } else {
+            full = `omniroute/${clean}`;
+          }
+          if (allowed(full, "background", cfg) || allowed(full, "subagent", cfg)) {
+            return clean.startsWith("omniroute/") ? clean.slice("omniroute/".length) : clean;
+          }
+          return null;
+        }
+        const providers = Array.isArray(cfg?.providers) ? cfg.providers : [];
+        if (!cfg?.version || providers.includes("omniroute")) {
+          const ranked = pickRankedVisionModel(visionRankingPath, cfg);
+          if (ranked) return ranked;
+        }
+        return "auto";
       },
       configPath: fs.existsSync(zenithCfgPath) ? zenithCfgPath : undefined,
       seeBin: resolveConfigFile(configDir, "bin/see"),
@@ -340,6 +451,7 @@ function getSharedResources(configDir, { doRecall, doSkills, doPlaybooks }) {
       scratch: path.join(os.tmpdir(), "opencode-vision"),
       log,
     });
+    const slashCommands = new SlashCommands({ configDir, defaultDir: DEFAULT_DIR });
     const lessons = new Lessons({
       file: path.join(stateDir, "lessons.json"),
       log,
@@ -381,6 +493,7 @@ function getSharedResources(configDir, { doRecall, doSkills, doPlaybooks }) {
       log,
       links,
       vision,
+      slashCommands,
       lessons,
       finder,
       browsers,
@@ -518,6 +631,7 @@ export default {
       log,
       links,
       vision,
+      slashCommands,
       lessons,
       finder,
       browsers,
@@ -700,10 +814,16 @@ export default {
       } catch (e) { log(`strong-start failed: ${e.message}`); }
     }
 
-    async function decide(ev, text, id) {
+    async function decide(ev, text, id, slash = null) {
       const t0 = performance.now();
       const blocks = [];
       const notes = [];
+      if (slash?.block) {
+        blocks.push(slash.block);
+        notes.push(`slash:${slash.matched.map((c) => c.name).join(",")}`);
+      } else if (slash?.nativeCommand) {
+        notes.push(`slash-native:${slash.nativeCommand}`);
+      }
       const opts = { sessionID: ev.sessionID, agent: ev.agent };
       if ((doSkills || doRecall) && !text.includes("#nomem")) await embedQuery(text).catch(() => null);
       const tEmbed = performance.now() - t0;
@@ -729,7 +849,12 @@ export default {
         if (named.length) notes.push(`apps:${named.join(",")}`);
         await strongStart(ev, notes, "own-machine");
       }
-      if (ev.agent === "build" && pb?.strong?.length) await strongStart(ev, notes, `pb:${pb.strong[0]}`);
+      const strongTrigger = slash?.active?.has("boost")
+        ? "cmd:boost"
+        : pb?.strong?.length
+          ? `pb:${pb.strong[0]}`
+          : "";
+      if (ev.agent === "build" && strongTrigger) await strongStart(ev, notes, strongTrigger);
       if (pb?.ids.length) notes.push(`pb:${pb.why.join(",")}`);
       if (mem) {
         const r = formatRecall(mem);
@@ -850,7 +975,7 @@ export default {
           }
 
           if (doSkills) learnFromSkillCalls(ev);
-          if (doVision) ev.messages = await vision.annotate(ev.messages);
+          if (doVision) ev.messages = await vision.annotate(ev.messages, { model: ev.model, configDir: DIR });
           capImages(ev);
 
           const { id, text } = lastUserText(ev.messages);
@@ -873,12 +998,29 @@ export default {
           }
           if (breakerTripped) tripState.count += 1;
 
+          // Inline & stacked slash commands (before effort router & decide so /boost escalates effort + strongStart)
+          let lastUserMsg = null;
+          if (Array.isArray(ev.messages)) {
+            for (let i = ev.messages.length - 1; i >= 0; i--) {
+              const m = ev.messages[i];
+              if (m?.role === "user" && (m.id === id || String(i) === id)) {
+                lastUserMsg = m;
+                break;
+              }
+            }
+          }
+          const skipSlash = SUBAGENT.test(text) || CHECKPOINT.test(text);
+          const slash = skipSlash
+            ? { nativeCommand: null, matched: [], active: new Set(), cleanArgs: text, block: "" }
+            : slashCommands.resolve(text, { lastUserMsg });
+
           // Upgrade 5: Adaptive Planner-Executor & Escalating Effort Router with compact effortHint telemetry
           applyEffortOption(ev, {
             userText: text,
             breakerTripped,
             breakerTrips: tripState.count,
             deadEndCount: breaker.getDeadEnds(ev.sessionID).length,
+            boosted: slash.active.has("boost"),
             configDir: DIR,
             onEffortHint: (h) => recordEffortHint(ev.sessionID, h),
           });
@@ -896,7 +1038,7 @@ export default {
             log(`${ev.sessionID} ${COMPACTION.test(text) ? "compaction checkpoint" : "subagent result"}: ${sessionDecision.has(ev.sessionID) ? "kept the last request's context" : "no earlier request seen"}`);
           }
           if (!d) {
-            d = await decide(ev, text, id);
+            d = await decide(ev, text, id, slash);
             decisions.set(key, d);
             if (decisions.size > 500) decisions.delete(decisions.keys().next().value);
           }
