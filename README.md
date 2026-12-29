@@ -60,7 +60,7 @@ flowchart TB
 | **🎯 Hash-Anchored Edits & Large-File Analyzer** | `hashline_read` + `hashline_edit` attach a tiny content hash (`LINE#HASH`) to every line so the model can never corrupt a file if line numbers shift. Relative paths resolve against the session's real project directory (even under `opencode serve --service`). For massive logs or files, `rlm_analyze` runs a sandboxed read-only Python REPL (CPython audit hook; SQLite only `:memory:` or `file:…?mode=ro` with `uri=True`) so giant files never blow up your context window. |
 | **🔒 Read-Only Agent Sandbox (`readonly-guard`)** | Read-only agents (`explorer`, `quick`, reviewers, `plan`, or any agent with `edit: deny`) cannot write to disk: direct edits, `hashline_edit` (also via Code Mode `execute`), shell redirections, `tee`, `sed -i`, piped heredocs, `| bash`, `<<<` here-strings and interpreter one-liners that write files are all blocked. Off: `OPENCODE_NO_READONLY_GUARD=1`. |
 | **🧭 2-Tier Skill Router (94% Smaller Prompt) & Guardrails** | Bundles **290+ specialist skills** across 24 domains, but loads only **8 core skills** at startup — shrinking baseline skill overhead by ~94%. The 2-tier body-aware router injects matching skills on demand, while `lessons.mjs` automatically remembers past mistakes and warns the model before it repeats them. |
-| **⚡ 3-Tier Context Lifecycle (T0–T4) & Prompt-Cache Protection** | Locks prompt prefixes across turns for **>90% KV-cache hit rates** while managing context across five tiers: **T0** offloads `>32 KB` tool outputs to `.zenith/tool-outputs/` (`tool-output.mjs`), **T1** batch-masks at `min(45% W, 100k)`, **T2** compacts with live `git` ground truth at `min(68% W, 175k)`, **T3** latches clean-boundary rollover at `2` compactions or `min(80% W, 190k)` writing `.zenith/handoffs/latest.yaml` (`zenith.handoff.v2`, `≤3 KB` secret-scrubbed YAML) for instant `/handoff` or `zenith-loop --handoff`, and **T4** (`min(90% W, 240k)`) triggers the emergency valve. |
+| **⚡ Five-tier context lifecycle (T0–T4)** | Zenith keeps prompt prefixes stable, offloads large tool outputs, masks older results, and compacts with live Git context. At **T3**, it saves a snapshot and prepares a fresh session in the same workspace. Open the link and type `continue` when ready. **T4** adds emergency pruning. [How handoffs work](docs/GUIDE.md#resuming-a-session) |
 | **🧠 Obsidian Brain-Graph Memory + `zenith-dream`** | Stores durable facts, architecture notes, and past sessions in SQLite (`l2_memory.db`) synced bidirectionally with an **Obsidian Markdown vault** (`~/.config/opencode/memory-vault/`). Every 6 hours, `zenith-dream` wakes up to deduplicate memories, connect `[[wikilinks]]`, retire outdated beliefs, and distill reusable rules. |
 | **🔁 Fresh-Context Autonomous Loops (`zenith-loop`)** | Run `/ralph-loop` to work through a `feature_list.json` checklist automatically. Each feature runs in a **brand-new OpenCode process** (zero context rot), optionally inside a Bubblewrap (`bwrap`) sandbox, and only marks a task done when your real test command (`verify_cmd`) passes. |
 | **🏁 Parallel Model Races + Critic (`zenith-race`)** | Stuck on a nasty bug? `/race` spins up isolated `git worktree` sandboxes, lets multiple models race to fix it in parallel, gates every candidate with your real test command, and has an independent **cross-model adversarial critic** pick the cleanest patch. |
@@ -142,7 +142,9 @@ zenith-loop init --dir . --goal "Add dark mode toggle" --verify-cmd "npm test"
 zenith-loop run --dir . --max-tasks 5 --sandbox
 zenith-loop run --dir . --max-tasks 5 --handoff .zenith/handoffs/latest.yaml
 ```
-Or inside OpenCode chat: `/ralph-loop run --max-tasks 5 --sandbox` (and `/handoff` to resume a rolled-over interactive session cleanly). 👉 [Full `zenith-loop` Guide](docs/GUIDE.md#2-autonomous-building-with-zenith-loop-ralph-loop)
+Or inside OpenCode chat: `/ralph-loop run --max-tasks 5 --sandbox`. [Full `zenith-loop` guide](docs/GUIDE.md#2-autonomous-building-with-zenith-loop-ralph-loop)
+
+**Moving a conversation to a fresh session?** Use `/handoff-new` to prepare one early. The new session waits for your first message. If you have a saved snapshot but no link, open a new session in the same directory and run `/handoff`.
 
 ### 3. Race Multiple Models on a Tough Bug with `/race` (`zenith-race`)
 ```bash
@@ -216,7 +218,7 @@ Every command works at the start of a message, **inline mid-message** (`this is 
 | :--- | :--- |
 | **Build, Plan & Debug** | `/feature-dev` · `/plan` · `/plans` · `/brainstorming` · `/debug` · `/systematic-debugging` · `/build-fix` · `/tdd` · `/test-coverage` · `/refactor-clean` · `/verify` · `/verification-before-completion` · `/eval` · `/scratch` |
 | **Review, Security & Git** | `/code-review` · `/review-pr` · `/security-scan` · `/grill-me` · `/git-workflow` |
-| **Exploration, Context & Docs** | `/explore` · `/deep-research` · `/graphify` · `/update-docs` · `/aside` · `/checkpoint` · `/compact` · `/handoff` |
+| **Exploration, Context & Docs** | `/explore` · `/deep-research` · `/graphify` · `/update-docs` · `/aside` · `/checkpoint` · `/compact` · `/handoff` · `/handoff-new` |
 | **Multi-Agent, Media & Automation** | `/teamwork` · `/boost` · `/browser` · `/img` · `/video` · `/loop` · `/schedule` · `/stop` · `/goal` · `/ralph-loop` · `/race` · `/swarm` |
 | **Harness, Memory & Skills** | `/oc-status` · `/lab` · `/learn` · `/dream` · `/evolve` · `/find-skills` · `/skill-create` · `/skill-creator` |
 
@@ -377,7 +379,7 @@ zenith-cache --days 7           # Prompt-cache hit rates by model
 zenith-usage --days 7           # Rolling token & step totals
 ```
 
-**Repository Test Suite (Python + Bun + Node)** — `audit.py` **0 errors** (291 skills, 48 commands, 23 agents, 12 plugins):
+**Repository test suite (Python + Bun + Node)** — Run from the repository root. Use `python3 scripts/audit.py` without `--installed` to audit only the checkout. The Linux smoke test and desktop updater tests require Bubblewrap.
 ```bash
 python3 scripts/audit.py --installed
 pyright

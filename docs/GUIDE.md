@@ -64,6 +64,9 @@ zenith-dream --consolidate
 You can also run `/dream --dry-run` or `/dream` directly inside OpenCode chat.
 
 ### Skills vs. Memory: Where Should Giant Guides Go?
+
+To name a skill explicitly, write `use the xlsx skill` or `skill: xlsx` near the start of your prompt. Explicit matching scans the first 8,192 characters. Repeating the same keywords in a prompt does not increase their search weight.
+
 > [!IMPORTANT]
 > **Keep Memory atomic; put giant guides in Skills.**
 > - **Use Memory (`memory-vault/`)** for **short, durable facts, decisions, gotchas, and preferences** (1–5 sentences each). Memory is searched and injected automatically on every matching prompt, so giant 500-line manuals inside Memory waste context tokens.
@@ -330,7 +333,7 @@ zenith-dream --import             # Import into l2_memory.db
 
 Different AI providers speak slightly different streaming protocols, expose different context windows (from 128k to 1M+ tokens), accept different optional tuning parameters, and think at very different speeds. Zenith adapts dynamically at runtime — protecting your context window, surviving mid-session model cliffs without losing state, and verifying work mechanically:
 
-### 1. 3-Tier Context Lifecycle (T0–T4) & Unified `zenith.handoff.v2` Bridge
+### 1. Five-tier context lifecycle (T0–T4) and `zenith.handoff.v2`
 Zenith measures real provider-reported `input + cache_read` tokens (falling back to a code-safe `3.2 chars/token` heuristic) against **dual-ceiling thresholds** (percentage of context window `W` capped by an absolute ceiling) so long sessions stay crisp and KV-cache friendly:
 
 | Tier | Trigger | What Zenith Does |
@@ -338,10 +341,17 @@ Zenith measures real provider-reported `input + cache_read` tokens (falling back
 | **T0 (Disk Offload)** | Tool output `> 32 KB` (`tool-output.mjs`) | Writes full output to `.zenith/tool-outputs/<sha256>.log` and replaces inline text with `40` head lines + `40` tail lines + offload pointer (`read`/`grep` on demand). |
 | **T1 (Batch Mask)** | `min(45% W, 100k)` | Cache-aligned observation masking (`prune.mjs`) trims stale tool outputs and superseded notices in step chunks so prompt caches keep hitting. |
 | **T2 (Anchored Compaction)** | `min(68% W, 175k)` *(or `110k` in `failoverSafeMode`)* | Compacts with live `git` ground truth (`branch`, `HEAD`, `git status --short`, `git diff --stat`), dead-ends, loaded skills, and recalled facts (`buildCompactionAnchor`). |
-| **T3 (Clean-Boundary Rollover)** | `2` compactions **or** `min(80% W, 190k)` | Writes a secret-scrubbed **`≤ 3 KB` `zenith.handoff.v2` YAML** snapshot to `.zenith/handoffs/<sessionID>.yaml` and `.zenith/handoffs/latest.yaml`, then prompts you to start a fresh session with **`/handoff`**. |
+| **T3 (Clean-Boundary Rollover)** | `2` compactions **or** `min(80% W, 190k)` | Saves a scrubbed YAML snapshot (≤ 3 KB) in `.zenith/handoffs/<sessionID>.yaml` and `.zenith/handoffs/latest.yaml`, then prepares a linked session. |
 | **T4 (Emergency Valve)** | `min(90% W, 240k)` *(or `≥ 90%` utilization)* | Aggressive emergency pruning + rollover latch to prevent hard overflow loops. |
 
-- **Interactive rollover (`/handoff`):** Open a fresh OpenCode session and type `/handoff` (or `/handoff <session_id>`). Zenith reads `.zenith/handoffs/latest.yaml`, verifies live `git status` & `git diff --stat`, restores `invariants` (including `[downgrade_guard]` if the session downgraded) and `dead_ends`, and picks up immediately.
+#### Resuming a session
+
+1. At rollover, or when you run `/handoff-new`, Zenith prepares an independent session in the same workspace. It attaches the snapshot without starting a model request.
+2. Open **Continue in the new session** and type `continue`. The new session uses the attached snapshot even if `latest.yaml` has since changed.
+3. If the snapshot was saved but you received no link, open a fresh session in that directory. Use `/handoff <source_session_id>` for a specific conversation or `/handoff` for the latest snapshot. If the write failed, check directory permissions before trying `/handoff-new` again.
+
+Zenith retries a failed local handoff operation once, reusing the same session and message IDs. It skips automatic retries for cancellations and HTTP 4xx responses other than 408. A failed snapshot attachment does not produce a link. Keep `.zenith/handoffs/` out of version control: even scrubbed snapshots can contain project details.
+
 - **Autonomous rollover (`zenith-loop --handoff`):** Pass `--handoff .zenith/handoffs/latest.yaml` to `zenith-loop run` to seed the first fresh worker from an interactive rollover snapshot; each loop iteration also writes an updated `zenith.handoff.v2` file for the next worker.
 
 ### 2. Window-Aware Failover & 1M→128k Cliff Waterfall
@@ -366,8 +376,12 @@ When a 1M-context primary model hits a quota wall or error mid-session, dropping
 - **Mandatory GUI visual verification (`[GUARDRAIL]`):** The `gui-visual-verify` playbook (and `change-code` checklist) requires launching the real app for any GUI/frontend change (GTK, egui, WebKit, QML, QuickShell, Tauri, Electron, ImGui, Qt, web UI), capturing a screenshot (`grim`/`hyprctl` or headless), and inspecting it with `bin/see` for clipping, overlap, and alignment before claiming done.
 - **Cross-family `verifier` & `code-reviewer` routing:** Both `verifier` and `code-reviewer` default to `omniroute/omni-review` with evidence-first rules (never trusting builder summaries, auditing diffs for stubs, and requiring GUI visual verification). `verify-claims` dynamically discovers its reviewer pool from `reviewer-ranking.json`, `lab_results.json`, `ladders.json`, and `opencode.json` (including direct OpenAI-compatible endpoints via `directProviders()` when OmniRoute is offline, with a `15 s` straggler grace cap).
 
-### 5. Inline & Stacked `/commands` (47 Commands) & `/boost` Escalation
-Stock OpenCode only expands a single slash command at position 0. Zenith's **`slash-commands.mjs`** expander unlocks all **47 slash commands** (including the 13 AGY operational & skill-mirror commands such as `/teamwork`, `/boost`, `/learn`, `/compact`, `/schedule`, `/browser`, `/brainstorming`, `/systematic-debugging`, `/verification-before-completion`, `/plans`, `/git-workflow`, `/skill-creator`, and `/find-skills`) across OpenCode CLI and Desktop on both Linux and Windows:
+The verifier is instructed to report by step 48 of 64. Other bounded reviewers target step 36 of 48, and `explorer` and `docs-lookup` target step 18 of 24. These are reporting instructions, not a guarantee. If a review ends without findings or a verdict, treat it as incomplete.
+
+### 5. Inline & Stacked `/commands` (48 Commands) & `/boost` Escalation
+
+Zenith expands commands when you send a message. To see suggestions while you type mid-message in OpenCode Desktop, see the [optional Linux desktop patch](../contrib/inline-slash/README.md). The standard installer does not apply that patch.
+
 - **Mid-message & stacked syntax:** Write `this is a test /code-review` or stack multiple workflows (`/grill-me /goal /swarm fix the retry race`). Zenith expands up to 4 commands per turn (capped at `16,000` chars) with cleaned `$ARGUMENTS` substitution and injects them KV-cache-safely via `turnEnvelopes` without mutating `ev.system`.
 - **False-positive guards:** Code fences, inline backticks, URLs/URIs, POSIX/Windows file paths (`/usr/bin/python`, `src/app/debug`), unknown `/tokens`, and already-expanded native commands are ignored cleanly.
 - **`/boost` escalation:** Including `/boost` anywhere in your message automatically raises `effort-router.mjs` to `xhigh` (preserving Anthropic `xhigh → high` and Google wire safety) and triggers policy-respecting `strongStart` strong-model routing.
