@@ -491,9 +491,41 @@ class WindowsInstallParityTest(unittest.TestCase):
         self.assertIn("-not (Test-RetiredModel", self.text)
 
     def test_powershell_5_1_compatibility_no_ps7_null_operators(self):
+        in_here = None
         for lineno, line in enumerate(self.text.splitlines(), 1):
             self.assertNotIn("??", line, f"PS7-only null-coalescing operator `??` on line {lineno}")
             self.assertNotIn("?.", line, f"PS7-only null-conditional operator `?.` on line {lineno}")
+            s = line.strip()
+            if in_here:
+                if line == in_here:
+                    in_here = None
+                continue
+            if s.endswith("@'"):
+                in_here = "'@"
+                continue
+            if s.endswith('@"'):
+                in_here = '"@'
+                continue
+            if s.startswith("#"):
+                continue
+            scrub = re.sub(r"'[^']*'|\"(?:[^\"`]|`.)*\"", '"S"', line)
+            scrub = re.sub(r"#.*$", "", scrub)
+            if re.search(r"\bGet-Content\b", scrub):
+                self.assertRegex(
+                    scrub,
+                    r"-Encoding\s+UTF8\b",
+                    f"PS 5.1 BOM-less UTF-8 hazard: Get-Content missing `-Encoding UTF8` on line {lineno}: {s}",
+                )
+            if re.search(r"\bInvoke-WebRequest\b", scrub):
+                self.assertRegex(
+                    scrub,
+                    r"-UseBasicParsing\b",
+                    f"PS 5.1 IE-engine hazard: Invoke-WebRequest missing `-UseBasicParsing` on line {lineno}: {s}",
+                )
+        self.assertIn('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8', self.text)
+        self.assertIn('$curVal.Trim()', self.text)
+        self.assertIn('$uVal.Trim()', self.text)
+        self.assertIn(r"""-replace '\\(["\\])', '$1'""", self.text)
 
     def test_no_omniroute_still_runs_provider_sync_env_migration_and_clears_legacy_user_env(self):
         # 1) Final deploy_bundle.py --sync-providers --align-models runs OUTSIDE `if (-not $NoOmniRoute)`

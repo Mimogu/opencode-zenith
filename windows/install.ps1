@@ -38,6 +38,8 @@ try { Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force -ErrorAc
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $env:PYTHONIOENCODING = 'utf-8'
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $Here = if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) { (Get-Location).ProviderPath } else { $PSScriptRoot }
 if ([string]::IsNullOrWhiteSpace($Here)) { $Here = $env:TEMP }
 
@@ -51,7 +53,7 @@ if (-not (Test-Path (Join-Path $ConfigSrc 'opencode.json.template'))) {
     $TempFolder = Join-Path $env:TEMP "opencode-zenith-$Stamp"
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        Invoke-WebRequest -Uri "https://github.com/Mimogu/opencode-zenith/archive/refs/heads/main.zip" -OutFile $TempZip
+        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Mimogu/opencode-zenith/archive/refs/heads/main.zip" -OutFile $TempZip
         Expand-Archive -Path $TempZip -DestinationPath $TempFolder -Force
         Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
 
@@ -184,9 +186,11 @@ $LegacyZenithEnvDefaults = @{
 function Test-LegacyZenithUserEnv {
     foreach ($reqKey in @('OPENCODE_NO_SKILL_ROUTER', 'OPENCODE_NO_PLAYBOOKS', 'OPENCODE_PRUNE_KEEP', 'OPENCODE_PRUNE_CHUNK')) {
         $curVal = [Environment]::GetEnvironmentVariable($reqKey, 'User')
+        if ($null -ne $curVal) { $curVal = $curVal.Trim() }
         if ($curVal -ne $LegacyZenithEnvDefaults[$reqKey]) { return $false }
     }
     $silentVal = [Environment]::GetEnvironmentVariable('OPENCODE_SILENT_EVERY', 'User')
+    if ($null -ne $silentVal) { $silentVal = $silentVal.Trim() }
     if (-not [string]::IsNullOrEmpty($silentVal) -and $silentVal -ne $LegacyZenithEnvDefaults['OPENCODE_SILENT_EVERY']) {
         return $false
     }
@@ -197,15 +201,18 @@ function Clear-LegacyZenithUserEnv([bool]$ForceFromFileMigration = $false) {
     $cleared = @()
     foreach ($k in @('OPENCODE_NO_SKILL_ROUTER', 'OPENCODE_NO_PLAYBOOKS', 'OPENCODE_PRUNE_KEEP', 'OPENCODE_PRUNE_CHUNK', 'OPENCODE_SILENT_EVERY')) {
         $expected = $LegacyZenithEnvDefaults[$k]
+        $wasCleared = $false
         $uVal = [Environment]::GetEnvironmentVariable($k, 'User')
-        if ($uVal -eq $expected) {
+        if ($null -ne $uVal -and $uVal.Trim() -eq $expected) {
             [Environment]::SetEnvironmentVariable($k, $null, 'User')
-            $cleared += $k
+            $wasCleared = $true
         }
         $pItem = Get-Item -Path "Env:$k" -ErrorAction SilentlyContinue
-        if ($pItem -and $pItem.Value -eq $expected) {
+        if ($pItem -and $null -ne $pItem.Value -and $pItem.Value.Trim() -eq $expected) {
             Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+            $wasCleared = $true
         }
+        if ($wasCleared) { $cleared += $k }
     }
     if ($cleared.Count -gt 0) {
         Ok ("cleared legacy Zenith User env overrides: " + ($cleared -join ', '))
@@ -468,7 +475,7 @@ try {
             $ocPkg = Join-Path $npmRoot 'opencode-ai\package.json'
         }
         if (Test-Path $ocPkg) {
-            $pkg = Get-Content $ocPkg -Raw | ConvertFrom-Json
+            $pkg = Get-Content -LiteralPath $ocPkg -Raw -Encoding UTF8 | ConvertFrom-Json
             $bin = if ($pkg.bin -is [string]) { $pkg.bin } else { $pkg.bin.opencode }
             $binPath = Join-Path (Split-Path $ocPkg) $bin
             if ($bin -and (Test-Path $binPath)) {
@@ -515,7 +522,7 @@ try {
     $retiredList = Join-Path $ConfigSrc 'retired-skills.txt'
     $skillsDir = Get-Item -LiteralPath (Join-Path $ConfigDir 'skills') -ErrorAction Stop
     if ((Test-Path $retiredList) -and -not $skillsDir.LinkType) {
-        foreach ($line in Get-Content $retiredList) {
+        foreach ($line in (Get-Content -LiteralPath $retiredList -Encoding UTF8)) {
             $name = ($line -replace '#.*', '').Trim()
             if ($name -notmatch '^[a-zA-Z0-9_-]+$') { continue }
             $target = Join-Path (Join-Path $ConfigDir 'skills') $name
@@ -595,14 +602,14 @@ shell.Run Trim(cmd), 0, False
         if (-not (Test-Path $targetConfig)) {
             $escapedPosix = ($posixConfig | ConvertTo-Json)
             if ($escapedPosix.Length -ge 2) { $escapedPosix = $escapedPosix.Substring(1, $escapedPosix.Length - 2) }
-            $content = Get-Content $tpl -Raw
+            $content = Get-Content -LiteralPath $tpl -Raw -Encoding UTF8
             $content = $content.Replace('{{CONFIG_DIR}}', $escapedPosix).Replace('"python3"', '"python"')
             [IO.File]::WriteAllText($targetConfig, $content, (New-Object System.Text.UTF8Encoding $false))
         }
         $browseTimeout = @{ startup = 60000; catalog = 60000; execution = 600000 }
         if (Test-Path $targetConfig) {
             try {
-                $ocObj = Get-Content -LiteralPath $targetConfig -Raw | ConvertFrom-Json
+                $ocObj = Get-Content -LiteralPath $targetConfig -Raw -Encoding UTF8 | ConvertFrom-Json
                 if ($ocObj -and $ocObj.mcp -and $ocObj.mcp.servers) {
                     $browseProp = $ocObj.mcp.servers.PSObject.Properties['browse']
                     if (-not $browseProp) {
@@ -691,7 +698,7 @@ if (-not $GitBashExe -and (Test-Path "$env:ProgramFiles\Git\bin\bash.exe")) {
 }
 foreach ($toolFile in @(Get-ChildItem -Path $binDir -File -ErrorAction SilentlyContinue)) {
     if ($toolFile.Extension -ne '') { continue }
-    $firstLine = (Get-Content -LiteralPath $toolFile.FullName -TotalCount 1 -ErrorAction SilentlyContinue | Out-String).Trim()
+    $firstLine = (Get-Content -LiteralPath $toolFile.FullName -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue | Out-String).Trim()
     $toolCmdPath = Join-Path $binDir "$($toolFile.Name).cmd"
     if ($firstLine -match '^#!.*python') {
         [IO.File]::WriteAllText($toolCmdPath, "@echo off`r`n`"$Python`" `"$($toolFile.FullName)`" %*`r`n", [System.Text.Encoding]::ASCII)
@@ -794,15 +801,15 @@ if (-not $NoOmniRoute) {
 # Detect existing keys from free-models.env or user environment (runs with or without OmniRoute)
 $envFile = Join-Path $ConfigDir 'free-models.env'
 $envExample = Join-Path (Split-Path $ConfigSrc) '.env.example'
-if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {
+if (-not (Test-Path -LiteralPath $envFile) -and (Test-Path -LiteralPath $envExample)) {
     Copy-Item -LiteralPath $envExample -Destination $envFile -ErrorAction SilentlyContinue
 }
 $envMap = @{}
-if (Test-Path $envFile) {
-    foreach ($line in (Get-Content $envFile)) {
+if (Test-Path -LiteralPath $envFile) {
+    foreach ($line in (Get-Content -LiteralPath $envFile -Encoding UTF8)) {
         if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
             $val = $Matches[2].Trim()
-            if ($val -match '^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$') { $val = $Matches[1] }
+            if ($val -match '^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$') { $val = $Matches[1] -replace '\\(["\\])', '$1' }
             elseif ($val -match "^'([^']*)'(?:\s+#.*)?$") { $val = $Matches[1] }
             else { $val = ($val -replace '\s+#.*$', '').Trim() }
             if ($val -and -not $val.StartsWith('sk-your-') -and -not $val.StartsWith('nvapi-your-') -and -not $val.StartsWith('omni-your-') -and -not $val.StartsWith('your-') -and -not $val.StartsWith('<')) {
@@ -974,7 +981,7 @@ if (-not $NoOmniRoute) {
                 if ($base -like 'ddgw/*' -or $base -like '*/ddgw/*') { return $true }
                 return $false
             }
-            foreach ($c in (Get-Content $combosFile -Raw | ConvertFrom-Json)) {
+            foreach ($c in (Get-Content -LiteralPath $combosFile -Raw -Encoding UTF8 | ConvertFrom-Json)) {
                 if ($existing -contains $c.name) { Ok "combo $($c.name) already exists"; continue }
                 $activeModels = @($c.models | Where-Object { $_ -and -not (Test-RetiredModel ([string]$_)) })
                 if ($activeModels.Count -eq 0) { continue }
@@ -990,7 +997,7 @@ if (-not $NoOmniRoute) {
 }
 
 $envLines = @()
-if (Test-Path $envFile) { $envLines = @(Get-Content $envFile) }
+if (Test-Path -LiteralPath $envFile) { $envLines = @(Get-Content -LiteralPath $envFile -Encoding UTF8) }
 foreach ($pair in @(
     @{ K = 'NVIDIA_API_KEY'; V = $existingNv },
     @{ K = 'OPENROUTER_API_KEY'; V = $existingOr },

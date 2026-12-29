@@ -952,6 +952,62 @@ class OcStatusOmnirouteProbeTest(unittest.TestCase):
             self.assertFalse(oc_status.probe_omniroute("http://127.0.0.1:20128/v1"))
         self.assertEqual(len(auth_calls), 1)
 
+        # 6) Reverse-proxied / `/api/v1` gateway where auth middleware wraps `/api/health`:
+        #    primary `/v1/models` times out -> `/api/health` receives Bearer header and succeeds!
+        proxy_calls: list[tuple[str, str | None]] = []
+
+        def proxy_timeout_then_authed_health(req, timeout=0):
+            auth_hdr = req.get_header("Authorization")
+            proxy_calls.append((req.full_url, auth_hdr))
+            if req.full_url.endswith("/models"):
+                raise TimeoutError("timed out")
+            if req.full_url.endswith("/api/health"):
+                if auth_hdr != "Bearer proxy-token":
+                    raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", hdrs=None, fp=None)  # type: ignore[arg-type]
+                return FakeResp(200)
+            raise AssertionError(f"unexpected url: {req.full_url}")
+
+        with (
+            mock.patch.object(oclib, "env_secret", return_value="proxy-token"),
+            mock.patch.object(urllib.request, "urlopen", side_effect=proxy_timeout_then_authed_health),
+        ):
+            self.assertTrue(oc_status.probe_omniroute("https://gw.example.com/api/v1", timeout=5.5))
+        self.assertEqual(
+            proxy_calls,
+            [
+                ("https://gw.example.com/api/v1/models", "Bearer proxy-token"),
+                ("https://gw.example.com/api/health", "Bearer proxy-token"),
+            ],
+        )
+
+        # 7) Malformed status line (`http.client.BadStatusLine`) returns False cleanly without crashing
+        import http.client
+
+        with (
+            mock.patch.object(oclib, "env_secret", return_value=""),
+            mock.patch.object(urllib.request, "urlopen", side_effect=http.client.BadStatusLine("garbage")),
+        ):
+            self.assertFalse(oc_status.probe_omniroute("http://127.0.0.1:20128/v1"))
+
+    def test_env_secret_and_parse_env_keys_handle_inline_comments_and_escaped_quotes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / "free-models.env"
+            env_path.write_text(
+                'export OMNIROUTE_API_KEY="sk-omni-\\"quoted\\\\key\\"" # inline comment\n'
+                "OPENROUTER_API_KEY='sk-or-single#hash' # trailing note\n"
+                'WIN_PATH="C:\\Users\\José\\opencode"\n',
+                encoding="utf-8",
+            )
+            parsed = deploy_bundle.parse_env_keys(env_path.read_text(encoding="utf-8"))
+            self.assertEqual(parsed["OMNIROUTE_API_KEY"], 'sk-omni-"quoted\\key"')
+            self.assertEqual(parsed["OPENROUTER_API_KEY"], "sk-or-single#hash")
+            self.assertEqual(parsed["WIN_PATH"], r"C:\Users\José\opencode")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("OMNIROUTE_API_KEY", None)
+                os.environ.pop("OPENROUTER_API_KEY", None)
+                self.assertEqual(oclib.env_secret("OMNIROUTE_API_KEY", config_dir=tmp), 'sk-omni-"quoted\\key"')
+                self.assertEqual(oclib.env_secret("OPENROUTER_API_KEY", config_dir=tmp), "sk-or-single#hash")
+
 
 if __name__ == "__main__":
     unittest.main()

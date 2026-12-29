@@ -142,13 +142,18 @@ def env_secret(key: str, config_dir: str | None = None) -> str:
                 line = raw_line.strip()
                 if not line or line.startswith("#"):
                     continue
-                if line.startswith("export "):
+                if line.startswith(("export ", "export\t")):
                     line = line[7:].strip()
-                if not line.startswith(f"{key}="):
+                match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", line)
+                if not match or match.group(1) != key:
                     continue
-                rhs = line.split("=", 1)[1].strip()
-                if len(rhs) >= 2 and rhs[0] in ("'", '"') and rhs[-1] == rhs[0]:
-                    rhs = rhs[1:-1].strip()
+                rhs = match.group(2).strip()
+                if rhs.startswith('"'):
+                    qmatch = re.match(r'^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$', rhs)
+                    rhs = re.sub(r'\\(["\\])', r"\1", qmatch.group(1)) if qmatch else rhs.strip('"')
+                elif rhs.startswith("'"):
+                    qmatch = re.match(r"^'([^']*)'(?:\s+#.*)?$", rhs)
+                    rhs = qmatch.group(1) if qmatch else rhs.strip("'")
                 elif "#" in rhs:
                     rhs = re.sub(r"\s+#.*$", "", rhs).strip()
                 if rhs and not rhs.startswith(_ENV_PLACEHOLDER_PREFIXES):

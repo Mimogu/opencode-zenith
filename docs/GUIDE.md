@@ -151,7 +151,7 @@ When a tricky bug stumps a single model, `zenith-race` lets multiple models comp
 5. Cleans up temporary worktrees automatically (unless `--keep-worktrees` is set), also after `Ctrl+C`; timed-out candidates are killed with their whole process tree.
 
 ### Which Models Race by Default?
-Without `--models`, `zenith-race` picks distinct model **families** (e.g. `nemotron`, `gemini`, `qwen`, `deepseek`; gateway prefixes like `omniroute/openrouter/google/…` are stripped) from your `ladders.json` and `opencode.json`, plus an independent critic from a different family, ranked by the `review` ladder. It follows `zenith-config.json`: `excludedModels`, `weakModels` and disabled `providers` are skipped; on `free-only` / `subscription-saver` (or when `paidActions` does not include `subagent`) only free models race; strong paid/Go models are preferred only when your `routingProfile` and `paidActions` allow them (Go also needs `goBalanceOff: true`).
+Without `--models`, `zenith-race` picks distinct model **families** (e.g. `nemotron`, `gemini`, `qwen`, `deepseek`; gateway prefixes like `omniroute/openrouter/google/…` are stripped) from your `ladders.json` and `opencode.json`, plus an independent critic from a different family, ranked by the `review` ladder. It follows `zenith-config.json`: `excludedModels`, `weakModels` and disabled `providers` are skipped; on `free-only` / `subscription-saver` (or when `paidActions` does not include `subagent`) only free models race; strong paid/Go models are preferred only when your `routingProfile` and `paidActions` allow them (under **`paid-first`**, `goModels` are included automatically while Go meters have quota; under other profiles, Go also requires `goBalanceOff: true`).
 
 ### Example Usage
 ```bash

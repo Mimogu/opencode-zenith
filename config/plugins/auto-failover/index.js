@@ -740,7 +740,7 @@ oclib.LEDGER_PATH = ledger
 updates = json.loads(sys.argv[3])
 with oclib._locked(ledger):
     raw_state = oclib.load_json(ledger, {}) or {}
-    state = dict(raw_state)
+    state = dict(raw_state) if isinstance(raw_state, dict) else {}
     changed = bool(oclib._prune_ledger_dict(state))
     for model, entry in updates.items():
         cur = state.get(model) if isinstance(state.get(model), dict) else {}
@@ -817,7 +817,7 @@ function syncCooldownAsync(updates) {
     const child = execFile(
       PYTHON,
       ["-c", SYNC_COOLDOWN_PY, dir, cooldownFile(), JSON.stringify(updates)],
-      { timeout: 10000 },
+      { timeout: 10000, windowsHide: true },
       () => {}
     );
     child?.unref?.();

@@ -5,7 +5,7 @@
 **A self-healing, cache-locked, memory-powered engineering harness for [OpenCode](https://opencode.ai) — built to get frontier results without burning your quota.**
 
 [![OpenCode](https://img.shields.io/badge/OpenCode-%E2%89%A5%202.6.7-0ea5e9?style=for-the-badge)](https://opencode.ai)
-[![Tests](https://img.shields.io/badge/Tests-724%20Passing%20(Bun%20%2B%20Node%20%2B%20Python)-22c55e?style=for-the-badge)](#-reference-hub-click-to-expand)
+[![Tests](https://img.shields.io/badge/Tests-725%20Passing%20(Bun%20%2B%20Node%20%2B%20Python)-22c55e?style=for-the-badge)](#-reference-hub-click-to-expand)
 [![Skills](https://img.shields.io/badge/Skills-290%2B%20Vault-8b5cf6?style=for-the-badge)](docs/skills-catalog.md)
 [![Memory](https://img.shields.io/badge/Memory-Obsidian%20Graph-a855f7?style=for-the-badge)](docs/GUIDE.md#1-obsidian-brain-graph-memory-guide)
 [![Zero-Key Safe](https://img.shields.io/badge/Routing-Zero--Key%20Safe-10b981?style=for-the-badge)](#-daily-recipes)
@@ -385,7 +385,7 @@ zenith-cache --days 7           # Prompt-cache hit rates by model
 zenith-usage --days 7           # Rolling token & step totals
 ```
 
-**Repository test suite (724 passing tests: 443 Bun + 35 Node + 246 Python, plus 45/45 playbook eval)** — Run from the repository root. Use `python3 scripts/audit.py` without `--installed` to audit only the checkout. The Linux smoke test and desktop updater tests require Bubblewrap.
+**Repository test suite (725 passing tests: 443 Bun + 35 Node + 247 Python, plus 45/45 playbook eval)** — Run from the repository root. Use `python3 scripts/audit.py` without `--installed` to audit only the checkout. The Linux smoke test and desktop updater tests require Bubblewrap.
 ```bash
 python3 scripts/audit.py --installed
 pyright

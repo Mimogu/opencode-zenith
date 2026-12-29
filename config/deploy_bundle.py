@@ -216,7 +216,7 @@ def parse_env_keys(text: str) -> dict[str, str]:
         val = ""
         if raw_val.startswith('"'):
             qmatch = re.match(r'^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$', raw_val)
-            val = qmatch.group(1) if qmatch else raw_val.strip('"')
+            val = re.sub(r'\\(["\\])', r"\1", qmatch.group(1)) if qmatch else raw_val.strip('"')
         elif raw_val.startswith("'"):
             qmatch = re.match(r"^'([^']*)'(?:\s+#.*)?$", raw_val)
             val = qmatch.group(1) if qmatch else raw_val.strip("'")

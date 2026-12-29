@@ -36,12 +36,17 @@ def _is_probe_timeout(exc: BaseException) -> bool:
 def probe_omniroute(omni_v1: str | None = None, *, timeout: float = 5.5) -> bool:
     """Probe OmniRoute `/v1/models` with a 5-6s timeout so CPU spikes do not cause false
     UNREACHABLE reports. On timeout only (never on ECONNREFUSED or HTTP 401/403), fall back
-    to lightweight `/api/health`, `/health`, and one quick `/v1/models` retry."""
+    to lightweight `/api/health`, `/health`, and one `/v1/models` retry."""
+    import http.client
     import urllib.error
     import urllib.request
 
     v1 = (omni_v1 or oclib.omniroute_v1_url()).rstrip("/")
-    base = v1.removesuffix("/v1").rstrip("/")
+    base = v1
+    for suffix in ("/api/v1", "/v1"):
+        if v1.endswith(suffix):
+            base = v1[: -len(suffix)].rstrip("/")
+            break
     headers: dict[str, str] = {}
     omni_key = oclib.env_secret("OMNIROUTE_API_KEY")
     if omni_key:
@@ -55,26 +60,27 @@ def probe_omniroute(omni_v1: str | None = None, *, timeout: float = 5.5) -> bool
         with contextlib.suppress(OSError):
             exc.close()
         return False
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         if not _is_probe_timeout(exc):
             return False
 
-    retry_timeout = min(3.0, max(1.0, float(timeout) * 0.5))
-    for url, req_headers in (
-        (f"{base}/api/health", {}),
-        (f"{base}/health", {}),
-        (f"{v1}/models", headers),
+    health_timeout = min(3.0, max(1.5, float(timeout) * 0.55))
+    models_retry_timeout = max(3.0, float(timeout))
+    for url, req_headers, step_timeout in (
+        (f"{base}/api/health", headers, health_timeout),
+        (f"{base}/health", headers, health_timeout),
+        (f"{v1}/models", headers, models_retry_timeout),
     ):
         try:
             req = urllib.request.Request(url, headers=req_headers)
-            with urllib.request.urlopen(req, timeout=retry_timeout) as resp:
+            with urllib.request.urlopen(req, timeout=step_timeout) as resp:
                 if getattr(resp, "status", 0) == 200:
                     return True
         except urllib.error.HTTPError as exc:
             with contextlib.suppress(OSError):
                 exc.close()
             continue
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             if not _is_probe_timeout(exc):
                 return False
     return False
@@ -100,8 +106,11 @@ def main() -> int:
         up = f"{pkg.get('installed') or '?'} ({method})"
     print(f"package    {up}")
 
-    active = [name for name in ("opencode-sentinel", "camofox-browser", "omniroute")
-              if sh(["systemctl", "--user", "is-active", name], timeout=3) == "active"]
+    active = (
+        [name for name in ("opencode-sentinel", "camofox-browser", "omniroute")
+         if sh(["systemctl", "--user", "is-active", name], timeout=3) == "active"]
+        if sys.platform != "win32" else []
+    )
     print(f"services   {', '.join(active) or 'none active'}")
     mcp = cfg.get('mcp') or {}
     mcp = mcp.get('servers', mcp) if isinstance(mcp.get('servers'), dict) else mcp   # v2 nests them under "servers"
