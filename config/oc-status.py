@@ -23,6 +23,63 @@ def sh(cmd: list[str], *, timeout: int = 10) -> str:
         return ""
 
 
+def _is_probe_timeout(exc: BaseException) -> bool:
+    import urllib.error
+
+    if isinstance(exc, TimeoutError):
+        return True
+    if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, TimeoutError):
+        return True
+    return "timed out" in str(exc).lower()
+
+
+def probe_omniroute(omni_v1: str | None = None, *, timeout: float = 5.5) -> bool:
+    """Probe OmniRoute `/v1/models` with a 5-6s timeout so CPU spikes do not cause false
+    UNREACHABLE reports. On timeout only (never on ECONNREFUSED or HTTP 401/403), fall back
+    to lightweight `/api/health`, `/health`, and one quick `/v1/models` retry."""
+    import urllib.error
+    import urllib.request
+
+    v1 = (omni_v1 or oclib.omniroute_v1_url()).rstrip("/")
+    base = v1.removesuffix("/v1").rstrip("/")
+    headers: dict[str, str] = {}
+    omni_key = oclib.env_secret("OMNIROUTE_API_KEY")
+    if omni_key:
+        headers["Authorization"] = f"Bearer {omni_key}"
+
+    try:
+        req = urllib.request.Request(f"{v1}/models", headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return getattr(resp, "status", 0) == 200
+    except urllib.error.HTTPError as exc:
+        with contextlib.suppress(OSError):
+            exc.close()
+        return False
+    except (OSError, ValueError) as exc:
+        if not _is_probe_timeout(exc):
+            return False
+
+    retry_timeout = min(3.0, max(1.0, float(timeout) * 0.5))
+    for url, req_headers in (
+        (f"{base}/api/health", {}),
+        (f"{base}/health", {}),
+        (f"{v1}/models", headers),
+    ):
+        try:
+            req = urllib.request.Request(url, headers=req_headers)
+            with urllib.request.urlopen(req, timeout=retry_timeout) as resp:
+                if getattr(resp, "status", 0) == 200:
+                    return True
+        except urllib.error.HTTPError as exc:
+            with contextlib.suppress(OSError):
+                exc.close()
+            continue
+        except (OSError, ValueError) as exc:
+            if not _is_probe_timeout(exc):
+                return False
+    return False
+
+
 def main() -> int:
     ladders = oclib.load_ladders()
     cfg = oclib.load_json(oclib.CONFIG_PATH, {}) or {}
@@ -55,18 +112,9 @@ def main() -> int:
     print(f"mcp        {len(mcp)} configured, {enabled_mcp} enabled: {', '.join(sorted(mcp))}")
 
     # Gateway & Provider checks
-    omni_ok = False
     omni_v1 = oclib.omniroute_v1_url()
     omni_display = omni_v1.replace("http://", "").replace("https://", "").removesuffix("/v1")
-    with contextlib.suppress(OSError, ValueError):
-        import urllib.request
-        headers = {}
-        omni_key = oclib.env_secret("OMNIROUTE_API_KEY")
-        if omni_key:
-            headers["Authorization"] = f"Bearer {omni_key}"
-        req = urllib.request.Request(f"{omni_v1}/models", headers=headers)
-        with urllib.request.urlopen(req, timeout=2) as resp:
-            omni_ok = resp.status == 200
+    omni_ok = probe_omniroute(omni_v1)
     print(f"gateway    OmniRoute: {f'healthy ({omni_display})' if omni_ok else 'UNREACHABLE'}")
 
     policy = oclib.routing_policy()

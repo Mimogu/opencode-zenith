@@ -70,7 +70,7 @@ To name a skill explicitly, write `use the xlsx skill` or `skill: xlsx` near the
 > [!IMPORTANT]
 > **Keep Memory atomic; put giant guides in Skills.**
 > - **Use Memory (`memory-vault/`)** for **short, durable facts, decisions, gotchas, and preferences** (1–5 sentences each). Memory is searched and injected automatically on every matching prompt, so giant 500-line manuals inside Memory waste context tokens.
-> - **Use Skills (`~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md`)** for **long step-by-step guides, checklists, API references, and multi-page playbooks**. Zenith's 2-tier Skill Router keeps them at **0 tokens** until you actually need them, then loads the full guide on demand (or when you type `@skill-name`).
+> - **Use Skills (`~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md`)** for **long step-by-step guides, checklists, API references, and multi-page playbooks**. Zenith's 2-tier Skill Router and task Playbooks are **enabled by default** (keeping specialist skills at **0 tokens** until needed, and **automatically suppressing non-essential skill/playbook/lesson injections on `<64k` context-window models** so small free models never overflow). On low-spec laptops without Ollama, set **`OPENCODE_LEXICAL_ONLY=1`** in `free-models.env` for zero-RAM pure BM25 lexical recall and skill routing.
 
 ---
 
@@ -294,8 +294,8 @@ Need a thorough, cited technical report on an architecture decision, library com
 
 ### How It Works
 1. **Splits your topic into angles:** Generates **4 orthogonal angles** automatically (or uses your custom `--angles "a1,a2,a3,a4"`).
-2. **Parallel read-only research:** Spawns headless workers that post cited findings to the shared SQLite WAL board — strictly read-only, never touching your repository files.
-3. **Read-only synthesis:** A dedicated synthesizer combines all worker posts into a single cited Markdown report without creating stray files in your working directory.
+2. **Parallel read-only research:** Spawns headless workers (respecting `--max-per-provider` concurrency caps so free-tier APIs do not thrash on 429s) that post cited findings to the shared SQLite WAL board — strictly read-only, never touching your repository files.
+3. **Read-only synthesis & non-clobbering `--out`:** A dedicated synthesizer combines all worker posts into a single cited Markdown report (skipping synthesis automatically if zero workers succeeded). If `--out <path>` already exists and is non-empty, Zenith preserves your file untouched and writes a `.swarm-<id>` sidecar instead — pass **`--force`** (or `--overwrite`) to replace an existing `--out` file explicitly.
 4. **Direct Obsidian vault save (`--save-to-vault`):** Optionally writes the synthesized report with clean YAML frontmatter straight into `~/.config/opencode/memory-vault/observations/`, ready for Graph View and `zenith-dream` consolidation.
 
 ### Step 1: Preview Your Research Angles
@@ -307,13 +307,19 @@ zenith-swarm research \
 
 ### Step 2: Run Research & Save Directly to Your Obsidian Vault
 ```bash
-# Run 4 parallel researchers, write report.md, and save to ~/.config/opencode/memory-vault/observations/
+# Run 4 parallel researchers, write report.md (non-clobbering by default), and save to memory-vault/observations/
 zenith-swarm research \
   --topic "Compare SQLite WAL vs rollback journal for local AI memory" \
   --angles "concurrency,crash-recovery,disk-overhead,backup-safety" \
   --max-workers 4 \
   --out ./sqlite-wal-report.md \
   --save-to-vault
+
+# Add --force (or --overwrite) to replace an existing non-empty --out file
+zenith-swarm research \
+  --topic "Compare SQLite WAL vs rollback journal for local AI memory" \
+  --out ./sqlite-wal-report.md \
+  --force
 ```
 Or run it directly inside OpenCode chat:
 ```text
@@ -391,7 +397,7 @@ Zenith expands commands when you send a message. To see suggestions while you ty
 - **Modality-aware vision failover:** `provider-capabilities.mjs` (`supportsVision` / `isVisionModel`) and `media.mjs` (`hasImageInput` / `hasVisionTranscript`) detect attached images across `m.files[]`, `m.attachments[]`, `m.content[]`, and nested tool results. When a turn carries an untranscribed image, `auto-failover` restricts failover strictly to vision-capable candidates across your category ladder, `ladders.vision`, the dedicated **`omni-vision`** combo, and `state/vision-models.json`.
 - **Auto-transcription & direct vision fallback:** `vision.mjs` transcribes attached images via `bin/see` (`--model auto` ranked via `state/vision-models.json`), and `bin/see` automatically falls back to direct OpenAI-compatible vision endpoints discovered from `opencode.json` + `free-models.env` + `ladders.json` whenever OmniRoute is offline or absent.
 - **`[VISION_UNAVAILABLE_GUARD]` anti-hallucination net:** If zero vision models are healthy and failover must drop to a text-only model, `auto-failover` injects a single-use `[VISION_UNAVAILABLE_GUARD]` reminder instructing the model never to guess or fabricate what an image contains (and `vision.mjs` emits an anti-hallucination warning if transcription fails on a non-vision model).
-- **Full dynamic resolution & non-blocking cooldowns:** A single canonical `config/lib/agent-categories.mjs` maps all **23 agents** across `auto-failover` and `subagent-dedupe`. `deploy_bundle.py`, `oclib.py` (`subscription_free_capped`, normalized `enrich_model_meta`), `strong-model.mjs` (double-prefix fix + cached readonly SQLite), `verify-claims`, `zenith-race`, `zenith-swarm`, and `skill-finder.mjs` resolve models dynamically from live ladders, policies, and cooldowns — with zero hardcoded defaults and non-blocking atomic cooldown writes (`writeCooldownFallback` + async ledger sync).
+- **Full dynamic resolution, `session_part` hydration & credential-vault protection:** A single canonical `config/lib/agent-categories.mjs` maps all **23 agents** across `auto-failover` and `subagent-dedupe`, while `config/lib/session-parts.mjs` hydrates OpenCode `v2.4.0+` normalized `session_part` rows across `context-engine`, `verify-claims`, `tab-guard`, `approval-gate`, and `subagent-dedupe`. `secrets.mjs` (`guardVaultRead` + `scrubToolResultEvent`) blocks direct file tools, `grep`, shell commands, and Code Mode `execute` from reading raw credential vaults (`free-models.env`, `free-models.fish`, `~/.omniroute/storage.sqlite`, `opencode/auth.json`, `opencode.db` `credential`, `~/.ssh`, `~/.gnupg`, `~/.aws/credentials`, `.netrc`, `.git-credentials`, `/proc/*/environ`, including symlinks/globs) so secrets never land in `opencode.db`, and redacts `KEY=value` secrets (`<redacted:NAME>`) when reading project `.env` files.
 
 ---
 
@@ -423,8 +429,9 @@ Prefix any `opencode` command with one of these flags (or export it in your shel
 | `OPENCODE_NO_FAILOVER=1` | Automatic model failover & retry switching |
 | `OPENCODE_NO_HASHLINE_EDIT=1` | `hashline_read`, `hashline_edit`, and `rlm_analyze` tools |
 | `OPENCODE_NO_READONLY_GUARD=1` | Programmatic read-only agent write/shell mutation blocking |
-| `OPENCODE_NO_SKILL_ROUTER=1` | Automatic 2-tier skill routing |
+| `OPENCODE_NO_SKILL_ROUTER=1` | Automatic 2-tier skill routing *(enabled by default; auto-suppressed on `<64k` context models)* |
 | `OPENCODE_NO_SKILL_INSTALL=1` | Background `skills.sh` auto-discovery |
+| `OPENCODE_LEXICAL_ONLY=1` | Vector embeddings & Ollama calls — runs zero-RAM pure BM25 lexical recall & skill routing |
 | `OPENCODE_NO_RECALL=1` | Memory recall injection (`l2_memory.db`) |
 | `OPENCODE_NO_LESSONS=1` | Procedural guardrails (`lessons.mjs`) |
 | `OPENCODE_NO_PRUNE=1` | Cache-aligned observation masking & stale-read tombstoning |
@@ -436,7 +443,7 @@ Prefix any `opencode` command with one of these flags (or export it in your shel
 | `OPENCODE_NO_PROGRESS=1` | Mid-turn progress notes & tail-recitation |
 | `OPENCODE_NO_TAIL_RECITE=1` | `todo.md`-style tail-recitation reminders |
 | `OPENCODE_NO_HANDOFF=1` | Model-switch handoff briefs & compaction ledger |
-| `OPENCODE_NO_PLAYBOOKS=1` | Task-specific micro-checklists |
+| `OPENCODE_NO_PLAYBOOKS=1` | Task-specific micro-checklists *(enabled by default; auto-suppressed on `<64k` context models)* |
 | `OPENCODE_NO_VERIFY_CLAIMS=1` | Post-reply claim & outcome verification |
 | `OPENCODE_NO_OUTCOME_REVIEW=1` | LLM outcome reviewer (keeps deterministic file checks on) |
 | `OPENCODE_NO_ANSWER_CHECK=1` | Post-idle dead-link & unrun-test checker |
@@ -473,7 +480,7 @@ Re-running `./install.sh` (Linux) or `windows\install.bat` (Windows) is the supp
 
 `ladders.json` (your live model rankings, including paid / `google-ai-plan` routes) and `memory-calibration.json` (your calibrated embedding model) are runtime state: an existing copy is kept, the bundle only adds keys it is missing, and retired models are removed from the ladders.
 
-`opencode.json` is re-rendered from `opencode.json.template` and then merged with your previous file: your default `model` / `small_model` (for example `google-ai-plan/gemini-4-neon`), theme, keybinds, `plugins`, MCP servers, title/compaction agents and your own providers and models are kept. When defaults need alignment, `deploy_bundle.py` resolves models dynamically from `ladders.json`, configured env keys, `zenith-config.json`, `.cooldown_state.json`, and `state/subscription.json` (skipping capped `opencode/*-free` when OpenCode Go is active). Retired models (`nemotron-3-ultra-550b-a55b`, `ddgw/*`) are dropped from the merge, and legacy flat-int `browse` MCP timeouts are auto-upgraded to the canonical object form `{"startup": 60000, "catalog": 60000, "execution": 600000}`. Scripts in `bin/` and `scripts/` are made executable.
+`opencode.json` is re-rendered from `opencode.json.template` and then merged with your previous file: your manually pinned default `model` / `small_model` (for example `google-ai-plan/gemini-4-neon`), theme, keybinds, `plugins`, MCP servers, title/compaction agents and your own providers and models are kept. When defaults need alignment, `deploy_bundle.py` resolves models dynamically from `ladders.json`, configured env keys, `zenith-config.json` (including **`paid-first`** when configured), `.cooldown_state.json`, and `state/subscription.json` (skipping capped `opencode/*-free` when OpenCode Go is active). Legacy `.env.example` override blocks (`OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_PLAYBOOKS=1`, `6`/`6` pruning) are automatically commented out by `migrate_legacy_env_defaults` while preserving your API keys and `0600` permissions. Retired models (`nemotron-3-ultra-550b-a55b`, `step-5-preview`, `laguna-xs-2.1`, `ddgw/*`) are dropped from the merge, and legacy flat-int `browse` MCP timeouts are auto-upgraded to the canonical object form `{"startup": 60000, "catalog": 60000, "execution": 600000}`. Scripts in `bin/` and `scripts/` are made executable.
 
 ### Deleted-CWD Crash Guard (`uv_cwd`)
 Launching OpenCode from a shell whose working directory was deleted causes Node/libuv `uv_cwd` crashes. Both installers protect against this automatically:
@@ -486,10 +493,13 @@ Launching OpenCode from a shell whose working directory was deleted causes Node/
 | Detected | Enabled provider |
 | :--- | :--- |
 | `OMNIROUTE_API_KEY` in the environment / `free-models.env`, or a local `~/.omniroute` folder | `omniroute` |
-| `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `EXPLABS_API_KEY` | `openrouter`, `nvidia`, `explabs` |
+| `OPENROUTER_API_KEY`, `NVIDIA_API_KEY` | `openrouter`, `nvidia` |
+| `EXPLABS_API_KEY` *(opt-in only; skipped if `.cooldown_state.json` records `402 card_required`)* | `explabs` |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `GROQ_API_KEY`, `XAI_API_KEY` | `openai`, `anthropic`, `google`, `groq`, `xai` |
 | A custom provider block or default model in `opencode.json` (e.g. `google-ai-plan/…`), an entry in `auth.json`, or an active credential in `opencode.db` | that provider ID |
 
+- **Default zero-card baseline:** `zenith-config.example.json` enables only `["opencode", "nvidia"]` by default; `explabs` is never enabled unless you explicitly provide `EXPLABS_API_KEY`.
+- **Routing profiles (`routingProfile`):** Choose `free-only`, `subscription-saver` *(default)*, `balanced`, `maximum-quality`, **`paid-first`** (leads `default`, `subagent`, `chore`, and `fallback` with your configured `paidModels` / `goModels` / `goEconomy`, preserves manual pins outside auto-managed ladders, and fails over automatically to free ladders on cooldown/quota), or `custom`.
 - **Fresh install or untouched file** (still equal to `zenith-config.example.json`): every detected provider is added.
 - **Customized file** (you changed `routingProfile`, `providers`, models, or added `goModels`): nothing is rewritten; only a provider whose key you typed during that install run is appended.
 - Placeholder keys such as `sk-your-…` are ignored.
@@ -499,6 +509,6 @@ Launching OpenCode from a shell whose working directory was deleted causes Node/
 
 ### Windows Notes
 - Shims live in `%USERPROFILE%\.config\opencode\bin` (added to your user PATH): `opencode.cmd` / `opencode2.cmd` (with deleted-CWD `uv_cwd` crash guard + `free-models.env` loader), `zenith-dream|loop|race|evolve|swarm.cmd`, and one `.cmd` per `config/bin` tool (Python tools run with your Python; bash tools through Git Bash).
-- `windows\install.ps1` (100% PowerShell 5.1 compatible) configures the `browse` MCP server with the canonical object timeout `@{ startup = 60000; catalog = 60000; execution = 600000 }` and strips retired models from `omniroute-combos.json` via `Test-RetiredModel`.
+- `windows\install.ps1` (100% PowerShell 5.1 compatible) configures the `browse` MCP server with the canonical object timeout `@{ startup = 60000; catalog = 60000; execution = 600000 }`, strips retired models (`nemotron-3-ultra-550b-a55b`, `step-5-preview`, `laguna-xs-2.1`, `ddgw/*`) from `omniroute-combos.json` via `Test-RetiredModel`, runs direct-provider key setup + `deploy_bundle.py --sync-providers --align-models` even when **`-NoOmniRoute`** is passed on low-spec laptops, and clears stale legacy Windows User env overrides (`OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_PLAYBOOKS=1`, `OPENCODE_PRUNE_KEEP=6`, `OPENCODE_PRUNE_CHUNK=6`, `OPENCODE_SILENT_EVERY=7`) when migrating legacy defaults.
 - Scheduled tasks replace the Linux timers: **OpenCode Model Lab** (daily 04:00), **OpenCode Dream** (every 6 h), **OpenCode Evolve** (Sunday 05:00).
 - `windows\uninstall.bat -y` (or `ZENITH_YES=1`) answers yes to every prompt and also removes the `bin` folder from your PATH.

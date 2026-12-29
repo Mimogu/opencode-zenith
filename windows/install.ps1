@@ -37,6 +37,7 @@ try { Set-ExecutionPolicy -ExecutionPolicy Bypass -Scope Process -Force -ErrorAc
 # use -ErrorAction Stop explicitly and every native call checks $LASTEXITCODE.
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
+$env:PYTHONIOENCODING = 'utf-8'
 $Here = if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) { (Get-Location).ProviderPath } else { $PSScriptRoot }
 if ([string]::IsNullOrWhiteSpace($Here)) { $Here = $env:TEMP }
 
@@ -172,6 +173,51 @@ function Get-NpmRoot {
 function Set-UserEnv([string]$name, [string]$value) {
     [Environment]::SetEnvironmentVariable($name, $value, 'User')
     Set-Item -Path "Env:$name" -Value $value
+}
+$LegacyZenithEnvDefaults = @{
+    'OPENCODE_NO_SKILL_ROUTER' = '1'
+    'OPENCODE_NO_PLAYBOOKS'    = '1'
+    'OPENCODE_PRUNE_KEEP'      = '6'
+    'OPENCODE_PRUNE_CHUNK'     = '6'
+    'OPENCODE_SILENT_EVERY'    = '7'
+}
+function Test-LegacyZenithUserEnv {
+    foreach ($reqKey in @('OPENCODE_NO_SKILL_ROUTER', 'OPENCODE_NO_PLAYBOOKS', 'OPENCODE_PRUNE_KEEP', 'OPENCODE_PRUNE_CHUNK')) {
+        $curVal = [Environment]::GetEnvironmentVariable($reqKey, 'User')
+        if ($curVal -ne $LegacyZenithEnvDefaults[$reqKey]) { return $false }
+    }
+    $silentVal = [Environment]::GetEnvironmentVariable('OPENCODE_SILENT_EVERY', 'User')
+    if (-not [string]::IsNullOrEmpty($silentVal) -and $silentVal -ne $LegacyZenithEnvDefaults['OPENCODE_SILENT_EVERY']) {
+        return $false
+    }
+    return $true
+}
+function Clear-LegacyZenithUserEnv([bool]$ForceFromFileMigration = $false) {
+    if (-not $ForceFromFileMigration -and -not (Test-LegacyZenithUserEnv)) { return }
+    $cleared = @()
+    foreach ($k in @('OPENCODE_NO_SKILL_ROUTER', 'OPENCODE_NO_PLAYBOOKS', 'OPENCODE_PRUNE_KEEP', 'OPENCODE_PRUNE_CHUNK', 'OPENCODE_SILENT_EVERY')) {
+        $expected = $LegacyZenithEnvDefaults[$k]
+        $uVal = [Environment]::GetEnvironmentVariable($k, 'User')
+        if ($uVal -eq $expected) {
+            [Environment]::SetEnvironmentVariable($k, $null, 'User')
+            $cleared += $k
+        }
+        $pItem = Get-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+        if ($pItem -and $pItem.Value -eq $expected) {
+            Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue
+        }
+    }
+    if ($cleared.Count -gt 0) {
+        Ok ("cleared legacy Zenith User env overrides: " + ($cleared -join ', '))
+    }
+}
+function Format-EnvVal([string]$val) {
+    $clean = ($val -replace "[\r\n]", '').Trim()
+    if ($clean -match '[\s#"''`]') {
+        $escaped = $clean.Replace('\', '\\').Replace('"', '\"')
+        return "`"$escaped`""
+    }
+    return $clean
 }
 function Add-UserPath([string]$dir, [switch]$Prepend) {
     $u = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -583,9 +629,13 @@ shell.Run Trim(cmd), 0, False
             Set-Item -Path "Env:$uKey" -Value $uVal
         }
     }
+    Clear-LegacyZenithUserEnv $false
     $initSyncArgs = @((Join-Path $ConfigDir 'deploy_bundle.py'), '--sync-providers', $ConfigDir, '--align-models')
     if ($freshZenithCfg) { $initSyncArgs += '--fresh-zenith-config' }
-    & $Python @initSyncArgs
+    $initSyncOut = @(& $Python @initSyncArgs 2>&1)
+    foreach ($sLine in $initSyncOut) { if ($sLine) { Write-Host $sLine } }
+    $initMigrated = [bool]($initSyncOut | Where-Object { ([string]$_) -match 'Migrated legacy template flags' })
+    Clear-LegacyZenithUserEnv $initMigrated
 } catch { Fail "could not copy the config into ${ConfigDir}: $($_.Exception.Message)" }
 $pathsJson = @{
     config = $ConfigDir; data = $DataDir; log = $LogDir
@@ -737,109 +787,114 @@ if (-not $NoOmniRoute) {
         }
         $pw1 = $null; $pw2 = $null
     }
+} else {
+    Step 'Direct provider API keys (-NoOmniRoute)'
+}
 
-    # Detect existing keys from free-models.env or user environment
-    $envFile = Join-Path $ConfigDir 'free-models.env'
-    $envExample = Join-Path (Split-Path $ConfigSrc) '.env.example'
-    if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {
-        Copy-Item -LiteralPath $envExample -Destination $envFile -ErrorAction SilentlyContinue
-    }
-    $envMap = @{}
-    if (Test-Path $envFile) {
-        foreach ($line in (Get-Content $envFile)) {
-            if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
-                $val = $Matches[2].Trim()
-                if ($val -match '^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$') { $val = $Matches[1] }
-                elseif ($val -match "^'([^']*)'(?:\s+#.*)?$") { $val = $Matches[1] }
-                else { $val = ($val -replace '\s+#.*$', '').Trim() }
-                if ($val -and -not $val.StartsWith('sk-your-') -and -not $val.StartsWith('nvapi-your-') -and -not $val.StartsWith('omni-your-') -and -not $val.StartsWith('your-') -and -not $val.StartsWith('<')) {
-                    $envMap[$Matches[1]] = $val
-                }
+# Detect existing keys from free-models.env or user environment (runs with or without OmniRoute)
+$envFile = Join-Path $ConfigDir 'free-models.env'
+$envExample = Join-Path (Split-Path $ConfigSrc) '.env.example'
+if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {
+    Copy-Item -LiteralPath $envExample -Destination $envFile -ErrorAction SilentlyContinue
+}
+$envMap = @{}
+if (Test-Path $envFile) {
+    foreach ($line in (Get-Content $envFile)) {
+        if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
+            $val = $Matches[2].Trim()
+            if ($val -match '^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$') { $val = $Matches[1] }
+            elseif ($val -match "^'([^']*)'(?:\s+#.*)?$") { $val = $Matches[1] }
+            else { $val = ($val -replace '\s+#.*$', '').Trim() }
+            if ($val -and -not $val.StartsWith('sk-your-') -and -not $val.StartsWith('nvapi-your-') -and -not $val.StartsWith('omni-your-') -and -not $val.StartsWith('your-') -and -not $val.StartsWith('<')) {
+                $envMap[$Matches[1]] = $val
             }
         }
     }
-    $addedProviders = @()
+}
+$addedProviders = @()
 
-    function Mask-Key($k) {
-        if (-not $k -or $k.Length -le 8) { return '***' }
-        return ($k.Substring(0, [Math]::Min(6, $k.Length)) + '...' + $k.Substring($k.Length - [Math]::Min(4, $k.Length)))
-    }
+function Mask-Key($k) {
+    if (-not $k -or $k.Length -le 8) { return '***' }
+    return ($k.Substring(0, [Math]::Min(6, $k.Length)) + '...' + $k.Substring($k.Length - [Math]::Min(4, $k.Length)))
+}
 
-    $existingNv = [Environment]::GetEnvironmentVariable('NVIDIA_API_KEY', 'User')
-    if (-not $existingNv -and $envMap.ContainsKey('NVIDIA_API_KEY')) {
-        $existingNv = $envMap['NVIDIA_API_KEY']
-        Set-UserEnv 'NVIDIA_API_KEY' $existingNv
-    }
-    Write-Host ''
-    if ($existingNv) {
-        $m = Mask-Key $existingNv
-        Info "Existing NVIDIA_API_KEY detected ($m)."
-        $nvKey = Read-Secret 'NVIDIA API key (Enter = keep current key)'
-        if ($nvKey) {
-            $existingNv = $nvKey
-            Set-UserEnv 'NVIDIA_API_KEY' $nvKey
-            $env:NVIDIA_API_KEY = $nvKey
-            $addedProviders += 'nvidia'
-            Ok 'NVIDIA_API_KEY updated for OpenCode'
-        } else {
-            Ok 'Current NVIDIA_API_KEY preserved'
-        }
-        $nvKey = $null
+$existingNv = [Environment]::GetEnvironmentVariable('NVIDIA_API_KEY', 'User')
+if (-not $existingNv -and $envMap.ContainsKey('NVIDIA_API_KEY')) {
+    $existingNv = $envMap['NVIDIA_API_KEY']
+    Set-UserEnv 'NVIDIA_API_KEY' $existingNv
+}
+Write-Host ''
+if ($existingNv) {
+    $m = Mask-Key $existingNv
+    Info "Existing NVIDIA_API_KEY detected ($m)."
+    $nvKey = Read-Secret 'NVIDIA API key (Enter = keep current key)'
+    if ($nvKey) {
+        $existingNv = $nvKey
+        Set-UserEnv 'NVIDIA_API_KEY' $nvKey
+        $env:NVIDIA_API_KEY = $nvKey
+        $addedProviders += 'nvidia'
+        Ok 'NVIDIA_API_KEY updated for OpenCode'
     } else {
-        Info 'NVIDIA NIM powers the flagship Nemotron 3.5 Super VL model (free tier).'
-        Info 'Create a free key at https://build.nvidia.com, or press Enter to skip.'
-        $nvKey = Read-Secret 'NVIDIA API key (Enter = skip)'
-        if ($nvKey) {
-            $existingNv = $nvKey
-            Set-UserEnv 'NVIDIA_API_KEY' $nvKey
-            $env:NVIDIA_API_KEY = $nvKey
-            $addedProviders += 'nvidia'
-            Ok 'NVIDIA_API_KEY saved for OpenCode'
-        } else { Info 'skipped NVIDIA (existing settings preserved)' }
-        $nvKey = $null
+        Ok 'Current NVIDIA_API_KEY preserved'
     }
-    if ($existingNv) {
-        Omni setup --non-interactive --add-provider --provider nvidia --provider-name 'NVIDIA NIM' --api-key $existingNv 2>$null | Out-Null
-    }
+    $nvKey = $null
+} else {
+    Info 'NVIDIA NIM powers the flagship Nemotron 3.5 Super VL model (free tier).'
+    Info 'Create a free key at https://build.nvidia.com, or press Enter to skip.'
+    $nvKey = Read-Secret 'NVIDIA API key (Enter = skip)'
+    if ($nvKey) {
+        $existingNv = $nvKey
+        Set-UserEnv 'NVIDIA_API_KEY' $nvKey
+        $env:NVIDIA_API_KEY = $nvKey
+        $addedProviders += 'nvidia'
+        Ok 'NVIDIA_API_KEY saved for OpenCode'
+    } else { Info 'skipped NVIDIA (existing settings preserved)' }
+    $nvKey = $null
+}
+if (-not $NoOmniRoute -and $existingNv) {
+    Omni setup --non-interactive --add-provider --provider nvidia --provider-name 'NVIDIA NIM' --api-key $existingNv 2>$null | Out-Null
+}
 
-    $existingOr = [Environment]::GetEnvironmentVariable('OPENROUTER_API_KEY', 'User')
-    if (-not $existingOr -and $envMap.ContainsKey('OPENROUTER_API_KEY')) {
-        $existingOr = $envMap['OPENROUTER_API_KEY']
-        Set-UserEnv 'OPENROUTER_API_KEY' $existingOr
-    }
-    Write-Host ''
-    if ($existingOr) {
-        $m = Mask-Key $existingOr
-        Info "Existing OPENROUTER_API_KEY detected ($m)."
-        $orKey = Read-Secret 'OpenRouter API key (Enter = keep current key)'
-        if ($orKey) {
-            $existingOr = $orKey
-            Set-UserEnv 'OPENROUTER_API_KEY' $orKey
-            $env:OPENROUTER_API_KEY = $orKey
-            $addedProviders += 'openrouter'
-            Ok 'OPENROUTER_API_KEY updated for OpenCode'
-        } else {
-            Ok 'Current OPENROUTER_API_KEY preserved'
-        }
-        $orKey = $null
+$existingOr = [Environment]::GetEnvironmentVariable('OPENROUTER_API_KEY', 'User')
+if (-not $existingOr -and $envMap.ContainsKey('OPENROUTER_API_KEY')) {
+    $existingOr = $envMap['OPENROUTER_API_KEY']
+    Set-UserEnv 'OPENROUTER_API_KEY' $existingOr
+}
+Write-Host ''
+if ($existingOr) {
+    $m = Mask-Key $existingOr
+    Info "Existing OPENROUTER_API_KEY detected ($m)."
+    $orKey = Read-Secret 'OpenRouter API key (Enter = keep current key)'
+    if ($orKey) {
+        $existingOr = $orKey
+        Set-UserEnv 'OPENROUTER_API_KEY' $orKey
+        $env:OPENROUTER_API_KEY = $orKey
+        $addedProviders += 'openrouter'
+        Ok 'OPENROUTER_API_KEY updated for OpenCode'
     } else {
-        Info 'OpenRouter gives free fallback models when the OpenCode free allowance runs out.'
-        Info 'Create a free key at https://openrouter.ai/keys, or press Enter to skip.'
-        $orKey = Read-Secret 'OpenRouter API key (Enter = skip)'
-        if ($orKey) {
-            $existingOr = $orKey
-            Set-UserEnv 'OPENROUTER_API_KEY' $orKey
-            $env:OPENROUTER_API_KEY = $orKey
-            $addedProviders += 'openrouter'
-            Ok 'OPENROUTER_API_KEY saved for OpenCode'
-        } else { Info 'skipped OpenRouter (existing settings preserved)' }
-        $orKey = $null
+        Ok 'Current OPENROUTER_API_KEY preserved'
     }
-    if ($existingOr) {
-        Omni setup --non-interactive --add-provider --provider openrouter --provider-name OpenRouter --api-key $existingOr --test-provider
-        if ($LASTEXITCODE -eq 0) { Ok 'OpenRouter connected to OmniRoute' } else { Warn 'could not add OpenRouter to OmniRoute; add it in the dashboard' }
-    }
+    $orKey = $null
+} else {
+    Info 'OpenRouter gives free fallback models when the OpenCode free allowance runs out.'
+    Info 'Create a free key at https://openrouter.ai/keys, or press Enter to skip.'
+    $orKey = Read-Secret 'OpenRouter API key (Enter = skip)'
+    if ($orKey) {
+        $existingOr = $orKey
+        Set-UserEnv 'OPENROUTER_API_KEY' $orKey
+        $env:OPENROUTER_API_KEY = $orKey
+        $addedProviders += 'openrouter'
+        Ok 'OPENROUTER_API_KEY saved for OpenCode'
+    } else { Info 'skipped OpenRouter (existing settings preserved)' }
+    $orKey = $null
+}
+if (-not $NoOmniRoute -and $existingOr) {
+    Omni setup --non-interactive --add-provider --provider openrouter --provider-name OpenRouter --api-key $existingOr --test-provider
+    if ($LASTEXITCODE -eq 0) { Ok 'OpenRouter connected to OmniRoute' } else { Warn 'could not add OpenRouter to OmniRoute; add it in the dashboard' }
+}
 
+$existingOmni = $null
+if (-not $NoOmniRoute) {
     $existingOmni = [Environment]::GetEnvironmentVariable('OMNIROUTE_API_KEY', 'User')
     if (-not $existingOmni -and $envMap.ContainsKey('OMNIROUTE_API_KEY')) {
         $existingOmni = $envMap['OMNIROUTE_API_KEY']
@@ -932,39 +987,43 @@ if (-not $NoOmniRoute) {
             }
         } else { Info 'skipped (requires OMNIROUTE_API_KEY)' }
     } else { Info 'skipped (no combos file)' }
+}
 
-    $envFile = Join-Path $ConfigDir 'free-models.env'
-    $envLines = @()
-    if (Test-Path $envFile) { $envLines = @(Get-Content $envFile) }
-    foreach ($pair in @(
-        @{ K = 'NVIDIA_API_KEY'; V = $existingNv },
-        @{ K = 'OPENROUTER_API_KEY'; V = $existingOr },
-        @{ K = 'OMNIROUTE_API_KEY'; V = $existingOmni }
-    )) {
-        if ($pair.V) {
-            $env:Path = $env:Path
-            Set-Item -Path "Env:$($pair.K)" -Value $pair.V
-            $found = $false
-            for ($i = 0; $i -lt $envLines.Count; $i++) {
-                if ($envLines[$i] -match "^\s*(?:export\s+)?$($pair.K)\s*=") {
-                    $envLines[$i] = "$($pair.K)=$($pair.V)"
-                    $found = $true
-                    break
-                }
-            }
-            if (-not $found) {
-                $envLines += "$($pair.K)=$($pair.V)"
+$envLines = @()
+if (Test-Path $envFile) { $envLines = @(Get-Content $envFile) }
+foreach ($pair in @(
+    @{ K = 'NVIDIA_API_KEY'; V = $existingNv },
+    @{ K = 'OPENROUTER_API_KEY'; V = $existingOr },
+    @{ K = 'OMNIROUTE_API_KEY'; V = $existingOmni }
+)) {
+    if ($pair.V) {
+        $env:Path = $env:Path
+        Set-Item -Path "Env:$($pair.K)" -Value $pair.V
+        $formattedVal = Format-EnvVal $pair.V
+        $found = $false
+        for ($i = 0; $i -lt $envLines.Count; $i++) {
+            if ($envLines[$i] -match "^\s*(?:export\s+)?$($pair.K)\s*=") {
+                $envLines[$i] = "$($pair.K)=$formattedVal"
+                $found = $true
+                break
             }
         }
+        if (-not $found) {
+            $envLines += "$($pair.K)=$formattedVal"
+        }
     }
-    if ($envLines.Count -gt 0) {
-        [IO.File]::WriteAllText($envFile, ($envLines -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
-    }
-    $finalSyncArgs = @((Join-Path $ConfigDir 'deploy_bundle.py'), '--sync-providers', $ConfigDir, '--align-models', '--reconcile-combos')
-    if ($freshZenithCfg) { $finalSyncArgs += '--fresh-zenith-config' }
-    if ($addedProviders.Count -gt 0) { $finalSyncArgs += @('--added-providers', ($addedProviders -join ',')) }
-    & $Python @finalSyncArgs
 }
+if ($envLines.Count -gt 0) {
+    [IO.File]::WriteAllText($envFile, ($envLines -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
+}
+$finalSyncArgs = @((Join-Path $ConfigDir 'deploy_bundle.py'), '--sync-providers', $ConfigDir, '--align-models')
+if (-not $NoOmniRoute) { $finalSyncArgs += '--reconcile-combos' }
+if ($freshZenithCfg) { $finalSyncArgs += '--fresh-zenith-config' }
+if ($addedProviders.Count -gt 0) { $finalSyncArgs += @('--added-providers', ($addedProviders -join ',')) }
+$finalSyncOut = @(& $Python @finalSyncArgs 2>&1)
+foreach ($sLine in $finalSyncOut) { if ($sLine) { Write-Host $sLine } }
+$finalMigrated = [bool]($finalSyncOut | Where-Object { ([string]$_) -match 'Migrated legacy template flags' })
+Clear-LegacyZenithUserEnv $finalMigrated
 
 # ----------------------------------------------------------------- local embedding
 Step 'Checking local embedding AI (Ollama)'

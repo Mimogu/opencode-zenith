@@ -1534,6 +1534,12 @@ def align_opencode_models(
 
 
 def _cli(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            with contextlib.suppress(OSError, ValueError):
+                reconf(errors="replace")
+
     if len(argv) == 2 and not argv[1].startswith("-"):
         copy_bundle(ROOT, Path(argv[1]))
         return 0

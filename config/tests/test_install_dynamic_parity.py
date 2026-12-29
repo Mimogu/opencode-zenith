@@ -495,6 +495,101 @@ class WindowsInstallParityTest(unittest.TestCase):
             self.assertNotIn("??", line, f"PS7-only null-coalescing operator `??` on line {lineno}")
             self.assertNotIn("?.", line, f"PS7-only null-conditional operator `?.` on line {lineno}")
 
+    def test_no_omniroute_still_runs_provider_sync_env_migration_and_clears_legacy_user_env(self):
+        # 1) Final deploy_bundle.py --sync-providers --align-models runs OUTSIDE `if (-not $NoOmniRoute)`
+        #    while `--reconcile-combos` and `Omni setup` stay guarded by `-not $NoOmniRoute`.
+        self.assertIn("Step 'Direct provider API keys (-NoOmniRoute)'", self.text)
+        self.assertIn("if (-not $NoOmniRoute -and $existingNv)", self.text)
+        self.assertIn("if (-not $NoOmniRoute -and $existingOr)", self.text)
+        self.assertIn("if (-not $NoOmniRoute) { $finalSyncArgs += '--reconcile-combos' }", self.text)
+
+        # Ensure `$finalSyncArgs` is at top-level block depth (brace depth 0, not nested inside `if (-not $NoOmniRoute)`)
+        depth = 0
+        final_sync_depths: list[int] = []
+        in_here_str = False
+        for line in self.text.splitlines():
+            stripped = line.strip()
+            if in_here_str:
+                if line in ("'@", '"@'):
+                    in_here_str = False
+                continue
+            if stripped.endswith(("@'", '@"')):
+                in_here_str = True
+                continue
+            if stripped.startswith("#"):
+                continue
+            # Strip simple single/double quoted literals before counting structural braces
+            scrubbed = re.sub(r"'[^']*'|\"(?:[^\"`]|`.)*\"", "", stripped)
+            scrubbed = re.sub(r"#.*$", "", scrubbed)
+            if "$finalSyncArgs =" in stripped:
+                final_sync_depths.append(depth)
+            depth += scrubbed.count("{") - scrubbed.count("}")
+        self.assertEqual(depth, 0, f"Unbalanced braces in windows/install.ps1: net depth={depth}")
+        self.assertEqual(final_sync_depths, [0], f"$finalSyncArgs must be top-level (depth 0), got {final_sync_depths}")
+
+        # 2) Legacy Windows User & Process env overrides are cleared on migration
+        for legacy_key in (
+            "OPENCODE_NO_SKILL_ROUTER",
+            "OPENCODE_NO_PLAYBOOKS",
+            "OPENCODE_PRUNE_KEEP",
+            "OPENCODE_PRUNE_CHUNK",
+            "OPENCODE_SILENT_EVERY",
+        ):
+            self.assertIn(f"'{legacy_key}'", self.text)
+        self.assertIn("Clear-LegacyZenithUserEnv", self.text)
+        self.assertIn("[Environment]::SetEnvironmentVariable($k, $null, 'User')", self.text)
+        self.assertIn('Remove-Item -Path "Env:$k"', self.text)
+
+    def test_deploy_bundle_sync_providers_survives_windows_cp1252_pipe_encoding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "cfg"
+            cfg.mkdir()
+            shutil.copy2(CFG / "zenith-config.example.json", cfg / "zenith-config.example.json")
+            shutil.copy2(CFG / "ladders.json", cfg / "ladders.json")
+            shutil.copy2(CFG / "opencode.json.template", cfg / "opencode.json.template")
+            deploy_bundle.render_and_merge_opencode_json(cfg, windows=True, check_mcp_commands=False)
+            (cfg / "free-models.env").write_text(
+                "NVIDIA_API_KEY=nvapi-win-lowspec-12345\n"
+                "OPENROUTER_API_KEY=sk-or-win-lowspec-67890\n"
+                "OPENCODE_NO_SKILL_ROUTER=1\n"
+                "OPENCODE_NO_PLAYBOOKS=1\n"
+                "OPENCODE_PRUNE_KEEP=6\n"
+                "OPENCODE_PRUNE_CHUNK=6\n"
+                "OPENCODE_SILENT_EVERY=7\n",
+                encoding="utf-8",
+            )
+            clean_base_env = {
+                k: v
+                for k, v in os.environ.items()
+                if not k.endswith(("_API_KEY", "_TOKEN", "_KEY")) and k != "XDG_DATA_HOME"
+            }
+            env = {
+                **clean_base_env,
+                "PYTHONIOENCODING": "cp1252",
+                "HOME": str(Path(tmp) / "home"),
+                "USERPROFILE": str(Path(tmp) / "home"),
+            }
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    str(CFG / "deploy_bundle.py"),
+                    "--sync-providers",
+                    str(cfg),
+                    "--align-models",
+                    "--fresh-zenith-config",
+                ],
+                env=env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr.decode("cp1252", errors="replace"))
+            migrated_env = (cfg / "free-models.env").read_text(encoding="utf-8")
+            self.assertIn("# OPENCODE_NO_SKILL_ROUTER=1", migrated_env)
+            zcfg = json.loads((cfg / "zenith-config.json").read_text(encoding="utf-8"))
+            self.assertIn("nvidia", zcfg["providers"])
+            self.assertIn("openrouter", zcfg["providers"])
+            self.assertNotIn("explabs", zcfg["providers"])
+
 
 if __name__ == "__main__":
     unittest.main()

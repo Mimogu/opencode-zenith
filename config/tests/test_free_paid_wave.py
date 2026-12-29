@@ -817,6 +817,141 @@ class SwarmTextExtractionConcurrencyAndOutGuardTest(unittest.TestCase):
             self.assertIn("openai/gpt-6.3-astra", workers_go_out)
             self.assertTrue(all(not m.startswith("opencode-go/") for m in workers_go_out))
 
+            # 4) Both --force and --overwrite CLI flags parse to overwrite=True and overwrite --out when requested
+            parser = zenith_swarm.build_arg_parser()
+            parsed_force = parser.parse_args(["research", "--topic", "Video models", "--out", str(out_file), "--force"])
+            self.assertTrue(parsed_force.overwrite)
+            parsed_overwrite = parser.parse_args(["research", "--topic", "Video models", "--out", str(out_file), "--overwrite"])
+            self.assertTrue(parsed_overwrite.overwrite)
+            res_force = zenith_swarm.run_research(
+                "Compare video models forced",
+                angles=["Angle A", "Angle B"],
+                model="nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+                out_path=out_file,
+                overwrite=parsed_force.overwrite,
+                save_to_vault=False,
+                db_path=root / "force_board.db",
+                work_dir=root,
+                worker_fn=fake_worker_fn,
+                synthesizer_fn=lambda *a, **kw: subprocess.CompletedProcess(
+                    args=["opencode"],
+                    returncode=0,
+                    stdout=json.dumps({"type": "text", "part": {"type": "text", "text": "# Forced Replacement Report"}}),
+                    stderr="",
+                ),
+            )
+            self.assertIsNone(res_force["out_protected"])
+            self.assertEqual(Path(res_force["out"]).resolve(), out_file.resolve())
+            self.assertIn("Forced Replacement Report", out_file.read_text(encoding="utf-8"))
+
+
+class OcStatusOmnirouteProbeTest(unittest.TestCase):
+    def test_probe_omniroute_5_to_6s_timeout_health_fallback_and_fast_fail_on_refused_or_401(self):
+        import inspect
+        import urllib.error
+        import urllib.request
+
+        sig = inspect.signature(oc_status.probe_omniroute)
+        default_timeout = sig.parameters["timeout"].default
+        self.assertGreaterEqual(default_timeout, 5.0)
+        self.assertLessEqual(default_timeout, 6.0)
+
+        class FakeResp:
+            def __init__(self, status: int = 200):
+                self.status = status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        # 1) Normal healthy `/v1/models` succeeds on first call with 5-6s timeout and Bearer token
+        seen_calls: list[tuple[str, float, str | None]] = []
+
+        def ok_first(req, timeout=0):
+            seen_calls.append((req.full_url, float(timeout), req.get_header("Authorization")))
+            return FakeResp(200)
+
+        with (
+            mock.patch.object(oclib, "env_secret", return_value="omni-secret-token"),
+            mock.patch.object(urllib.request, "urlopen", side_effect=ok_first),
+        ):
+            self.assertTrue(oc_status.probe_omniroute("http://127.0.0.1:20128/v1"))
+        self.assertEqual(len(seen_calls), 1)
+        self.assertEqual(seen_calls[0][0], "http://127.0.0.1:20128/v1/models")
+        self.assertGreaterEqual(seen_calls[0][1], 5.0)
+        self.assertLessEqual(seen_calls[0][1], 6.0)
+        self.assertEqual(seen_calls[0][2], "Bearer omni-secret-token")
+
+        # 2) Heavy CPU load: `/v1/models` times out once -> lightweight `/api/health` fallback succeeds!
+        load_calls: list[str] = []
+
+        def timeout_then_api_health(req, timeout=0):
+            load_calls.append(req.full_url)
+            if req.full_url.endswith("/v1/models"):
+                raise urllib.error.URLError(TimeoutError("timed out"))
+            if req.full_url.endswith("/api/health"):
+                return FakeResp(200)
+            raise AssertionError(f"unexpected url: {req.full_url}")
+
+        with (
+            mock.patch.object(oclib, "env_secret", return_value="omni-secret-token"),
+            mock.patch.object(urllib.request, "urlopen", side_effect=timeout_then_api_health),
+        ):
+            self.assertTrue(oc_status.probe_omniroute("http://127.0.0.1:20128/v1"))
+        self.assertEqual(
+            load_calls,
+            ["http://127.0.0.1:20128/v1/models", "http://127.0.0.1:20128/api/health"],
+        )
+
+        # 3) Custom gateway where `/v1/models` times out once, `/api/health` is 404, `/health` is 404,
+        #    and quick `/v1/models` retry succeeds -> reports healthy!
+        retry_calls: list[str] = []
+
+        def timeout_then_models_retry(req, timeout=0):
+            retry_calls.append(req.full_url)
+            if len(retry_calls) == 1:
+                raise TimeoutError("timed out")
+            if req.full_url.endswith(("/api/health", "/health")):
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", hdrs=None, fp=None)  # type: ignore[arg-type]
+            return FakeResp(200)
+
+        with (
+            mock.patch.object(oclib, "env_secret", return_value=""),
+            mock.patch.object(urllib.request, "urlopen", side_effect=timeout_then_models_retry),
+        ):
+            self.assertTrue(oc_status.probe_omniroute("http://127.0.0.1:20128/v1"))
+        self.assertEqual(len(retry_calls), 4)
+
+        # 4) Stopped service (`ECONNREFUSED`) fails fast in 1 call with zero fallback retries
+        refused_calls: list[str] = []
+
+        def conn_refused(req, timeout=0):
+            refused_calls.append(req.full_url)
+            raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+        with (
+            mock.patch.object(oclib, "env_secret", return_value=""),
+            mock.patch.object(urllib.request, "urlopen", side_effect=conn_refused),
+        ):
+            self.assertFalse(oc_status.probe_omniroute("http://127.0.0.1:20128/v1"))
+        self.assertEqual(len(refused_calls), 1)
+
+        # 5) Auth failure (`HTTP 401`) on `/v1/models` is NOT masked by unauthenticated `/api/health`
+        auth_calls: list[str] = []
+
+        def auth_401(req, timeout=0):
+            auth_calls.append(req.full_url)
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", hdrs=None, fp=None)  # type: ignore[arg-type]
+
+        with (
+            mock.patch.object(oclib, "env_secret", return_value="bad-key"),
+            mock.patch.object(urllib.request, "urlopen", side_effect=auth_401),
+        ):
+            self.assertFalse(oc_status.probe_omniroute("http://127.0.0.1:20128/v1"))
+        self.assertEqual(len(auth_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

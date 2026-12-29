@@ -739,19 +739,28 @@ import oclib
 oclib.LEDGER_PATH = ledger
 updates = json.loads(sys.argv[3])
 with oclib._locked(ledger):
-    state = oclib.load_json(ledger, {}) or {}
-    oclib._prune_ledger_dict(state)
+    raw_state = oclib.load_json(ledger, {}) or {}
+    state = dict(raw_state)
+    changed = bool(oclib._prune_ledger_dict(state))
     for model, entry in updates.items():
         cur = state.get(model) if isinstance(state.get(model), dict) else {}
+        cur_until = float(cur.get("cooldown_until", 0) or 0)
+        ent_until = float(entry.get("cooldown_until", 0) or 0)
+        cur_fail = int(cur.get("failures", 0) or 0)
+        ent_fail = int(entry.get("failures", 1) or 1)
+        if cur and cur.get("status") == "cooling_down" and cur_until >= ent_until and cur_fail >= ent_fail:
+            continue
         merged = dict(cur)
-        merged["failures"] = max(int(cur.get("failures", 0) or 0), int(entry.get("failures", 1) or 1))
+        merged["failures"] = max(cur_fail, ent_fail)
         merged["backoff"] = max(int(cur.get("backoff", 0) or 0), int(entry.get("backoff", 60) or 60))
-        merged["cooldown_until"] = max(float(cur.get("cooldown_until", 0) or 0), float(entry.get("cooldown_until", 0) or 0))
+        merged["cooldown_until"] = max(cur_until, ent_until)
         merged["status"] = "cooling_down"
-        merged["last_error"] = entry.get("last_error") or cur.get("last_error") or "Request failed"
-        merged["updated_at"] = entry.get("updated_at") or cur.get("updated_at") or ""
+        merged["last_error"] = (entry.get("last_error") if ent_until >= cur_until else cur.get("last_error")) or entry.get("last_error") or "Request failed"
+        merged["updated_at"] = max(str(entry.get("updated_at") or ""), str(cur.get("updated_at") or ""))
         state[model] = merged
-    oclib.atomic_write_json(ledger, state)
+        changed = True
+    if changed:
+        oclib.atomic_write_json(ledger, state)
 `;
 
 export function writeCooldownFallback(models, why, seconds) {

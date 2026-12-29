@@ -2175,7 +2175,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Maximum concurrent workers targeting the same provider",
     )
     p_res.add_argument("--out", help="Write synthesized Markdown report to this file")
-    p_res.add_argument("--overwrite", action="store_true", help="Allow overwriting an existing non-empty --out file")
+    p_res.add_argument(
+        "--overwrite",
+        "--force",
+        dest="overwrite",
+        action="store_true",
+        help="Allow overwriting an existing non-empty --out file",
+    )
     p_res.add_argument(
         "--save-to-vault",
         action="store_true",
@@ -2309,7 +2315,7 @@ def main(argv: list[str] | None = None) -> int:
                 if result.get("out_protected"):
                     print(
                         f"\n[zenith-swarm] Preserved existing non-empty file {result['out_protected']}; "
-                        f"wrote synthesis to {result['out']} (pass --overwrite to replace).",
+                        f"wrote synthesis to {result['out']} (pass --force / --overwrite to replace).",
                         file=sys.stderr,
                     )
                 elif result.get("out"):
