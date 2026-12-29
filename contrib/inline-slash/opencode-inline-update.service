@@ -1,0 +1,11 @@
+[Unit]
+Description=Build and validate inline slash suggestions for the installed OpenCode version
+ConditionPathExists=/usr/bin/opencode-desktop
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/opencode-inline-update
+Nice=15
+TimeoutStartSec=5h
+NoNewPrivileges=yes
+UMask=0077

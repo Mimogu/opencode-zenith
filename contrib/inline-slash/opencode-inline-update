@@ -1,0 +1,56 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export PATH=/usr/bin:/bin
+assets="$HOME/.local/lib/opencode-inline"
+launcher="$HOME/.local/bin/opencode-desktop"
+opt="$HOME/.local/opt"
+cache="$HOME/.cache/opencode-inline"
+mkdir -p "$cache"
+exec 9>"$cache/lock"
+flock -n 9 || exit 0
+version=$(cat /usr/share/opencode/opencode-cli.version)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+expected="opencode-rune $version (stable)"
+[[ $(/usr/bin/opencode-desktop --version) == "$expected" ]]
+previous=$(readlink "$launcher")
+[[ $previous == "$opt"/opencode-inline-*/bin/opencode-desktop ]] || exit 1
+dest="$opt/opencode-inline-$version"
+if [[ $previous == "$dest/bin/opencode-desktop" && -x $previous && ${1:-} != --verify ]]; then
+    echo "Inline slash suggestions already installed for $version"
+    exit 0
+fi
+work=$(mktemp -d "$cache/run.XXXXXXXX")
+trap 'echo "Removing temporary build $work"; rm -rf -- "$work"' EXIT
+box=(bwrap --die-with-parent --ro-bind /usr /usr --ro-bind /etc /etc
+    --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64
+    --proc /proc --dev /dev --tmpfs /tmp --ro-bind "$assets" /assets
+    --bind "$work" /work --chdir /work --clearenv --setenv HOME /work
+    --setenv PATH /usr/bin:/bin --setenv LANG C.UTF-8)
+if [[ ${1:-} == --verify ]]; then
+    cp "$previous" "$work/app"
+    cp "$(dirname "$previous")/../fixture.json" "$work/fixture.json"
+else
+    [[ $# == 0 && $(df -Pk "$cache" | awk 'END{print $4}') -gt 12582912 ]]
+    if [[ ! -e $dest ]]; then
+        "${box[@]}" --unshare-all --share-net /bin/bash /assets/build.sh "$version"
+    else
+        cp "$dest/bin/opencode-desktop" "$work/app"
+        cp "$dest/fixture.json" "$work/fixture.json"
+    fi
+fi
+[[ -f $work/app && ! -L $work/app && -f $work/fixture.json && ! -L $work/fixture.json ]]
+"${box[@]}" --unshare-all --dev-bind /dev/dri/renderD128 /dev/dri/renderD128 \
+    --ro-bind /sys /sys /bin/bash /assets/verify.sh "$expected"
+if [[ ${1:-} == --verify ]]; then exit 0; fi
+[[ $(/usr/bin/opencode-desktop --version) == "$expected" && $(readlink "$launcher") == "$previous" ]]
+if [[ ! -e $dest ]]; then
+    mkdir "$work/install" "$work/install/bin" "$work/install/share"
+    install -m755 "$work/app" "$work/install/bin/opencode-desktop"
+    cp "$assets/inline-slash.patch" "$work/fixture.json" "$work/install/"
+    ln -s /usr/share/opencode "$work/install/share/opencode"
+    mv -T "$work/install" "$dest"
+fi
+ln -s "$dest/bin/opencode-desktop" "$work/launcher"
+mv -Tf "$work/launcher" "$launcher"
+echo "Updated inline slash suggestions to $version. Reopen Desktop when convenient."

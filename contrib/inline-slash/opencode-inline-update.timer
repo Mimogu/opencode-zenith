@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for OpenCode Desktop updates for inline slash suggestions
+
+[Timer]
+OnStartupSec=5min
+OnUnitActiveSec=6h
+
+[Install]
+WantedBy=timers.target

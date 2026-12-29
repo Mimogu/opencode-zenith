@@ -1,0 +1,76 @@
+diff --git a/packages/desktop/features/composer-input/src/slash.rs b/packages/desktop/features/composer-input/src/slash.rs
+index cbee768..0062928 100644
+--- a/packages/desktop/features/composer-input/src/slash.rs
++++ b/packages/desktop/features/composer-input/src/slash.rs
+@@ -438,6 +438,13 @@ pub fn parse_slash(text: &str) -> Option<(&str, &str)> {
+     Some((&rest[..end], rest[end..].trim()))
+ }
+
++/// Match a slash at a word boundary, not a separator in a URL or path.
++pub(crate) fn command_trigger(before: &str) -> Option<(usize, &str)> {
++    let token = before.rsplit(char::is_whitespace).next()?;
++    let query = token.strip_prefix('/')?;
++    (!query.contains('/')).then_some((before.len() - token.len(), query))
++}
++
+ /// The query the open commands list filters by: the word after a draft's `/`, or what the
+ /// commands menu's search field holds.
+ pub fn slash_query(host: &dyn SlashHost) -> Option<String> {
+@@ -585,6 +592,24 @@ pub fn slash_active(host: &dyn SlashHost) -> Option<String> {
+ /// fills in `/name `, before the draft's words when the menu picked it.
+ pub fn pick_command(host: &mut dyn SlashHost, id: &str, menu: bool, tx: &mut Tx) {
+     let Some(item) = slash_list_shared(host).iter().find(|c| c.id == id).cloned() else { return };
++    if !menu {
++        let composer = host.slash_composer_mut();
++        let caret = composer.text.floor_char_boundary(composer.range().1.min(composer.text.len()));
++        let Some((start, _)) = command_trigger(&composer.text[..caret]) else { return };
++        if start != 0 || caret != composer.text.len() {
++            // Inline selections insert text, never run a desktop action or replace the draft.
++            let space = if composer.text[caret..].starts_with(char::is_whitespace) { "" } else { " " };
++            composer.undo_group(|c| {
++                c.set_selection(start, caret);
++                c.insert(&format!("/{}{space}", item.name));
++            });
++            return;
++        }
++    }
++    apply_command(host, item, menu, tx);
++}
++
++fn apply_command(host: &mut dyn SlashHost, item: Item, menu: bool, tx: &mut Tx) {
+     if let Some(command) = item.builtin.filter(|_| !item.args) {
+         if !menu {
+             let composer = host.slash_composer_mut();
+@@ -649,7 +674,7 @@ pub fn run_slash(host: &mut dyn SlashHost, text: &str, tx: &mut Tx) -> bool {
+     if !words.is_empty() {
+         return false;
+     }
+-    pick_command(host, &item.id, false, tx);
++    apply_command(host, item, false, tx);
+     true
+ }
+
+diff --git a/packages/desktop/features/composer-input/src/suggestions/mod.rs b/packages/desktop/features/composer-input/src/suggestions/mod.rs
+index 19caf51..d77f311 100644
+--- a/packages/desktop/features/composer-input/src/suggestions/mod.rs
++++ b/packages/desktop/features/composer-input/src/suggestions/mod.rs
+@@ -420,15 +420,10 @@ pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
+         let context_match: Option<&str> = mention_trigger(before, is_context_open)
+             .filter(|(at, _)| !composer.pills().any(|(r, _)| r.start <= *at && *at < r.end))
+             .map(|(_, q)| q);
+-        let (command, directory): (Option<&str>, Option<(&str, &str)>) = if let Some(rest) = composer.text.strip_prefix('/') {
+-            if rest.find(char::is_whitespace).is_some() {
+-                (None, directory_argument(&composer.text, host))
+-            } else {
+-                (Some(rest), None)
+-            }
+-        } else {
+-            (None, None)
+-        };
++        let directory = directory_argument(&composer.text, host);
++        let command = crate::slash::command_trigger(before)
++            .filter(|(start, _)| !composer.pills().any(|(r, _)| r.contains(start)))
++            .map(|(_, query)| query);
+         let (closed, open) = if is_context_open {
+             (None, context_match)
+         } else {
