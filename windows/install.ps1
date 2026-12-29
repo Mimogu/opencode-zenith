@@ -227,11 +227,14 @@ function Format-EnvVal([string]$val) {
     return $clean
 }
 function Add-UserPath([string]$dir, [switch]$Prepend) {
+    if ([string]::IsNullOrWhiteSpace($dir)) { return }
+    $normTarget = $dir.Trim().Trim('"').TrimEnd('\', '/')
+    if (-not $normTarget) { return }
     $u = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $parts = @($u -split ';' | Where-Object { $_ -and $_ -ne $dir })
+    $parts = @($u -split ';' | Where-Object { $_ -and ($_.Trim().Trim('"').TrimEnd('\', '/') -ne $normTarget) })
     if ($Prepend) {
         $parts = @($dir) + $parts
-    } elseif ($parts -notcontains $dir) {
+    } else {
         $parts = $parts + @($dir)
     }
     [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')
@@ -359,12 +362,53 @@ function Get-OpenCodeVer([string]$cmdPath = 'opencode') {
     return $null
 }
 
+function Test-ZenithOpenCodeShim([string]$candPath) {
+    if ([string]::IsNullOrWhiteSpace($candPath)) { return $false }
+    $norm = $candPath.Replace('/', '\')
+    if ($norm -match '(?i)\\\.config\\opencode\\bin\\opencode2?\.(cmd|bat)$') { return $true }
+    if ($norm -match '(?i)\.(cmd|bat)$' -and (Test-Path -LiteralPath $candPath)) {
+        try {
+            $head = [IO.File]::ReadAllText($candPath, [System.Text.Encoding]::UTF8)
+            if ($head -match 'ZENITH_CFG=|Managed by OpenCode Zenith') { return $true }
+        } catch {}
+    }
+    return $false
+}
+
+function Get-ZenithShimTarget([string]$shimPath) {
+    if (-not (Test-Path -LiteralPath $shimPath)) { return $null }
+    try {
+        foreach ($line in [IO.File]::ReadAllLines($shimPath, [System.Text.Encoding]::UTF8)) {
+            if ($line -match '^\s*"([^"]+)"\s+%\*\s*$') {
+                $target = [Environment]::ExpandEnvironmentVariables($Matches[1].Trim())
+                if ($target -and (Test-Path -LiteralPath $target) -and -not (Test-ZenithOpenCodeShim $target)) {
+                    return $target
+                }
+            }
+        }
+    } catch {}
+    return $null
+}
+
 function Find-ValidOpenCode {
     $candidates = @()
+    $seenPaths = @{}
+    $extraTargets = @()
     foreach ($cmdName in @('opencode2', 'opencode')) {
         foreach ($c in @(Get-Command $cmdName -All -ErrorAction SilentlyContinue)) {
+            if (-not $c.Source) { continue }
+            if (Test-ZenithOpenCodeShim $c.Source) {
+                $prevTarget = Get-ZenithShimTarget $c.Source
+                if ($prevTarget) { $extraTargets += $prevTarget }
+                continue
+            }
+            $key = $c.Source.ToLowerInvariant()
+            if ($seenPaths.ContainsKey($key)) { continue }
             $v = Get-OpenCodeVer $c.Source
-            if ($v) { $candidates += @{ Name = $cmdName; Path = $c.Source; Version = $v } }
+            if ($v) {
+                $seenPaths[$key] = $true
+                $candidates += @{ Name = $cmdName; Path = $c.Source; Version = $v }
+            }
         }
     }
     $wellKnown = @(
@@ -372,11 +416,16 @@ function Find-ValidOpenCode {
         "$env:LOCALAPPDATA\Microsoft\WinGet\Links\opencode2.exe",
         "$env:APPDATA\npm\opencode.cmd",
         "$env:APPDATA\npm\opencode"
-    )
+    ) + $extraTargets
     foreach ($p in $wellKnown) {
-        if (Test-Path $p) {
+        if ($p -and (Test-Path -LiteralPath $p) -and -not (Test-ZenithOpenCodeShim $p)) {
+            $key = $p.ToLowerInvariant()
+            if ($seenPaths.ContainsKey($key)) { continue }
             $v = Get-OpenCodeVer $p
-            if ($v) { $candidates += @{ Name = 'opencode'; Path = $p; Version = $v } }
+            if ($v) {
+                $seenPaths[$key] = $true
+                $candidates += @{ Name = 'opencode'; Path = $p; Version = $v }
+            }
         }
     }
     $v2 = @($candidates | Where-Object { $_.Version.Major -ge 2 } | Sort-Object { $_.Version } -Descending)
@@ -389,6 +438,7 @@ $oc = Find-ValidOpenCode
 
 # Detect if legacy OpenCode 1.x is present in PATH and attempt cleanup
 foreach ($c in @(Get-Command opencode -All -ErrorAction SilentlyContinue)) {
+    if (Test-ZenithOpenCodeShim $c.Source) { continue }
     $v = Get-OpenCodeVer $c.Source
     if ($v -and ($v.Major -lt 2)) {
         Warn "Detected legacy OpenCode $($v) at $($c.Source). OpenCode Zenith requires OpenCode 2.x."
@@ -465,26 +515,28 @@ if ($ocDir) {
 }
 
 # npm installs a .cmd shim; arguments through cmd.exe get mangled, so the harness
-# calls the real entry point (node + the package's bin script) when there is one
+# calls the real entry point (node + the package's bin script) when OpenCode is not a native .exe
 $OpenCodeCmd = @($OpenCodeExe)
-try {
-    $npmRoot = Get-NpmRoot
-    if ($npmRoot) {
-        $ocPkg = Join-Path $npmRoot '@opencode\cli\package.json'
-        if (-not (Test-Path $ocPkg)) {
-            $ocPkg = Join-Path $npmRoot 'opencode-ai\package.json'
-        }
-        if (Test-Path $ocPkg) {
-            $pkg = Get-Content -LiteralPath $ocPkg -Raw -Encoding UTF8 | ConvertFrom-Json
-            $bin = if ($pkg.bin -is [string]) { $pkg.bin } else { $pkg.bin.opencode }
-            $binPath = Join-Path (Split-Path $ocPkg) $bin
-            if ($bin -and (Test-Path $binPath)) {
-                if ($binPath -match '\.exe$') { $OpenCodeCmd = @($binPath) }
-                else { $OpenCodeCmd = @((Get-Command node).Source, $binPath) }
+if ($OpenCodeExe -notmatch '(?i)\.exe$') {
+    try {
+        $npmRoot = Get-NpmRoot
+        if ($npmRoot) {
+            $ocPkg = Join-Path $npmRoot '@opencode\cli\package.json'
+            if (-not (Test-Path $ocPkg)) {
+                $ocPkg = Join-Path $npmRoot 'opencode-ai\package.json'
+            }
+            if (Test-Path $ocPkg) {
+                $pkg = Get-Content -LiteralPath $ocPkg -Raw -Encoding UTF8 | ConvertFrom-Json
+                $bin = if ($pkg.bin -is [string]) { $pkg.bin } else { $pkg.bin.opencode }
+                $binPath = Join-Path (Split-Path $ocPkg) $bin
+                if ($bin -and (Test-Path $binPath)) {
+                    if ($binPath -match '\.exe$') { $OpenCodeCmd = @($binPath) }
+                    else { $OpenCodeCmd = @((Get-Command node).Source, $binPath) }
+                }
             }
         }
-    }
-} catch {}
+    } catch {}
+}
 Ok "OpenCode $($oc.Version) at $OpenCodeExe"
 
 # where this OpenCode keeps its config and data
@@ -621,7 +673,7 @@ shell.Run Trim(cmd), 0, False
                         }) -Force
                         $jsonOut = $ocObj | ConvertTo-Json -Depth 20
                         [IO.File]::WriteAllText($targetConfig, $jsonOut, (New-Object System.Text.UTF8Encoding $false))
-                    } elseif ($browseProp.Value -and ($browseProp.Value.timeout -is [ValueType])) {
+                    } elseif ($browseProp.Value -and ($null -eq $browseProp.Value.timeout -or ($browseProp.Value.timeout -is [ValueType]))) {
                         $browseProp.Value | Add-Member -NotePropertyName 'timeout' -NotePropertyValue ([PSCustomObject]$browseTimeout) -Force
                         $jsonOut = $ocObj | ConvertTo-Json -Depth 20
                         [IO.File]::WriteAllText($targetConfig, $jsonOut, (New-Object System.Text.UTF8Encoding $false))
@@ -655,6 +707,59 @@ $pathsJson = @{
 $binDir = Join-Path $ConfigDir 'bin'
 New-Item -ItemType Directory -Force -Path $binDir | Out-Null
 $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+function Convert-ToCmdPath([string]$rawPath) {
+    if ([string]::IsNullOrWhiteSpace($rawPath)) { return $rawPath }
+    $norm = $rawPath.Replace('/', '\')
+    $pf86 = [Environment]::GetFolderPath('ProgramFilesX86')
+    $mappings = @(
+        @{ Val = $env:LOCALAPPDATA; Token = '%LOCALAPPDATA%' },
+        @{ Val = $env:APPDATA;      Token = '%APPDATA%' },
+        @{ Val = $env:USERPROFILE;  Token = '%USERPROFILE%' },
+        @{ Val = $pf86;             Token = '%ProgramFiles(x86)%' },
+        @{ Val = $env:ProgramFiles; Token = '%ProgramFiles%' }
+    )
+    foreach ($m in $mappings) {
+        if ([string]::IsNullOrWhiteSpace($m.Val)) { continue }
+        $p = $m.Val.Replace('/', '\').TrimEnd('\')
+        if ($p -and $norm.StartsWith("$p\", [System.StringComparison]::OrdinalIgnoreCase)) {
+            return $m.Token + $norm.Substring($p.Length)
+        }
+    }
+    return $norm
+}
+function Write-ZenithCmdShim([string]$destPath, [string]$cmdBody) {
+    $outBody = ($cmdBody -replace "`r?`n", "`r`n").TrimEnd() + "`r`n"
+    if ($outBody -match '[^\x00-\x7F]') {
+        # Custom non-ASCII install path outside standard env roots: switch cmd.exe to UTF-8 before reading Unicode lines
+        $lines = @($outBody.TrimEnd() -split "`r`n")
+        $wrapped = New-Object System.Collections.Generic.List[string]
+        $injected = $false
+        foreach ($ln in $lines) {
+            if (-not $injected -and $ln -match '^\s*@echo\s+off\s*$') {
+                $wrapped.Add($ln)
+                $wrapped.Add('set "_ZENITH_OLD_CP="')
+                $wrapped.Add('for /f "tokens=2 delims=:." %%C in (''chcp'') do set "_ZENITH_OLD_CP=%%C"')
+                $wrapped.Add('>nul chcp 65001')
+                $injected = $true
+            } elseif ($ln -match '^\s*exit\s+/b\s+%ERRORLEVEL%\s*$') {
+                $wrapped.Add('set "_ZENITH_RC=%ERRORLEVEL%"')
+                $wrapped.Add('if defined _ZENITH_OLD_CP >nul chcp %_ZENITH_OLD_CP%')
+                $wrapped.Add('exit /b %_ZENITH_RC%')
+            } else {
+                $wrapped.Add($ln)
+            }
+        }
+        if (-not $lines[-1].StartsWith('exit /b', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $wrapped.Add('set "_ZENITH_RC=%ERRORLEVEL%"')
+            $wrapped.Add('if defined _ZENITH_OLD_CP >nul chcp %_ZENITH_OLD_CP%')
+            $wrapped.Add('exit /b %_ZENITH_RC%')
+        }
+        $outBody = ($wrapped -join "`r`n") + "`r`n"
+    }
+    [IO.File]::WriteAllText($destPath, $outBody, $utf8NoBom)
+}
+$CmdPython = Convert-ToCmdPath $Python
+$CmdOpenCodeExe = Convert-ToCmdPath $OpenCodeExe
 $shimTemplate = @'
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
@@ -669,9 +774,9 @@ if exist "%ZENITH_ENV%" (
 "__OPENCODE_EXE__" %*
 exit /b %ERRORLEVEL%
 '@
-$shimContent = ($shimTemplate.Replace('__PYTHON_EXE__', $Python).Replace('__OPENCODE_EXE__', $OpenCodeExe) -replace "`r?`n", "`r`n") + "`r`n"
-[IO.File]::WriteAllText((Join-Path $binDir 'opencode.cmd'), $shimContent, $utf8NoBom)
-[IO.File]::WriteAllText((Join-Path $binDir 'opencode2.cmd'), $shimContent, $utf8NoBom)
+$shimContent = $shimTemplate.Replace('__PYTHON_EXE__', $CmdPython).Replace('__OPENCODE_EXE__', $CmdOpenCodeExe)
+Write-ZenithCmdShim (Join-Path $binDir 'opencode.cmd') $shimContent
+Write-ZenithCmdShim (Join-Path $binDir 'opencode2.cmd') $shimContent
 $zenithShims = @{
     'zenith-dream.cmd'  = 'zenith_dream.py'
     'zenith-loop.cmd'   = 'zenith_loop.py'
@@ -680,9 +785,9 @@ $zenithShims = @{
     'zenith-swarm.cmd'  = 'zenith_swarm.py'
 }
 foreach ($shimName in $zenithShims.Keys) {
-    $scriptPath = Join-Path $ConfigDir "scripts\$($zenithShims[$shimName])"
-    $pyShim = "@echo off`r`n`"$Python`" `"$scriptPath`" %*`r`n"
-    [IO.File]::WriteAllText((Join-Path $binDir $shimName), $pyShim, [System.Text.Encoding]::ASCII)
+    $relScript = "%~dp0..\scripts\$($zenithShims[$shimName])"
+    $pyShim = "@echo off`r`n`"$CmdPython`" `"$relScript`" %*`r`n"
+    Write-ZenithCmdShim (Join-Path $binDir $shimName) $pyShim
 }
 $GitBashExe = $null
 if (Have 'git') {
@@ -696,14 +801,16 @@ if (Have 'git') {
 if (-not $GitBashExe -and (Test-Path "$env:ProgramFiles\Git\bin\bash.exe")) {
     $GitBashExe = "$env:ProgramFiles\Git\bin\bash.exe"
 }
+$CmdGitBashExe = if ($GitBashExe) { Convert-ToCmdPath $GitBashExe } else { $null }
 foreach ($toolFile in @(Get-ChildItem -Path $binDir -File -ErrorAction SilentlyContinue)) {
     if ($toolFile.Extension -ne '') { continue }
     $firstLine = (Get-Content -LiteralPath $toolFile.FullName -TotalCount 1 -Encoding UTF8 -ErrorAction SilentlyContinue | Out-String).Trim()
     $toolCmdPath = Join-Path $binDir "$($toolFile.Name).cmd"
+    $relTool = "%~dp0$($toolFile.Name)"
     if ($firstLine -match '^#!.*python') {
-        [IO.File]::WriteAllText($toolCmdPath, "@echo off`r`n`"$Python`" `"$($toolFile.FullName)`" %*`r`n", [System.Text.Encoding]::ASCII)
-    } elseif ($GitBashExe -and ($firstLine -match '^#!.*\b(ba)?sh\b')) {
-        [IO.File]::WriteAllText($toolCmdPath, "@echo off`r`n`"$GitBashExe`" `"$($toolFile.FullName)`" %*`r`n", [System.Text.Encoding]::ASCII)
+        Write-ZenithCmdShim $toolCmdPath "@echo off`r`n`"$CmdPython`" `"$relTool`" %*`r`n"
+    } elseif ($CmdGitBashExe -and ($firstLine -match '^#!.*\b(ba)?sh\b')) {
+        Write-ZenithCmdShim $toolCmdPath "@echo off`r`n`"$CmdGitBashExe`" `"$relTool`" %*`r`n"
     }
 }
 Add-UserPath $binDir -Prepend
@@ -725,6 +832,8 @@ Ok 'OpenCode accepts the config'
 
 # ----------------------------------------------------------------- omniroute
 $OmniMjs = $null
+$NodeExe = (Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $NodeExe) { $NodeExe = 'node' }
 if (-not $NoOmniRoute) {
     Step "OmniRoute gateway ($OmniRouteVersion)"
     Refresh-Path
@@ -748,9 +857,9 @@ if (-not $NoOmniRoute) {
     if (-not (Omni-Up)) {
         $vbs = Join-Path $ConfigDir 'run-hidden.vbs'
         if (Test-Path $vbs) {
-            Start-Process -FilePath 'wscript.exe' -ArgumentList @("`"$vbs`"", 'node', "`"$OmniMjs`"", 'serve', '--no-open')
+            Start-Process -FilePath 'wscript.exe' -ArgumentList @("`"$vbs`"", "`"$NodeExe`"", "`"$OmniMjs`"", 'serve', '--no-open')
         } else {
-            Start-Process -FilePath 'node.exe' -ArgumentList @("`"$OmniMjs`"", 'serve', '--no-open') -WindowStyle Hidden
+            Start-Process -FilePath $NodeExe -ArgumentList @("`"$OmniMjs`"", 'serve', '--no-open') -WindowStyle Hidden
         }
         Info 'starting OmniRoute ...'
         $up = $false
@@ -798,15 +907,30 @@ if (-not $NoOmniRoute) {
     Step 'Direct provider API keys (-NoOmniRoute)'
 }
 
+function Clear-HiddenReadOnly([string]$filePath) {
+    if (Test-Path -LiteralPath $filePath) {
+        try {
+            $fi = Get-Item -LiteralPath $filePath -Force -ErrorAction SilentlyContinue
+            if ($fi -and ($fi.Attributes -band ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::ReadOnly))) {
+                $fi.Attributes = $fi.Attributes -band (-bnot ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::ReadOnly))
+            }
+        } catch {}
+    }
+}
+
 # Detect existing keys from free-models.env or user environment (runs with or without OmniRoute)
 $envFile = Join-Path $ConfigDir 'free-models.env'
 $envExample = Join-Path (Split-Path $ConfigSrc) '.env.example'
 if (-not (Test-Path -LiteralPath $envFile) -and (Test-Path -LiteralPath $envExample)) {
-    Copy-Item -LiteralPath $envExample -Destination $envFile -ErrorAction SilentlyContinue
+    try {
+        $tplEnvText = [IO.File]::ReadAllText($envExample, [System.Text.Encoding]::UTF8)
+        [IO.File]::WriteAllText($envFile, $tplEnvText, (New-Object System.Text.UTF8Encoding $false))
+    } catch {}
 }
+Clear-HiddenReadOnly $envFile
 $envMap = @{}
 if (Test-Path -LiteralPath $envFile) {
-    foreach ($line in (Get-Content -LiteralPath $envFile -Encoding UTF8)) {
+    foreach ($line in (Get-Content -LiteralPath $envFile -Force -Encoding UTF8)) {
         if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
             $val = $Matches[2].Trim()
             if ($val -match '^"((?:[^"\\]|\\.)*)"(?:\s+#.*)?$') { $val = $Matches[1] -replace '\\(["\\])', '$1' }
@@ -928,7 +1052,9 @@ if (-not $NoOmniRoute) {
         Info '  2. Optional: Providers -> add the AI accounts you want to route through OmniRoute'
         Info '     (for example Antigravity / Google login). The combos below use those models.'
         Info '  3. API Keys -> create a key, copy it, and come back to this window.'
-        Start-Process "http://localhost:$OmniPort"
+        if ([Environment]::UserInteractive -and $env:ZENITH_NON_INTERACTIVE -ne '1') {
+            Start-Process "http://localhost:$OmniPort"
+        }
         $omniKey = Read-Secret 'Paste the OmniRoute API key (Enter = skip)'
         if ($omniKey) {
             $existingOmni = $omniKey
@@ -997,7 +1123,8 @@ if (-not $NoOmniRoute) {
 }
 
 $envLines = @()
-if (Test-Path -LiteralPath $envFile) { $envLines = @(Get-Content -LiteralPath $envFile -Encoding UTF8) }
+Clear-HiddenReadOnly $envFile
+if (Test-Path -LiteralPath $envFile) { $envLines = @(Get-Content -LiteralPath $envFile -Force -Encoding UTF8) }
 foreach ($pair in @(
     @{ K = 'NVIDIA_API_KEY'; V = $existingNv },
     @{ K = 'OPENROUTER_API_KEY'; V = $existingOr },
@@ -1021,6 +1148,7 @@ foreach ($pair in @(
     }
 }
 if ($envLines.Count -gt 0) {
+    Clear-HiddenReadOnly $envFile
     [IO.File]::WriteAllText($envFile, ($envLines -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
 }
 $finalSyncArgs = @((Join-Path $ConfigDir 'deploy_bundle.py'), '--sync-providers', $ConfigDir, '--align-models')
@@ -1119,10 +1247,10 @@ $lines = @(
     'Set shell = CreateObject("WScript.Shell")',
     ('shell.Run """' + $PythonW + '"" ""' + (Join-Path $ConfigDir 'sentinel.py') + '""", 0, False')
 )
-if ($OmniMjs) { $lines += ('shell.Run "node ""' + $OmniMjs + '"" serve --no-open", 0, False') }
+if ($OmniMjs) { $lines += ('shell.Run """' + $NodeExe + '"" ""' + $OmniMjs + '"" serve --no-open", 0, False') }
 try {
     New-Item -ItemType Directory -Force -Path $startup -ErrorAction Stop | Out-Null
-    Set-Content -Path $launcher -Value $lines -Encoding ASCII -ErrorAction Stop
+    [IO.File]::WriteAllText($launcher, (($lines -join "`r`n") + "`r`n"), [System.Text.Encoding]::Unicode)
     Ok "login launcher: $launcher"
 } catch {
     Warn "could not write the login launcher ($($_.Exception.Message)); start the background services by running install.bat again later"
@@ -1130,7 +1258,11 @@ try {
 
 Get-CimInstance Win32_Process -Filter "Name like 'python%'" -ErrorAction SilentlyContinue |
     Where-Object { $_.CommandLine -match 'sentinel\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-Start-Process -FilePath $PythonW -ArgumentList @("`"$(Join-Path $ConfigDir 'sentinel.py')`"") -WorkingDirectory $ConfigDir -WindowStyle Hidden
+if (Test-Path -LiteralPath $vbs) {
+    Start-Process -FilePath 'wscript.exe' -ArgumentList @("`"$vbs`"", "`"$PythonW`"", "`"$(Join-Path $ConfigDir 'sentinel.py')`"") -WorkingDirectory $ConfigDir
+} else {
+    Start-Process -FilePath $PythonW -ArgumentList @("`"$(Join-Path $ConfigDir 'sentinel.py')`"") -WorkingDirectory $ConfigDir -WindowStyle Hidden
+}
 Ok 'sentinel started'
 # Open OpenCode windows keep the old setup until restarted. Closing them loses replies in progress,
 # so ask first (default no; never without asking): the background service is restarted below either way.
@@ -1252,7 +1384,7 @@ Write-Host "     - 'Where agents open their tabs': 'Your window' (shared) or 'Ow
 Write-Host '==========================================================================' -ForegroundColor Cyan
 Write-Host ''
 
-if ([Environment]::UserInteractive) {
+if ([Environment]::UserInteractive -and $env:ZENITH_NON_INTERACTIVE -ne '1') {
     if (Ask-YesNo 'Open the extension link in your default browser now?' $true) {
         Start-Process 'https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg'
     }

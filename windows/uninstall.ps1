@@ -31,39 +31,127 @@ function Ask-YesNo([string]$q, [bool]$default = $false) {
 }
 
 Write-Host '==> Stopping background parts' -ForegroundColor Cyan
+$configDir = $null
+$ocBin = $null
+$defaultCfg = Join-Path $env:USERPROFILE '.config\opencode'
+$pathsJsonFile = Join-Path $defaultCfg 'paths.json'
+if (Test-Path -LiteralPath $pathsJsonFile) {
+    try {
+        $pObj = Get-Content -LiteralPath $pathsJsonFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($pObj.config) { $configDir = [string]$pObj.config }
+        if ($pObj.bin -and (Test-Path -LiteralPath ([string]$pObj.bin))) { $ocBin = [string]$pObj.bin }
+    } catch {}
+}
+if (-not $configDir -and (Get-Command opencode -ErrorAction SilentlyContinue)) {
+    foreach ($line in (& opencode debug paths 2>$null)) { if ($line -match '^\s*config\s+(.+?)\s*$') { $configDir = $Matches[1] } }
+}
+if (-not $configDir) { $configDir = $defaultCfg }
+
+if (-not $ocBin) {
+    $ocCmd = Get-Command opencode -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($ocCmd) { $ocBin = $ocCmd.Source }
+}
+if ($ocBin) {
+    try { & $ocBin service stop 2>$null | Out-Null } catch {}
+}
+
 $launcher = Join-Path ([Environment]::GetFolderPath('Startup')) 'OpenCode-background.vbs'
-if (Test-Path $launcher) { Remove-Item $launcher -Force; Write-Host '    removed login launcher' }
+if (Test-Path -LiteralPath $launcher) { Remove-Item -LiteralPath $launcher -Force; Write-Host '    removed login launcher' }
 foreach ($tn in @('OpenCode Model Lab', 'OpenCode Dream', 'OpenCode Evolve')) {
     & schtasks.exe /Delete /F /TN $tn 2>$null | Out-Null
 }
 Write-Host '    removed scheduled tasks (Model Lab, Dream, Evolve; if present)'
-Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -match 'sentinel\.py|omniroute\.mjs' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Write-Host "    stopped $($_.Name) ($($_.ProcessId))" }
+
+$cfgWinRe = [regex]::Escape($configDir.TrimEnd('\', '/'))
+$cfgPosixRe = [regex]::Escape($configDir.TrimEnd('\', '/').Replace('\', '/'))
+$ancestorPids = @{}
+$allProcs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+$procById = @{}
+foreach ($pr in $allProcs) { $procById[[int]$pr.ProcessId] = $pr }
+$walkPid = [int]$PID
+for ($hop = 0; $hop -lt 16 -and $walkPid -gt 0; $hop++) {
+    $ancestorPids[$walkPid] = $true
+    if ($procById.ContainsKey($walkPid)) {
+        $nextPid = [int]$procById[$walkPid].ParentProcessId
+        if ($nextPid -le 0 -or $ancestorPids.ContainsKey($nextPid)) { break }
+        $walkPid = $nextPid
+    } else {
+        break
+    }
+}
+$daemonPattern = "(?i)(omniroute\.mjs|opencode(?:-cli)?(?:\.exe)?[`"']?\s+serve\s+--service|(?:$cfgWinRe|$cfgPosixRe)[\\/]+sentinel\.py)"
+$daemonExeRe = '^(?i)(pythonw?|node|bun|opencode(?:-cli)?)(\.exe)?$'
+$allProcs |
+    Where-Object {
+        -not $ancestorPids.ContainsKey([int]$_.ProcessId) -and
+        $_.Name -match $daemonExeRe -and
+        $_.CommandLine -and ($_.CommandLine -match $daemonPattern)
+    } |
+    ForEach-Object {
+        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
+        Write-Host "    stopped $($_.Name) ($($_.ProcessId))"
+    }
+
+$binDir = Join-Path $configDir 'bin'
+$normBinDir = $binDir.Trim().Trim('"').TrimEnd('\', '/')
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if ($userPath -and $normBinDir) {
+    $origParts = @($userPath -split ';' | Where-Object { $_ })
+    $cleaned = @($origParts | Where-Object { $_.Trim().Trim('"').TrimEnd('\', '/') -ne $normBinDir })
+    if ($cleaned.Count -ne $origParts.Count) {
+        [Environment]::SetEnvironmentVariable('Path', ($cleaned -join ';'), 'User')
+        Write-Host "    removed $binDir from User PATH"
+    }
+}
 
 Write-Host 'The shared .agent-vault and its backups are preserved.'
-$configDir = $null
-if (Get-Command opencode -ErrorAction SilentlyContinue) {
-    foreach ($line in (& opencode debug paths 2>$null)) { if ($line -match '^\s*config\s+(.+?)\s*$') { $configDir = $Matches[1] } }
-}
-if (-not $configDir) { $configDir = Join-Path $env:USERPROFILE '.config\opencode' }
 
 Write-Host ''
-if ((Test-Path $configDir) -and (Ask-YesNo "Delete the OpenCode config folder $configDir ?")) {
-    $binDir = Join-Path $configDir 'bin'
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if ($userPath) {
-        $cleaned = @($userPath -split ';' | Where-Object { $_ -and ($_.TrimEnd('\') -ne $binDir.TrimEnd('\')) })
-        [Environment]::SetEnvironmentVariable('Path', ($cleaned -join ';'), 'User')
+$lockRuntimeExeRe = '^(?i)(pythonw?|node|bun|opencode(?:-cli)?|browse|camofox)(\.exe)?$'
+$lockPattern = "(?i)($daemonPattern|memory_mcp\.py|$cfgWinRe|$cfgPosixRe)"
+if ((Test-Path -LiteralPath $configDir) -and (Ask-YesNo "Delete the OpenCode config folder $configDir ?")) {
+    try { Set-Location $env:TEMP } catch {}
+    $removed = $false
+    $lastErr = $null
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+        try {
+            if (Test-Path -LiteralPath $configDir) {
+                Remove-Item -LiteralPath $configDir -Recurse -Force -ErrorAction Stop
+            }
+            if (-not (Test-Path -LiteralPath $configDir)) {
+                $removed = $true
+                break
+            }
+        } catch {
+            $lastErr = $_
+            Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                Where-Object {
+                    -not $ancestorPids.ContainsKey([int]$_.ProcessId) -and
+                    $_.Name -match $lockRuntimeExeRe -and
+                    $_.CommandLine -and ($_.CommandLine -match $lockPattern)
+                } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Milliseconds 400
+        }
     }
-    Remove-Item $configDir -Recurse -Force
-    Write-Host '    deleted'
+    if ($removed) {
+        Write-Host '    deleted'
+    } else {
+        Write-Host "    FAIL could not delete ${configDir}: $($lastErr.Exception.Message)" -ForegroundColor Red
+        exit 1
+    }
 }
 if (Ask-YesNo 'Remove the saved OPENROUTER_API_KEY, NVIDIA_API_KEY, and OMNIROUTE_API_KEY?') {
     foreach ($k in @('OPENROUTER_API_KEY', 'NVIDIA_API_KEY', 'OMNIROUTE_API_KEY')) { [Environment]::SetEnvironmentVariable($k, $null, 'User') }
     $envFile = Join-Path $configDir 'free-models.env'
-    if (Test-Path $envFile) {
-        $envLines = @(Get-Content $envFile)
+    if (Test-Path -LiteralPath $envFile) {
+        try {
+            $fi = Get-Item -LiteralPath $envFile -Force -ErrorAction SilentlyContinue
+            if ($fi -and ($fi.Attributes -band ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::ReadOnly))) {
+                $fi.Attributes = $fi.Attributes -band (-bnot ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::ReadOnly))
+            }
+        } catch {}
+        $envLines = @(Get-Content -LiteralPath $envFile -Force -Encoding UTF8)
         for ($i = 0; $i -lt $envLines.Count; $i++) {
             foreach ($k in @('OPENROUTER_API_KEY', 'NVIDIA_API_KEY', 'OMNIROUTE_API_KEY')) {
                 if ($envLines[$i] -match "^\s*(?:export\s+)?$k\s*=") { $envLines[$i] = "$k=" }

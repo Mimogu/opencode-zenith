@@ -280,6 +280,56 @@ class DeployBundleDynamicResolutionTest(unittest.TestCase):
             )
             self.assertEqual(upgraded["mcp"]["servers"]["browse"]["timeout"], expected_timeout)
 
+            # Case 3: `browse install -a opencode` pre-wrote mcp.servers.browse WITHOUT `timeout` -> restored to object
+            no_timeout = dict(merged)
+            no_timeout["mcp"]["servers"]["browse"] = {
+                "type": "local",
+                "command": ["browse", "mcp"],
+            }
+            (cfg / "opencode.json").write_text(json.dumps(no_timeout), encoding="utf-8")
+            restored, _ = deploy_bundle.render_and_merge_opencode_json(
+                cfg, windows=True, check_mcp_commands=False
+            )
+            self.assertEqual(restored["mcp"]["servers"]["browse"]["timeout"], expected_timeout)
+
+            # Case 4: User-customized object timeout -> preserved untouched
+            custom_timeout = {"startup": 90000, "catalog": 60000, "execution": 900000}
+            custom = dict(merged)
+            custom["mcp"]["servers"]["browse"] = {
+                "type": "local",
+                "command": ["browse", "mcp"],
+                "timeout": custom_timeout,
+            }
+            (cfg / "opencode.json").write_text(json.dumps(custom), encoding="utf-8")
+            kept, _ = deploy_bundle.render_and_merge_opencode_json(
+                cfg, windows=True, check_mcp_commands=False
+            )
+            self.assertEqual(kept["mcp"]["servers"]["browse"]["timeout"], custom_timeout)
+
+    def test_sync_zenith_providers_incremental_multi_upgrade_enables_new_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, data, cfg = root / "home", root / "data", root / "cfg"
+            home.mkdir()
+            data.mkdir()
+            cfg.mkdir()
+            (home / ".omniroute").mkdir()
+            shutil.copy2(CFG / "zenith-config.example.json", cfg / "zenith-config.example.json")
+
+            # Run 1: ~/.omniroute exists -> ["opencode", "nvidia", "omniroute"]
+            provs1, _ = deploy_bundle.sync_zenith_providers(
+                cfg, fresh=True, home_dir=home, environ={}, data_dir=data
+            )
+            self.assertEqual(provs1, ["opencode", "nvidia", "omniroute"])
+
+            # Run 2 (upgrade): user later adds OPENROUTER_API_KEY to free-models.env -> auto-enables "openrouter"
+            (cfg / "free-models.env").write_text("OPENROUTER_API_KEY=sk-or-v1-later-key\n", encoding="utf-8")
+            provs2, changed2 = deploy_bundle.sync_zenith_providers(
+                cfg, fresh=False, home_dir=home, environ={}, data_dir=data
+            )
+            self.assertTrue(changed2)
+            self.assertIn("openrouter", provs2)
+
     def test_merge_runtime_json_preserves_ladders_and_calibration_and_strips_retired(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -621,6 +671,128 @@ class WindowsInstallParityTest(unittest.TestCase):
             self.assertIn("nvidia", zcfg["providers"])
             self.assertIn("openrouter", zcfg["providers"])
             self.assertNotIn("explabs", zcfg["providers"])
+
+    def test_find_valid_opencode_excludes_zenith_shims_and_extracts_target(self):
+        self.assertIn("function Test-ZenithOpenCodeShim", self.text)
+        self.assertIn("function Get-ZenithShimTarget", self.text)
+        self.assertIn("[Environment]::ExpandEnvironmentVariables", self.text)
+        self.assertIn("if (Test-ZenithOpenCodeShim $c.Source)", self.text)
+        self.assertIn("-not (Test-ZenithOpenCodeShim $p)", self.text)
+        self.assertIn("if ($OpenCodeExe -notmatch '(?i)\\.exe$')", self.text)
+
+    def test_cmd_shims_use_dp0_and_env_tokens_for_unicode_user_profiles(self):
+        self.assertIn("function Convert-ToCmdPath", self.text)
+        self.assertIn("function Write-ZenithCmdShim", self.text)
+        self.assertIn(r'%~dp0..\scripts\$($zenithShims[$shimName])', self.text)
+        self.assertIn(r'%~dp0$($toolFile.Name)', self.text)
+        self.assertNotIn(r'Join-Path $ConfigDir "scripts\$($zenithShims[$shimName])"', self.text)
+        self.assertNotIn(r'"$($toolFile.FullName)" %*', self.text)
+        self.assertIn('>nul chcp 65001', self.text)
+        self.assertIn('shell.Run """\' + $NodeExe + \'"" ""\' + $OmniMjs', self.text)
+
+    def test_free_models_env_clears_hidden_readonly_and_avoids_copy_item_attributes(self):
+        self.assertIn("function Clear-HiddenReadOnly", self.text)
+        self.assertIn("Clear-HiddenReadOnly $envFile", self.text)
+        self.assertNotIn("Copy-Item -LiteralPath $envExample -Destination $envFile", self.text)
+        self.assertIn("[IO.File]::ReadAllText($envExample, [System.Text.Encoding]::UTF8)", self.text)
+
+    def test_non_interactive_guards_browser_launches_and_batch_pause(self):
+        self.assertNotIn("if ([Environment]::UserInteractive) {", self.text)
+        self.assertIn("if ([Environment]::UserInteractive -and $env:ZENITH_NON_INTERACTIVE -ne '1')", self.text)
+        install_bat = (REPO_ROOT / "windows" / "install.bat").read_text(encoding="utf-8")
+        uninstall_bat = (REPO_ROOT / "windows" / "uninstall.bat").read_text(encoding="utf-8")
+        self.assertIn('if not "%ZENITH_NON_INTERACTIVE%"=="1" pause', install_bat)
+        self.assertNotRegex(install_bat, r"(?m)^\s*pause\s*$")
+        self.assertIn('if "%ZENITH_NON_INTERACTIVE%"=="1" set "SKIP_PAUSE=1"', uninstall_bat)
+        self.assertIn("if not defined SKIP_PAUSE pause", uninstall_bat)
+
+    def test_uninstall_ps1_ps51_utf8_and_service_lock_cleanup(self):
+        un_text = (REPO_ROOT / "windows" / "uninstall.ps1").read_text(encoding="utf-8")
+        for lineno, line in enumerate(un_text.splitlines(), 1):
+            self.assertNotIn("??", line, f"PS7 `??` in uninstall.ps1 line {lineno}")
+            self.assertNotIn("?.", line, f"PS7 `?.` in uninstall.ps1 line {lineno}")
+            if line.strip().startswith("#"):
+                continue
+            if re.search(r"\bGet-Content\b", line):
+                self.assertRegex(line, r"-Encoding\s+UTF8\b", f"uninstall.ps1 Get-Content missing -Encoding UTF8 line {lineno}")
+        self.assertIn("service stop", un_text)
+        self.assertIn("memory_mcp\\.py", un_text)
+        self.assertIn("$cfgPosixRe", un_text)
+        self.assertIn("$ancestorPids", un_text)
+        self.assertIn("$daemonExeRe", un_text)
+        self.assertIn("$lockRuntimeExeRe", un_text)
+        self.assertIn("Remove-Item -LiteralPath $configDir -Recurse -Force -ErrorAction Stop", un_text)
+        # User PATH cleanup of $configDir\bin must happen unconditionally BEFORE asking to delete $configDir
+        path_clean_pos = un_text.index("removed $binDir from User PATH")
+        delete_prompt_pos = un_text.index("Delete the OpenCode config folder")
+        self.assertLess(path_clean_pos, delete_prompt_pos)
+
+    def test_oc_status_reports_windows_services_and_survives_cp437_and_recycled_pids(self):
+        import email.message
+        import importlib.util
+        import io
+        import urllib.error
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("oc_status_win_test", str(CFG / "oc-status.py"))
+        assert spec and spec.loader
+        oc_status = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(oc_status)
+
+        # 1) OmniRoute listening with HTTP 401 (no API key yet) still shows in `services`, while gateway reports UNREACHABLE
+        raw_bytes = io.BytesIO()
+        cp437_stream = io.TextIOWrapper(raw_bytes, encoding="cp437", errors="strict", write_through=True)
+        err_401 = urllib.error.HTTPError("http://127.0.0.1:20128/", 401, "Unauthorized", email.message.Message(), None)
+        with (
+            mock.patch.object(sys, "platform", "win32"),
+            mock.patch.object(oc_status, "_win_sentinel_active", return_value=True),
+            mock.patch.object(oc_status, "probe_omniroute", return_value=False),
+            mock.patch("urllib.request.urlopen", side_effect=err_401),
+            mock.patch.object(oclib, "LAB_RESULTS", str(CFG / "does-not-exist-lab.json")),
+            mock.patch.object(oclib, "package_version_info", return_value={"installed": "2.7.0", "method": "cli"}),
+            mock.patch.object(oc_status, "sh", return_value="opencode v2.7.0"),
+            mock.patch.object(oc_status, "memory_status", return_value=None),
+            mock.patch("sys.stdout", cp437_stream),
+        ):
+            rc = oc_status.main()
+        self.assertEqual(rc, 0)
+        rendered = raw_bytes.getvalue().decode("cp437")
+        self.assertIn("services   opencode-sentinel, omniroute", rendered)
+        self.assertIn("gateway    OmniRoute: UNREACHABLE", rendered)
+        self.assertIn("never run -- ./model_lab.py --smoke", rendered)
+
+        # 2) _win_sentinel_active sets 64-bit wintypes.HANDLE and rejects non-Python / non-sentinel PIDs
+        status_src = (CFG / "oc-status.py").read_text(encoding="utf-8")
+        self.assertIn("wintypes.HANDLE", status_src)
+        self.assertIn("QueryFullProcessImageNameW", status_src)
+        self.assertNotIn("if cmdline else True", status_src)
+
+    def test_vault_sync_handles_cross_drive_relpath_and_winerror_1314_copytree_fallback(self):
+        from unittest import mock
+
+        import vault_sync
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / "cfg"
+            src = root / "bundled"
+            vault = root / "vault"
+            cfg.mkdir()
+            (src / "plans").mkdir(parents=True)
+            (src / "plans" / "SKILL.md").write_text(
+                "---\nname: plans\ndescription: Plan skill\n---\nSee [connectors](../../CONNECTORS.md).\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch("os.path.relpath", side_effect=ValueError("path is on mount 'D:', start on mount 'C:'")),
+                mock.patch.object(os, "name", "nt"),
+                mock.patch("os.symlink", side_effect=OSError(1314, "privilege not held")),
+            ):
+                vault_sync.sync_vault(str(cfg), str(src), str(vault))
+            copied = cfg / "skills" / "plans" / "SKILL.md"
+            self.assertTrue(copied.is_file())
+            self.assertFalse((cfg / "skills" / "plans").is_symlink())
+            self.assertIn("CONNECTORS.md", copied.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

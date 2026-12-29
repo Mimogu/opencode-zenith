@@ -163,24 +163,23 @@ class RecallSessionPartHydrationTest(unittest.TestCase):
             src.commit()
             src.close()
 
-            mem = sqlite3.connect(str(mem_path))
-            self.addCleanup(mem.close)
-            agy_recall.ensure_schema(mem)
-            # Simulate pre-fix watermark already at 1000 with missing Outcome:
-            mem.execute(
-                "INSERT INTO episodes(session_id, directory, title, time_updated, gist, hash) VALUES (?,?,?,?,?,?)",
-                ("ses_old_wm", "/home/u/proj", "Video research", 1000, "Video research\nRequest: Compare open-source AI video models", "oldhash"),
-            )
-            mem.execute("INSERT INTO kv(key, value) VALUES ('episodes_watermark', '1000')")
-            mem.commit()
+            with contextlib.closing(sqlite3.connect(str(mem_path))) as mem:
+                agy_recall.ensure_schema(mem)
+                # Simulate pre-fix watermark already at 1000 with missing Outcome:
+                mem.execute(
+                    "INSERT INTO episodes(session_id, directory, title, time_updated, gist, hash) VALUES (?,?,?,?,?,?)",
+                    ("ses_old_wm", "/home/u/proj", "Video research", 1000, "Video research\nRequest: Compare open-source AI video models", "oldhash"),
+                )
+                mem.execute("INSERT INTO kv(key, value) VALUES ('episodes_watermark', '1000')")
+                mem.commit()
 
-            with mock.patch.object(agy_recall, "embed", return_value=[]):
-                stats = agy_recall.index_episodes(mem, src_path=str(src_path), settle_ms=0)
-            self.assertEqual(stats["indexed"], 1)
-            repaired_gist = mem.execute("SELECT gist FROM episodes WHERE session_id='ses_old_wm'").fetchone()[0]
-            self.assertIn("Outcome: Outcome answer step 3: Wan 2.2 TI2V-5B works.", repaired_gist)
-            ver = mem.execute("SELECT value FROM kv WHERE key='episodes_hydration_version'").fetchone()[0]
-            self.assertEqual(ver, "2")
+                with mock.patch.object(agy_recall, "embed", return_value=[]):
+                    stats = agy_recall.index_episodes(mem, src_path=str(src_path), settle_ms=0)
+                self.assertEqual(stats["indexed"], 1)
+                repaired_gist = mem.execute("SELECT gist FROM episodes WHERE session_id='ses_old_wm'").fetchone()[0]
+                self.assertIn("Outcome: Outcome answer step 3: Wan 2.2 TI2V-5B works.", repaired_gist)
+                ver = mem.execute("SELECT value FROM kv WHERE key='episodes_hydration_version'").fetchone()[0]
+                self.assertEqual(ver, "2")
 
         with mock.patch.dict(os.environ, {"OPENCODE_LEXICAL_ONLY": "1"}):
             self.assertIsNone(agy_recall.embed(["test zero-ram lexical mode in python"]))

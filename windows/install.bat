@@ -5,7 +5,7 @@ cd /d "%~dp0"
 
 if not exist "%~dp0install.ps1" (
     echo install.ps1 is missing. Extract the whole zip first, then run install.bat from the extracted folder.
-    pause
+    if not "%ZENITH_NON_INTERACTIVE%"=="1" pause
     exit /b 1
 )
 
@@ -23,5 +23,5 @@ if "%RESULT%"=="0" (
 ) else (
     echo  Setup stopped with an error ^(code %RESULT%^). See the messages above.
 )
-pause
+if not "%ZENITH_NON_INTERACTIVE%"=="1" pause
 exit /b %RESULT%

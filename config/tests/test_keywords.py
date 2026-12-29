@@ -2,6 +2,7 @@
     python3 tests/test_keywords.py"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -20,10 +21,20 @@ SAMPLES = [
 
 
 def js_tokenize(texts):
-    code = ("import {tokenize} from './plugins/context-engine/keywords.mjs';"
-            "const t = JSON.parse(await Bun.stdin.text()); console.log(JSON.stringify(t.map(tokenize)));")
+    if shutil.which("bun"):
+        code = (
+            "import {tokenize} from './plugins/context-engine/keywords.mjs';"
+            "const t = JSON.parse(await Bun.stdin.text()); console.log(JSON.stringify(t.map(tokenize)));"
+        )
+        cmd = ["bun", "-e", code]
+    else:
+        code = (
+            "import fs from 'node:fs'; import {tokenize} from './plugins/context-engine/keywords.mjs';"
+            "const t = JSON.parse(fs.readFileSync(0, 'utf8')); console.log(JSON.stringify(t.map(tokenize)));"
+        )
+        cmd = ["node", "--input-type=module", "-e", code]
     out = subprocess.run(
-        ["bun", "-e", code],
+        cmd,
         check=False, cwd=CFG, input=json.dumps(texts), capture_output=True, text=True, timeout=30,
     )
     return json.loads(out.stdout)

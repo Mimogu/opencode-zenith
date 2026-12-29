@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -86,7 +87,104 @@ def probe_omniroute(omni_v1: str | None = None, *, timeout: float = 5.5) -> bool
     return False
 
 
+def _win_sentinel_active() -> bool:
+    pid_file = os.path.join(oclib.CONFIG_DIR, "sentinel.pid")
+    try:
+        with open(pid_file, encoding="utf-8") as fh:
+            pid = int(fh.read().strip())
+    except (OSError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    is_live_python = False
+    with contextlib.suppress(Exception):
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        open_proc = k32.OpenProcess
+        open_proc.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        open_proc.restype = wintypes.HANDLE
+        get_exit = k32.GetExitCodeProcess
+        get_exit.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        get_exit.restype = wintypes.BOOL
+        query_img = k32.QueryFullProcessImageNameW
+        query_img.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        query_img.restype = wintypes.BOOL
+        close_h = k32.CloseHandle
+        close_h.argtypes = [wintypes.HANDLE]
+        close_h.restype = wintypes.BOOL
+
+        handle = open_proc(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD(0)
+            if not (get_exit(handle, ctypes.byref(code)) and code.value == 259):
+                return False
+            buf_len = wintypes.DWORD(1024)
+            img_buf = ctypes.create_unicode_buffer(1024)
+            if query_img(handle, 0, img_buf, ctypes.byref(buf_len)):
+                exe_name = os.path.basename(img_buf.value).lower()
+                if not exe_name.startswith("python"):
+                    return False
+            is_live_python = True
+        finally:
+            close_h(handle)
+    if not is_live_python:
+        return False
+    if shutil.which("wmic"):
+        cmdline = sh(
+            ["wmic", "process", "where", f"ProcessId={pid}", "get", "CommandLine", "/value"],
+            timeout=5,
+        )
+        if "commandline=" in cmdline.lower():
+            return "sentinel.py" in cmdline.lower()
+    cmdline = sh(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            f"$p = Get-CimInstance Win32_Process -Filter 'ProcessId={pid}'; if ($p) {{ 'CommandLine=' + $p.CommandLine }}",
+        ],
+        timeout=15,
+    )
+    if "commandline=" in cmdline.lower():
+        return "sentinel.py" in cmdline.lower()
+    return False
+
+
+def _win_omniroute_service_active(omni_v1: str, omni_ok: bool) -> bool:
+    if omni_ok:
+        return True
+    import http.client
+    import urllib.error
+    import urllib.request
+
+    base = (omni_v1 or oclib.omniroute_v1_url()).rstrip("/")
+    for suffix in ("/api/v1", "/v1"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)].rstrip("/")
+            break
+    try:
+        with urllib.request.urlopen(f"{base}/", timeout=1.5) as resp:
+            return int(getattr(resp, "status", 0) or 0) > 0
+    except urllib.error.HTTPError as exc:
+        code = int(getattr(exc, "code", 0) or 0)
+        with contextlib.suppress(OSError):
+            exc.close()
+        return code > 0
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+
+
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            with contextlib.suppress(OSError, ValueError):
+                reconf(errors="replace")
+
     ladders = oclib.load_ladders()
     cfg = oclib.load_json(oclib.CONFIG_PATH, {}) or {}
     ledger = oclib.load_ledger()
@@ -106,11 +204,21 @@ def main() -> int:
         up = f"{pkg.get('installed') or '?'} ({method})"
     print(f"package    {up}")
 
-    active = (
-        [name for name in ("opencode-sentinel", "camofox-browser", "omniroute")
-         if sh(["systemctl", "--user", "is-active", name], timeout=3) == "active"]
-        if sys.platform != "win32" else []
-    )
+    omni_v1 = oclib.omniroute_v1_url()
+    omni_display = omni_v1.replace("http://", "").replace("https://", "").removesuffix("/v1")
+    omni_ok = probe_omniroute(omni_v1)
+
+    if sys.platform != "win32":
+        active = [
+            name for name in ("opencode-sentinel", "camofox-browser", "omniroute")
+            if sh(["systemctl", "--user", "is-active", name], timeout=3) == "active"
+        ]
+    else:
+        active = []
+        if _win_sentinel_active():
+            active.append("opencode-sentinel")
+        if _win_omniroute_service_active(omni_v1, omni_ok):
+            active.append("omniroute")
     print(f"services   {', '.join(active) or 'none active'}")
     mcp = cfg.get('mcp') or {}
     mcp = mcp.get('servers', mcp) if isinstance(mcp.get('servers'), dict) else mcp   # v2 nests them under "servers"
@@ -121,9 +229,6 @@ def main() -> int:
     print(f"mcp        {len(mcp)} configured, {enabled_mcp} enabled: {', '.join(sorted(mcp))}")
 
     # Gateway & Provider checks
-    omni_v1 = oclib.omniroute_v1_url()
-    omni_display = omni_v1.replace("http://", "").replace("https://", "").removesuffix("/v1")
-    omni_ok = probe_omniroute(omni_v1)
     print(f"gateway    OmniRoute: {f'healthy ({omni_display})' if omni_ok else 'UNREACHABLE'}")
 
     policy = oclib.routing_policy()
@@ -211,7 +316,7 @@ def main() -> int:
             top = max(sc, key=lambda k: float(sc.get(k, 0.0)))
             print(f"  {model:<48} best={sc[top]:5.1f} ({top})")
     else:
-        print("\nlast lab   never run — ./model_lab.py --smoke")
+        print("\nlast lab   never run -- ./model_lab.py --smoke")
 
     memory_status()
     return 0

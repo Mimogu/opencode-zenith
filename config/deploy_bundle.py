@@ -392,10 +392,13 @@ def render_and_merge_opencode_json(
         notes.append(f"  [✓] Kept your {len(old_mcp)} MCP server(s): " + ", ".join(sorted(old_mcp)))
 
     browse_cfg = target_mcp.get("browse")
-    if (
-        isinstance(browse_cfg, dict)
-        and isinstance(browse_cfg.get("timeout"), (int, float))
-        and not isinstance(browse_cfg.get("timeout"), bool)
+    if isinstance(browse_cfg, dict) and (
+        "timeout" not in browse_cfg
+        or browse_cfg.get("timeout") is None
+        or (
+            isinstance(browse_cfg.get("timeout"), (int, float))
+            and not isinstance(browse_cfg.get("timeout"), bool)
+        )
     ):
         browse_cfg["timeout"] = dict(BROWSE_MCP_TIMEOUT)
 
@@ -533,14 +536,23 @@ def detect_configured_providers(
 
 
 def _is_uncustomized_zenith_config(cfg: dict[str, Any], example: dict[str, Any]) -> bool:
-    """Return True only when zenith-config.json matches untouched template defaults."""
+    """Return True only when zenith-config.json matches untouched template defaults
+    (including providers previously auto-appended onto the template prefix)."""
     if cfg == example:
         return True
     if "goModels" in cfg or "goBalanceOff" in cfg:
         return False
-    for key in ("version", "routingProfile", "providers", "localModels", "nonFreeModels", "paidModels", "paidActions"):
+    for key in ("version", "routingProfile", "localModels", "nonFreeModels", "paidModels", "paidActions"):
         if cfg.get(key) != example.get(key):
             return False
+    ex_provs = example.get("providers")
+    cfg_provs = cfg.get("providers")
+    if not isinstance(ex_provs, list) or not isinstance(cfg_provs, list):
+        return False
+    if cfg_provs[: len(ex_provs)] != ex_provs:
+        return False
+    if not all(isinstance(p, str) and p.strip() for p in cfg_provs):
+        return False
     for opt_key in ("strongModels", "weakModels", "excludedModels"):
         val = cfg.get(opt_key, [])
         if val not in ([], example.get(opt_key, [])):

@@ -189,7 +189,10 @@ def sync_vault(config_dir: str, bundled_dir: str, vault_dir: str) -> None:
         skill_file = os.path.join(dst, "SKILL.md")
         with open(skill_file, encoding="utf-8") as f:
             content = f.read()
-        relative = os.path.relpath(config_dir, dst).replace(os.sep, "/")
+        try:
+            relative = os.path.relpath(config_dir, dst).replace(os.sep, "/")
+        except ValueError:
+            relative = os.path.abspath(config_dir).replace(os.sep, "/")
         adjusted = content.replace("](../../CONNECTORS.md)", f"]({relative}/CONNECTORS.md)")
         adjusted = adjusted.replace("](../../vendor/", f"]({relative}/vendor/")
         if adjusted != content:
