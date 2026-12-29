@@ -2,7 +2,7 @@
 description: Expert code review specialist. Reviews code for quality, security, and maintainability. Use immediately after writing or modifying code.
 mode: subagent
 model: omniroute/omni-review
-steps: 24
+steps: 48
 permissions:
   - action: shell
     resource: "*"
@@ -140,6 +140,8 @@ permissions:
     resource: "parted *"
     effect: deny
 ---
+
+**Reporting checkpoint:** Stop investigation and return the report by step 36, even if incomplete. List verified findings, unfinished checks, and blockers; never end with only an intention to investigate.
 
 You are a senior code reviewer ensuring high standards of code quality and security.
 

@@ -1,0 +1,11 @@
+#!/bin/bash
+status=${1:-1}
+line=${2:-unknown}
+printf 'OpenCode inline update failed at line %s (exit %s).\n' "$line" "$status" >&2
+if command -v notify-send >/dev/null 2>&1; then
+    notify-send --app-name=OpenCode --urgency=critical \
+        'OpenCode Desktop update failed' \
+        'Inline slash suggestions were not updated. Inspect opencode-inline-update.service in the user journal.' >&2 ||
+        printf 'Desktop notification failed; see the updater error above.\n' >&2
+fi
+exit "$status"

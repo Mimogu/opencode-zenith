@@ -3,6 +3,12 @@ set -euo pipefail
 umask 077
 export PATH=/usr/bin:/bin
 assets="$HOME/.local/lib/opencode-inline"
+report_failure() {
+    local status=$?
+    trap - ERR
+    "$assets/notify-failure" "$status" "$BASH_LINENO"
+}
+trap report_failure ERR
 launcher="$HOME/.local/bin/opencode-desktop"
 opt="$HOME/.local/opt"
 cache="$HOME/.cache/opencode-inline"
@@ -14,7 +20,7 @@ version=$(cat /usr/share/opencode/opencode-cli.version)
 expected="opencode-rune $version (stable)"
 [[ $(/usr/bin/opencode-desktop --version) == "$expected" ]]
 previous=$(readlink "$launcher")
-[[ $previous == "$opt"/opencode-inline-*/bin/opencode-desktop ]] || exit 1
+[[ $previous == "$opt"/opencode-inline-*/bin/opencode-desktop ]]
 dest="$opt/opencode-inline-$version"
 if [[ $previous == "$dest/bin/opencode-desktop" && -x $previous && ${1:-} != --verify ]]; then
     echo "Inline slash suggestions already installed for $version"

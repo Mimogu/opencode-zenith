@@ -2,7 +2,7 @@
 description: "Primary codebase scout and explorer. Use for locating files, searching symbols, tracing data flow, reading dependencies, and explaining code without modifying anything. Runs in an isolated subagent context to conserve primary agent's context window."
 mode: subagent
 model: opencode/muse-ember-1.1-free
-steps: 16
+steps: 24
 permissions:
   - action: shell
     resource: "*"
@@ -140,6 +140,8 @@ permissions:
     resource: "parted *"
     effect: deny
 ---
+
+**Reporting checkpoint:** Stop investigation and return the report by step 18, even if incomplete. List verified findings, unfinished checks, and blockers; never end with only an intention to investigate.
 
 # Codebase Scout & Explorer Specialist
 

@@ -2,7 +2,7 @@
 description: Security vulnerability detection and remediation specialist. Use after writing code that handles user input, authentication, API endpoints, or sensitive data.
 mode: subagent
 model: opencode/muse-ember-1.1-free
-steps: 24
+steps: 48
 permissions:
   - action: shell
     resource: "*"
@@ -170,6 +170,8 @@ permissions:
     resource: "parted *"
     effect: deny
 ---
+
+**Reporting checkpoint:** Stop investigation and return the report by step 36, even if incomplete. List verified findings, unfinished checks, and blockers; never end with only an intention to investigate.
 
 # Security Reviewer
 

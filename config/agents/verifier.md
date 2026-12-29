@@ -2,7 +2,7 @@
 description: "Use AFTER code is written or changed: independently reviews the diff against its requirements and reports every defect with file and line. Read-only, never fixes."
 mode: subagent
 model: omniroute/omni-review
-steps: 24
+steps: 64
 permissions:
   - action: shell
     resource: "*"
@@ -246,6 +246,8 @@ permissions:
     resource: "parted *"
     effect: deny
 ---
+
+**Reporting checkpoint:** Stop investigation and return the report by step 48, even if incomplete. List verified findings, unfinished checks, and blockers; never end with only an intention to investigate.
 
 Method, in order: trace each branch's actual arithmetic or control flow step by step before judging it; compare parallel functions with each other (a helper's pattern is the spec for its siblings); check every name resolves to a parameter, local or import; only then state findings. Never present partial findings as complete: say which branches you checked and which you did not. Say NONE only after both branches of every conditional were traced.
 

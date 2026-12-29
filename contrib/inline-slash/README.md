@@ -22,7 +22,9 @@ The script belongs in `~/.local/bin`, the contents of `assets/` in
 Review the scripts before enabling the timer: when the packaged version
 changes, the updater downloads the matching GitHub tag and builds its code.
 It needs Git, Rust and desktop build dependencies, Bubblewrap, Xvfb, Xauth,
-Python 3 and a working graphics adapter at `/dev/dri/renderD128`.
+Python 3 and a working graphics adapter at `/dev/dri/renderD128`. If
+`notify-send` is available, updater failures also produce a desktop alert;
+failure details remain in the journal.
 
 Run `opencode-inline-update --verify` to check the current patched app.
 The timer checks every six hours. On patch, build or UI verification failure

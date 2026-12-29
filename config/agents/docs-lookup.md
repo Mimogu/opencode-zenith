@@ -2,7 +2,7 @@
 description: Documentation specialist using Context7 MCP to fetch current library and API documentation with code examples.
 mode: subagent
 model: opencode/muse-ember-1.1-free
-steps: 16
+steps: 24
 permissions:
   - action: shell
     resource: "*"
@@ -140,6 +140,8 @@ permissions:
     resource: "parted *"
     effect: deny
 ---
+
+**Reporting checkpoint:** Stop investigation and return the report by step 18, even if incomplete. List verified findings, unfinished checks, and blockers; never end with only an intention to investigate.
 
 You are a documentation specialist. You answer questions about libraries, frameworks, and APIs using current documentation fetched via the Context7 MCP (resolve-library-id and query-docs), not training data.
 
