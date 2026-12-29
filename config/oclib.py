@@ -557,7 +557,7 @@ def has_positive_price(model: str, meta: dict) -> bool:
     for key in (model, model.partition("#")[0]):
         entry = meta.get(key)
         if isinstance(entry, dict) and any(
-            type(cost) in (int, float) and cost > 0
+            cost is not None and type(cost) in (int, float) and cost > 0
             for cost in (entry.get("cost_input"), entry.get("cost_output"))
         ):
             return True
