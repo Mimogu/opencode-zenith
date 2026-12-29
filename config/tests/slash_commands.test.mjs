@@ -606,7 +606,7 @@ test("context-engine Vision selectModel dynamically falls back to state/vision-m
     if (savedCfg === undefined) delete process.env.OPENCODE_CONFIG_DIR;
     else process.env.OPENCODE_CONFIG_DIR = savedCfg;
   }
-});
+}, 15_000); // Four independent plugin setups, including cold index loads.
 
 // ============================================================================
 // 8. Secrets, Browsers TTL/Intent Gating, SkillFinder & LearnChat Dynamic Pool

@@ -28,7 +28,7 @@ When a session needs a context handoff, Zenith should save the existing redacted
 
 ## Behavior
 
-- A manual handoff request or the existing automatic handoff threshold invokes the flow once per source-session handoff generation.
+- The confirmed context-rollover path invokes the flow once per source-session handoff generation, immediately after its YAML write succeeds. Model-switch continuity briefs remain unchanged because they do not write handoff YAML. The existing manual `/handoff` command remains the resume entry point.
 - Zenith writes the normal latest and per-source-session YAML files with owner-only permissions.
 - Zenith creates an independent session with a clear title, the source workspace location, and non-sensitive handoff metadata.
 - A synthetic resume notice containing the handoff instructions is queued in the new session with `resume:false`.
@@ -38,7 +38,7 @@ When a session needs a context handoff, Zenith should save the existing redacted
 
 ## Verification
 
-- Unit tests cover automatic and manual triggers, redaction, same-workspace creation, no automatic inference, deep-link format, failure handling, and idempotency.
+- Unit tests cover rollover triggering, redaction, same-workspace creation, no automatic inference, deep-link format, failure handling, and idempotency.
 - The complete Bun/Python/Node suites, audit, and Linux smoke test must pass.
 - Deployment must preserve custom configuration and credentials.
 - A disposable live V2 check must confirm that the target session exists, contains the queued resume notice, and has not started model work.

@@ -68,6 +68,49 @@ describe("zenith-config.mjs routing & positive billing guards", () => {
     expect(loaded.localModels).toEqual(["ollama/local-1"]);
   });
 
+  test("known prices block automatic free use without granting paid consent", () => {
+    const dir = mkTempDir();
+    const file = path.join(dir, "zenith-config.json");
+    const model = "nvidia/team/metered";
+    fs.writeFileSync(file, JSON.stringify(baseCfg));
+    fs.writeFileSync(path.join(dir, "ladders.json"), JSON.stringify({
+      meta: { [model]: { cost_output: 2 }, "nvidia/team/free": { cost_input: 0, cost_output: 0 } },
+    }));
+    const policy = loadZenithConfig(file);
+    for (const action of ["background", "default", "subagent", "fallback"]) {
+      expect(allowed(model + "#high", action, policy)).toBe(false);
+    }
+    expect(allowed("nvidia/team/free", "default", policy)).toBe(true);
+    expect(allowed(model, "fallback", { ...policy, paidModels: [model] })).toBe(true);
+    expect(allowed(model, "background", { ...policy, paidModels: [model] })).toBe(false);
+  });
+
+  test("child routing checks cooldowns and shared caps before honoring model pins", () => {
+    const dir = mkTempDir();
+    process.env.OPENCODE_CONFIG_DIR = dir;
+    const first = "nvidia/team/busy", second = "opencode/demo-free", last = "openrouter/team/ok:free";
+    const policy = { ...baseCfg, routingProfile: "free-only", localModels: [], providers: ["nvidia", "opencode", "openrouter"] };
+    fs.mkdirSync(path.join(dir, "agents"));
+    fs.writeFileSync(path.join(dir, "agents/explorer.md"), `---\nmodel: ${first}\n---\n`);
+    fs.writeFileSync(path.join(dir, "ladders.json"), JSON.stringify({ categories: { explore: [first, second, last] } }));
+    const future = Date.now() / 1000 + 300;
+    const ledger = path.join(dir, ".cooldown_state.json");
+    fs.writeFileSync(ledger, JSON.stringify({
+      [first]: { cooldown_until: future },
+      "opencode/other-free": { cooldown_until: future, last_error: "account limit" },
+    }));
+    for (const model of [undefined, first + "#high", second]) {
+      const event = { tool: "subagent", input: { agent: "explorer", model } };
+      expect(routeChild(event, policy)).toBeNull();
+      expect(event.input.model).toBe(last);
+    }
+    const fresh = { tool: "subagent", input: { agent: "explorer" } };
+    expect(routeChild(fresh, { ...policy, providers: ["nvidia"] })).toContain("blocked");
+    fs.writeFileSync(ledger, JSON.stringify({ [first]: { cooldown_until: 1 } }));
+    expect(routeChild(fresh, policy)).toBeNull();
+    expect(fresh.input.model).toBeUndefined();
+  });
+
   test("isFreeModel recognizes free direct tiers (nvidia/*, explabs/*, opencode/big-pickle, localModels) and blocks excludedModels", () => {
     expect(isFreeModel("nvidia/nvidia/nemotron-3-ultra-550b-a55b", baseCfg)).toBe(true);
     expect(isFreeModel("explabs/gpt-6-luna", baseCfg)).toBe(true);

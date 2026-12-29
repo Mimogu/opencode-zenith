@@ -9,6 +9,7 @@
   "strongModels": [],
   "weakModels": [],
   "excludedModels": [
+    "opencode/subq-savant-1.4-free",
     "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
     "openrouter/nvidia/nemotron-3-ultra-550b-a55b",
     "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",

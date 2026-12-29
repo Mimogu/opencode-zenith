@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import { categoryForAgent } from "../../lib/agent-categories.mjs";
 import { isVisionModel } from "../../lib/provider-capabilities.mjs";
+import { goMeterExhausted, isOpencodeFreeModel, opencodeFreeCapped } from "../../lib/provider-limits.mjs";
 
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const IS_REPO_CHECKOUT = fs.existsSync(path.join(SELF_DIR, "..", ".git"));
@@ -119,36 +120,34 @@ export function routeChild(e, cfg = loadZenithConfig()) {
   const isVisionAgent = category === "vision";
   const root = configDir();
 
-  if (e.input.model) {
-    const modelOk = allowed(e.input.model, "subagent", cfg) && (!isVisionAgent || isVisionModel(e.input.model, root));
-    if (modelOk) return null;
-  } else {
-    const agentModel = configuredAgentModel(agentName);
-    const modelOk = Boolean(agentModel) && allowed(agentModel, "subagent", cfg) && (!isVisionAgent || isVisionModel(agentModel, root));
-    if (modelOk) return null;
-  }
+  let cooldown = {};
+  try { cooldown = JSON.parse(fs.readFileSync(path.join(root, ".cooldown_state.json"), "utf8")) ?? {}; } catch {}
+  const now = Date.now();
+  const capped = opencodeFreeCapped({ now, configDir: root, state: cooldown, policy: cfg });
+  const goOut = goMeterExhausted(now, path.join(root, "state/subscription.json"));
+  const eligible = (m) => {
+    if (!allowed(m, "subagent", cfg) || (capped && isOpencodeFreeModel(m)) ||
+        (goOut && m.startsWith("opencode-go/"))) return false;
+    const base = m.split("#")[0];
+    if (cooldown[m]?.cooldown_until > now / 1000 || cooldown[base]?.cooldown_until > now / 1000) return false;
+    return !isVisionAgent || isVisionModel(m, root);
+  };
+  if (eligible(e.input.model || configuredAgentModel(agentName))) return null;
 
   let categories = {};
-  let cooldown = {};
   const laddersPath = fs.existsSync(path.join(root, "ladders.json"))
     ? path.join(root, "ladders.json")
     : path.join(SELF_DIR, "ladders.json");
   try {
     categories = JSON.parse(fs.readFileSync(laddersPath, "utf8")).categories || {};
   } catch {}
-  try { cooldown = JSON.parse(fs.readFileSync(path.join(root, ".cooldown_state.json"), "utf8")); } catch {}
-  const now = Date.now() / 1000;
 
   const baseChain = isVisionAgent
     ? [...(categories?.vision || []), ...(categories?.explore || []), ...(categories?.build || [])]
     : [...(categories?.[category] || []), ...(categories?.build || [])];
-  const rawCandidates = [...new Set([...(cfg.localModels || []), ...baseChain, ...(cfg.paidModels || [])])];
-  const candidates = isVisionAgent
-    ? rawCandidates.filter((m) => isVisionModel(m, root))
-    : rawCandidates;
+  const candidates = [...new Set([...(cfg.localModels || []), ...baseChain, ...(cfg.paidModels || [])])];
 
   const free = { ...cfg, routingProfile: "free-only", paidActions: [] };
-  const eligible = (m) => allowed(m, "subagent", cfg) && !(cooldown[m]?.cooldown_until > now);
   const choice = candidates.find((m) => eligible(m) && allowed(m, "subagent", free)) ?? candidates.find(eligible);
   if (!choice) {
     return isVisionAgent

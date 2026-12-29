@@ -417,13 +417,13 @@ yay -Syu opencode-desktop-bin     # or opencode / opencode-bin; or: sudo pacman 
 
 ### Resilience, Failback & Hygiene Hardening (2026-12-22)
 
-- **Cross-provider paid failback (`plugins/auto-failover/index.js`):** OpenCode's `experimental.model.resolve` cannot swap `providerID` across providers (doing so throws `SessionRunnerModel.ModelUnavailableError` before the retry loop). Paid failback now mutates `ev.model` only when `sameProvider(cur, target)` holds; cross-provider failback schedules `api.session.switchModel(...)` and also runs cleanly on `experimental.idle` turn boundaries.
+- **Cross-provider model resolution (`plugins/auto-failover/index.js`):** OpenCode's `experimental.model.resolve` cannot swap `providerID` across providers (doing so throws `SessionRunnerModel.ModelUnavailableError` before the retry loop). Dynamic recovery, compaction, Go routing and paid failback mutate `ev.model` only when `sameProvider(cur, target)` holds. Cross-provider targets use `api.session.switchModel(...)` for subsequent requests; if that API is absent or fails, the in-flight provider stays unchanged for retry/recovery.
 - **Scoped OmniRoute 401 cooldowns (`missingKeyModels`):** When `OMNIROUTE_API_KEY` is set, a `401` on a specific gateway upstream (`omniroute/<upstream>/<model>`) cools only `omniroute/<upstream>/*` instead of cooling all `omniroute/*` routes.
 - **Idle `provider.no-route` recovery:** `experimental.idle` now recovers from `provider.no-route` / `ModelUnavailableError` in addition to `provider.chatgpt-limit`, `provider.quota`, and `provider.go-active`.
 - **Non-chat model exclusion (`NON_CHAT_MODEL` / `NON_CHAT_RE`):** Non-chat models such as `omniroute/omni-image` are excluded from chat failover chains and replaced by `oclib.sync_config_models` if ever left as `opencode.json["model"]`.
 - **Go meter refresh under `maximum-quality` (`subscription.py`):** Refreshes `state/subscription.json` whenever `routingProfile != "free-only"` and Go models are configured (keeping `goMeterExhausted()` accurate outside `balanced` mode).
 - **Context-engine resilience & diagnostics:** Added deterministic model-switch handoff briefs (`handoff.mjs`), OmniRoute fallbacks to `LEARN_MODELS` when `omni-review` returns HTTP 503, and guarded undefined episode cosines in `route-cli.mjs`.
-- **Test isolation & type safety:** `nextSafetyModel()` accepts an optional `stateArg` so `tests/failover.test.mjs` never flakes on live `.cooldown_state.json`; `zenith-config.mjs` blocks `nonFreeModels` for `background` actions even under `custom`; `pyright` reports 0 errors.
+- **Failover limits:** Retry and failure recovery share three automatic switch attempts per user turn in each plugin instance. They stop on a repeated target or explicit content rejection. `zenith-config.mjs` blocks `nonFreeModels` for `background` actions even under `custom`.
 
 ### OpenCode v2.6.7 Native Migration & Frontier Agentic Upgrades (2026-12-23)
 

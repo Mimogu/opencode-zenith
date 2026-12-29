@@ -61,6 +61,7 @@ import {
   buildHandoffV2,
   writeHandoffFile,
 } from "./handoff.mjs";
+import { SessionHandoffCoordinator } from "./session-handoff.mjs";
 import { appsIn } from "./apps.mjs";
 import { Vision } from "./vision.mjs";
 import { Browsers, browserSheet, browserServers } from "./browsers.mjs";
@@ -118,7 +119,8 @@ function makeLogger(configDir) {
       if (fs.existsSync(logFile) && fs.statSync(logFile).size > 1024 * 1024) {
         fs.writeFileSync(logFile, fs.readFileSync(logFile, "utf-8").split("\n").slice(-1000).join("\n"));
       }
-      fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${msg}\n`);
+      fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${msg}\n`, { mode: 0o600 });
+      fs.chmodSync(logFile, 0o600);
     } catch {}
   };
 }
@@ -611,6 +613,7 @@ export default {
   async setup(api) {
     if (process.env.OPENCODE_CONTEXT_ENGINE === "0") return;
     if (!api?.session?.hook) return;
+    const sessionHandoff = new SessionHandoffCoordinator(api);
 
     const DIR = resolveConfigDir();
     const OPENCODE_DB = resolveOpencodeDb(DIR);
@@ -1103,14 +1106,17 @@ export default {
           const lastMsg = Array.isArray(ev.messages) && ev.messages.length ? ev.messages[ev.messages.length - 1] : null;
           const isCleanBoundary = lastMsg?.role === "user";
           let rolloverNotice = "";
-          if (budget.shouldRollover && isCleanBoundary && !isSubagentSession && ev.sessionID && !COMPACTION.test(text)) {
+          const manualHandoff = /^# Zenith New Handoff\b/.test(text.trim());
+          if ((budget.shouldRollover || manualHandoff) && isCleanBoundary && !isSubagentSession &&
+              ev.sessionID && !COMPACTION.test(text) && process.env.OPENCODE_NO_HANDOFF !== "1" &&
+              !lastMsg.metadata?.synthetic && lastMsg.type !== "synthetic" && !/^Zenith handoff saved:/.test(text)) {
             const prevLatch = rolloverLatch.get(ev.sessionID);
             const curTurns = turnInfo?.turns || 1;
             const cooldownOk =
               !prevLatch ||
               (curTurns - prevLatch.turnIndex >= 5) ||
               (budget.estimatedTokens - prevLatch.tokens >= 25_000);
-            if (cooldownOk) {
+            if (cooldownOk || (manualHandoff && prevLatch?.turnIndex !== curTurns)) {
               rolloverLatch.set(ev.sessionID, { turnIndex: curTurns, tokens: budget.estimatedTokens, at: Date.now() });
               if (rolloverLatch.size > 300) rolloverLatch.delete(rolloverLatch.keys().next().value);
               if (!gitTruth && workDir) {
@@ -1130,7 +1136,14 @@ export default {
               });
               const written = workDir ? writeHandoffFile(workDir, ev.sessionID, yaml) : null;
               const handoffLoc = written ? written.path : ".zenith/handoffs/latest.yaml";
-              rolloverNotice = `<system-reminder>\nContext rollover recommended (${budget.tier}, ~${budget.estimatedTokens} tokens, compactions=${compactionCount}). A v2 handoff snapshot was saved to ${handoffLoc}. At a clean breakpoint, recommend starting a fresh session with \`/handoff\` (or compacting cleanly if continuing in this TUI).\n</system-reminder>`;
+              const target = written && await sessionHandoff.create({
+                sourceSessionID: ev.sessionID, workDir, turn: id, handoffPath: written.path, yaml,
+              });
+              const action = target
+                ? `Show this exact Markdown link to the user in your reply: ${target.notice}. Type continue there to resume. Manual fallback: /handoff ${ev.sessionID}.`
+                : written ? `Resume with /handoff ${ev.sessionID} in a fresh session.`
+                  : "Snapshot write failed. Do not claim a handoff was saved.";
+              rolloverNotice = `<system-reminder>\nContext rollover recommended (${budget.tier}). ${action}\n</system-reminder>`;
               log(`${ev.sessionID} rollover-latch: tier=${budget.tier} tokens=${budget.estimatedTokens} compactions=${compactionCount} file=${handoffLoc}`);
             }
           }
@@ -1438,6 +1451,13 @@ export default {
     );
 
     await Promise.all(hookRegistrations);
+    if (api.event?.subscribe) {
+      const controller = new AbortController();
+      void sessionHandoff.listen(api.event, controller.signal).catch(() => {
+        if (!controller.signal.aborted) log("handoff: idle notifications unavailable");
+      });
+      return () => controller.abort();
+    }
   },
 };
 export { ownMachineSession, ownMachineChange, CONTINUE_NOTE, listCheckpoints, restoreCheckpoint };

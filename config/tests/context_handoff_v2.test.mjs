@@ -341,8 +341,15 @@ test("buildHandoffV2 & writeHandoffFile: compact <=3 KB YAML with all sections, 
 
   const outDir = makeTempDir("zenith-handoff-dir-");
   try {
+    const dir = path.join(outDir, ".zenith", "handoffs");
+    fs.mkdirSync(dir, {recursive:true});
+    fs.chmodSync(dir, 0o755);
     const res = writeHandoffFile(outDir, "ses_v2_test", yaml);
     assert.ok(res);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+      for (const f of [res.path, res.latestPath]) assert.equal(fs.statSync(f).mode & 0o777, 0o600);
+    }
     assert.equal(fs.readFileSync(res.path, "utf8"), yaml);
     assert.equal(fs.readFileSync(res.latestPath, "utf8"), yaml);
     assert.ok(res.path.endsWith(path.join(".zenith", "handoffs", "ses_v2_test.yaml")));
@@ -457,11 +464,17 @@ test("context-engine integration: measured tokens (fast-path without RPC), compa
 
     const hooks = {};
     let measuredInput = 195_000;
+    let sendIdle;
     let contextRpcCalls = 0;
+    const created = [], notices = [];
     const api = {
       location: { directory: workDir },
+      event: { async *subscribe() { yield await new Promise(resolve => {sendIdle = resolve}); } },
       session: {
         hook: async (name, fn) => { hooks[name] = fn; },
+        get: async () => ({ location: {directory: workDir} }),
+        create: async input => { created.push(input); return input; },
+        synthetic: async input => notices.push(input),
         context: async () => {
           contextRpcCalls += 1;
           return { tokens: { input: measuredInput, cache: { read: 5_000 } } };
@@ -502,6 +515,16 @@ test("context-engine integration: measured tokens (fast-path without RPC), compa
     assert.ok(savedYaml.includes('branch: "main"'));
 
     const u1Text = JSON.stringify(ev1.messages[0].content);
+    assert.equal(created.length, 1);
+    assert.equal(created[0].location.directory, workDir);
+    assert.ok(!created[0].parentID);
+    assert.equal(notices.length, 1);
+    sendIdle({data:{sessionID:sid}});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(notices.map(n => [n.sessionID,n.resume]), [[created[0].id,false],[sid,false]]);
+    assert.ok(notices[0].text.includes(savedYaml));
+    assert.ok(notices[1].text.includes(`opencode://session/${created[0].id}`));
+    assert.ok(u1Text.includes(`opencode://session/${created[0].id}`));
     assert.ok(u1Text.includes("/handoff"), "rollover reminder should be injected on clean boundary");
 
     // 3. When ev.messages carries assistant token usage, api.session.context() RPC is skipped AND cooldown suppresses spam
@@ -519,6 +542,7 @@ test("context-engine integration: measured tokens (fast-path without RPC), compa
       ],
     };
     await hooks.context(ev2);
+    assert.equal(created.length, 1);
     assert.equal(contextRpcCalls, 1, "api.session.context() should be skipped when ev.messages already has usage");
     const u2Text = JSON.stringify(ev2.messages[2].content);
     assert.equal(u2Text.includes("Context rollover recommended"), false, "cooldown must suppress spam on turn 2");

@@ -447,7 +447,20 @@ describe("Phase 2: recoverFailedSession, retry & outbound context hook integrati
     const compactsAfterFirst = compacted.length;
     assert.equal(compactsAfterFirst, 2);
 
-    // Second retry on same session -> circuit breaker blocks compact(), queues pendingCliffPayload!
+    // An attempt counter reset must not replay the same switch in this turn.
+    const repeat = { retry: true };
+    const switchCount = switched.length;
+    await hooks.get("retry")({
+      sessionID: "ses_retry_cb", agent: "build", attempt: 1,
+      model: { providerID: "google-ai-plan", id: "gemini-3-pro" },
+      error: { type: "provider.rate-limit", status: 429, message: "rate limit" },
+      decision: repeat,
+    });
+    assert.equal(repeat.retry, false);
+    assert.equal(switched.length, switchCount);
+
+    // A new user turn resets failover, but not the compaction circuit breaker.
+    currentMsgs.push({ type: "user", role: "user", id: "u3", text: "Continue the task" });
     const dec2 = { retry: false, delay: 999 };
     await hooks.get("retry")({
       sessionID: "ses_retry_cb",
@@ -458,6 +471,7 @@ describe("Phase 2: recoverFailedSession, retry & outbound context hook integrati
       decision: dec2,
     });
     assert.equal(compacted.length, compactsAfterFirst);
+    assert.equal(dec2.retry, true);
 
     const retryOutboundEv = { sessionID: "ses_retry_cb", messages: [...currentMsgs] };
     await hooks.get("context")(retryOutboundEv);
@@ -476,6 +490,16 @@ describe("Phase 2: recoverFailedSession, retry & outbound context hook integrati
       model: { providerID: "opencode", id: "muse-ember-1.1-free" },
     };
     await hooks.get("experimental.model.resolve")(compEv);
-    assert.deepEqual(compEv.model, { providerID: "nvidia", id: "nvidia/nemotron-3.5-super-vl-120b-a12b" });
+    assert.equal(compEv.model.providerID, "opencode");
+    assert.equal(switched.at(-1).sessionID, "ses_comp_res");
+    assert.deepEqual(switched.at(-1).model, { providerID: "nvidia", id: "nvidia/nemotron-3.5-super-vl-120b-a12b" });
+    for (const switchModel of [undefined, async () => { throw new Error("no switch"); }]) {
+      const hooks = new Map();
+      const cleanup = await autoFailover.setup({ session: { hook: (n, f) => hooks.set(n, f), switchModel } });
+      const event = { sessionID: "no-switch", kind: "compaction", agent: "compaction", model: { providerID: "opencode", id: "muse-ember-1.1-free" } };
+      await hooks.get("experimental.model.resolve")(event);
+      assert.equal(event.model.providerID, "opencode");
+      cleanup();
+    }
   });
 });

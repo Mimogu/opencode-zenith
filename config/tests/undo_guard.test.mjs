@@ -47,6 +47,11 @@ test("backup keeps the tree under its absolute path, skips what is too big, and 
   expect(fs.readFileSync(path.join(r.dir, a), "utf-8")).toContain("timeout = 600");
   expect(fs.existsSync(path.join(r.dir, sub, "config.json"))).toBe(true);
   expect(fs.readFileSync(path.join(root, "INDEX.log"), "utf-8")).toContain("ses_abc12345xyz");
+  if (process.platform !== "win32") {
+    expect(fs.statSync(root).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(r.dir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(path.join(root, "INDEX.log")).mode & 0o777).toBe(0o600);
+  }
   expect(backup([sub], { root, maxItem: 1 }).skipped.length).toBe(1);
   expect(prune(root, { now: Date.now() + 15 * 86_400_000 })).toBeGreaterThan(0);
   expect(fs.readdirSync(root).filter((n) => /^\d{8}-/.test(n))).toEqual([]);

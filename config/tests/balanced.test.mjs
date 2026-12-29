@@ -62,7 +62,7 @@ test("only a matching workspace and opt-in agent use Go; quota falls back to fre
     for(const folder of ["plugins/auto-failover","plugins/context-engine","lib","state"])
       fs.mkdirSync(path.join(dir,folder),{recursive:true});
     for(const file of ["oclib.py","plugins/auto-failover/index.js","plugins/context-engine/strong-model.mjs",
-      "plugins/context-engine/media.mjs","plugins/context-engine/nudge-gate.mjs","lib/zenith-config.mjs","lib/balanced.mjs"])
+      "plugins/context-engine/media.mjs","plugins/context-engine/nudge-gate.mjs","lib/zenith-config.mjs","lib/provider-limits.mjs","lib/balanced.mjs"])
       fs.copyFileSync(path.join(import.meta.dir,"..",file),path.join(dir,file));
     const write=(name,value)=>fs.writeFileSync(path.join(dir,name),JSON.stringify(value));
     write("opencode.json",{model:"opencode/free-free"});
@@ -74,12 +74,12 @@ test("only a matching workspace and opt-in agent use Go; quota falls back to fre
     write("state/subscription.json",active);
     fs.writeFileSync(path.join(dir,"state/go-workspace.sha256"),"trusted");
     const plugin=(await import(path.join(dir,"plugins/auto-failover/index.js"))).default;
-    const hooks={}; let switched;
-    cleanup = await plugin.setup({session:{hook:(name,f)=>hooks[name]=f,switchModel:async e=>{switched=e.model;}}});
+    const hooks={}, queued=[];
+    cleanup = await plugin.setup({session:{hook:(name,f)=>hooks[name]=f,switchModel:async e=>{queued.push(e.model);}}});
     const resolve=async(agent="balanced",kind="primary",id="free-free")=>{
-      const e={agent,kind,sessionID:"simulation",model:{providerID:"opencode",id}};
+      const e={agent,kind,sessionID:"simulation",model:{providerID:"opencode",id}}, before=queued.length;
       await hooks["experimental.model.resolve"](e);
-      return e.model.providerID;
+      return e.model.providerID === "opencode" && queued.length > before ? queued.at(-1).providerID : e.model.providerID;
     };
     expect(await resolve("build")).toBe("opencode");
     expect(await resolve("balanced","title")).toBe("opencode");
@@ -90,13 +90,13 @@ test("only a matching workspace and opt-in agent use Go; quota falls back to fre
     write("state/subscription.json",active);
     await hooks.retry({sessionID:"simulation",agent:"balanced",attempt:1,model,
       error:{status:429,type:"provider.quota",message:"quota exhausted"},decision:{}});
-    expect(switched).toEqual({providerID:"opencode",id:"free-free"});
+    expect(queued.at(-1)).toEqual({providerID:"opencode",id:"free-free"});
     expect(await resolve()).toBe("opencode");
     write("zenith-config.json",{...cfg,nonFreeModels:["omniroute/blocked"]});
     const vision=async()=>{
-      const e={agent:"vision",kind:"primary",model:{providerID:"omniroute",id:"blocked"}};
+      const e={sessionID:"simulation",agent:"vision",kind:"primary",model:{providerID:"omniroute",id:"blocked"}};
       await hooks["experimental.model.resolve"](e);
-      return e.model.providerID;
+      return queued.at(-1).providerID;
     };
     write(".cooldown_state.json",{"opencode/free-free":{cooldown_until:1e11},"omniroute/backup":{cooldown_until:1e11}});
     expect(await vision()).toBe("opencode");

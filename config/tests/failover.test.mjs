@@ -152,21 +152,41 @@ test("standbyModels falls back to declared NVIDIA models when reviewer-ranking h
   expect(pick).toMatch(/^nvidia\//);
 });
 
-test("content-safety rejections fail over within the attempt, skipping Claude routes", async () => {
-  const { CONTENT_REJECTED, nextSafetyModel } = await import("../plugins/auto-failover/index.js");
-  expect(CONTENT_REJECTED.test("input rejected by content safety screening")).toBe(true);
-  expect(CONTENT_REJECTED.test("rate limit exceeded")).toBe(false);
-  const chain = [
-    "opencode/muse-ember-1.1-free",
-    "omniroute/agy/claude-sonnet-4-6",
-    "explabs/gpt-6-luna",
-    "omniroute/omni-code",
-    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-  ];
-  const saver = {version: 1, routingProfile: "subscription-saver", providers: ["opencode"],
-    localModels: [], paidModels: [], paidActions: []};
-  expect(nextSafetyModel(chain[1], "build", chain, saver, {})).toBe(chain[0]);
-  expect(nextSafetyModel(chain[1], "build", chain.slice(1), saver, {})).toBeNull();
+test("explicit safety rejection stops retry and idle recovery even inside HTTP 200", async () => {
+  const plugin = (await import("../plugins/auto-failover/index.js")).default;
+  const hooks = new Map(), switched = [];
+  const model = { providerID: "opencode", id: "muse-ember-1.1-free" };
+  const error = { status: 200, type: "provider.invalid-request", message: "upstream stream failed",
+    response: { body: '{"error":{"message":"[422]: input rejected by content safety screening"}}' } };
+  const dispose = await plugin.setup({ session: {
+    hook: (name, fn) => hooks.set(name, fn),
+    switchModel: async arg => switched.push(arg),
+    context: async () => [{ type: "assistant", model, finish: "error", error }],
+  } });
+  try {
+    for (const status of [200, 422]) {
+      const decision = { retry: true };
+      await hooks.get("retry")({ sessionID: "reject", model, attempt: 2, error: { ...error, status }, decision });
+      expect(decision.retry).toBe(false);
+    }
+    await hooks.get("experimental.idle")({ sessionID: "reject" });
+    expect(switched).toEqual([]);
+  } finally { dispose(); }
+});
+
+test("failover budget spans retries and synthetic continuations, not new user turns or sessions", async () => {
+  const { createSwitchBudget } = await import("../plugins/auto-failover/index.js");
+  const reserve = createSwitchBudget();
+  const msgs = [{ type: "user", id: "u1" }];
+  expect(reserve("a", msgs, "A", "B")).toBe(true);
+  expect(reserve("a", msgs, "B", "A")).toBe(false);
+  msgs.push({ type: "synthetic", id: "s1" });
+  expect(reserve("a", msgs, "B", "C")).toBe(true);
+  expect(reserve("a", msgs, "C", "D")).toBe(true);
+  expect(reserve("a", [], "D", "E")).toBe(false);
+  expect(reserve("a", msgs, "D", "E")).toBe(false);
+  expect(reserve("b", msgs, "A", "B")).toBe(true);
+  expect(reserve("a", [...msgs, { type: "user", id: "u2" }], "A", "B")).toBe(true);
 });
 
 test("ChatGPT subscription usage limit and Model is unavailable are detected and trigger account cooldown", async () => {
@@ -384,6 +404,7 @@ test("cross-provider paid failback never mutates ev.model in model.resolve and i
       "plugins/context-engine/media.mjs",
       "plugins/context-engine/nudge-gate.mjs",
       "lib/zenith-config.mjs",
+      "lib/provider-limits.mjs",
       "lib/balanced.mjs",
       "lib/provider-capabilities.mjs",
     ]) {
@@ -1062,6 +1083,8 @@ test("retired models (nemotron-3-ultra-550b-a55b, ddgw/*), Google AI Ultra paid 
 
   const exampleCfg = loadZenithConfig(path.join(import.meta.dir, "..", "zenith-config.example.json"));
   expect(exampleCfg.excludedModels).toEqual(DEFAULT_EXCLUDED_MODELS);
+  expect(isFreeModel("opencode/subq-savant-1.4-free", exampleCfg)).toBe(false);
+  expect(fallbackChain(["opencode/subq-savant-1.4-free", "opencode/muse-ember-1.1-free"], exampleCfg)).toEqual(["opencode/muse-ember-1.1-free"]);
   expect(isModelListed("ddgw/gpt-4o-mini", exampleCfg.excludedModels)).toBe(true);
   expect(isModelListed("omniroute/ddgw/claude-3-haiku#fast", exampleCfg.excludedModels)).toBe(true);
   expect(isFreeModel("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", exampleCfg)).toBe(false);

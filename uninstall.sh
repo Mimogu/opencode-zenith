@@ -79,6 +79,14 @@ for name in see doc-audit email-check oc-approve oc-lessons oc-skills undo-list 
   rm -f "$helper"
   echo "  [-] Removed $helper"
 done
+
+for name in opencode opencode-desktop; do
+  wrapper="$HOME/.local/bin/$name"
+  [ -f "$wrapper" ] && [ ! -L "$wrapper" ] || continue
+  head -c 128 "$wrapper" | grep -Fxq '# Managed by OpenCode Zenith (uv_cwd guard + on-demand stack)' || continue
+  rm -f "$wrapper"
+  echo "  [-] Removed $wrapper (managed wrapper)"
+done
 for pair in \
   "zenith-dream:zenith_dream.py" \
   "zenith-loop:zenith_loop.py" \

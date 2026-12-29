@@ -15,6 +15,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+import oclib
+
 ROOT = Path(__file__).resolve().parent
 
 PRIVATE = (
@@ -664,7 +666,7 @@ def is_opencode_free_capped(
             return True
 
         checked_ms = _timestamp_ms(sub.get("checked"))
-        fresh = checked_ms is None or (now_ms - checked_ms <= 24 * 3600 * 1000)
+        fresh = checked_ms is not None and 0 <= now_ms - checked_ms <= 24 * 3600 * 1000
         models = sub.get("models")
         has_go_models = isinstance(models, list) and any(
             isinstance(m, str) and m.startswith("opencode-go/") for m in models
@@ -930,8 +932,14 @@ def resolve_best_model(
                 for item in entries:
                     add_candidate(item)
 
+    # Installing a provider key is not permission to spend on background/default slots.
+    meta = ladders_data.get("meta")
+    prices = meta if isinstance(meta, dict) else {}
+    policy = dict(z_cfg or {})
     for allow_cooling in (False, True):
         for cand in candidates:
+            if not oclib.is_free(cand, policy) or oclib.has_positive_price(cand, prices):
+                continue
             if not _is_model_authorized(
                 cand,
                 env_map=env_map,

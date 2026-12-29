@@ -501,7 +501,8 @@ class SentinelCappedFreeAndNotifyTest(unittest.TestCase):
             self.assertEqual(eff2[cat], "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b")
 
         # Direct probe() also short-circuits to "capped" without spawning run_model
-        with patch.object(oclib, "run_model", side_effect=AssertionError("must not invoke run_model")):
+        with patch.object(oclib.time, "time", return_value=now), \
+                patch.object(oclib, "run_model", side_effect=AssertionError("must not invoke run_model")):
             self.assertEqual(sentinel.probe("opencode/muse-ember-1.1-free"), "capped")
 
     def test_notify_guarded_on_windows(self):

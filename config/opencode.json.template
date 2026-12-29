@@ -72,10 +72,7 @@
     },
     "buffer": "20%"
   },
-  "warming": {
-    "interval": "auto",
-    "duration": "30 minutes"
-  },
+  "warming": false,
   "watcher": {
     "ignore": [
       "**/.git/**",

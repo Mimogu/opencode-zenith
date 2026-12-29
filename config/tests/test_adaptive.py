@@ -15,6 +15,18 @@ import oclib
 
 
 class AdaptiveTest(unittest.TestCase):
+    def test_runtime_policy_blocks_metered_variants_without_granting_paid_consent(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(oclib, "CONFIG_DIR", root):
+            cfg = {"version": 1, "routingProfile": "maximum-quality", "providers": ["nvidia"],
+                   "paidModels": [], "localModels": [], "paidActions": ["fallback"]}
+            (Path(root) / "zenith-config.json").write_text(json.dumps(cfg))
+            model = "nvidia/team/metered"
+            (Path(root) / "ladders.json").write_text(json.dumps({"meta": {model: {"cost_output": 2}}}))
+            policy = oclib.routing_policy()
+            self.assertFalse(oclib.is_free(model + "#high", policy))
+            self.assertTrue(oclib.is_free("nvidia/team/other", policy))
+            self.assertEqual(policy["paidModels"], [])
+
     def test_paid_matching_skips_unscored_variants_and_free_routers(self):
         policy = {"localModels": ["openai/local"]}
         catalog = ["openai/gpt-6.3-astra", "openai/gpt-6.3-astra-fast", "openai/local",
@@ -46,6 +58,16 @@ class ClassifyTest(unittest.TestCase):
     def test_meta_priced_is_paid(self):
         meta = {"openai/x": {"cost_input": 8, "cost_output": 40}}
         self.assertEqual(adaptive.classify("openai/x", meta, **self.KW), "paid")
+
+    def test_explicit_paid_evidence_overrides_free_provider_assumptions(self):
+        meta = {"omniroute/paid": {"cost_input": 0, "cost_output": 3},
+                "nvidia/team/m": {"cost_input": 0, "cost_output": 0}}
+        self.assertEqual(adaptive.classify("omniroute/paid#high", meta, **self.KW), "paid")
+        for field in ("paidModels", "nonFreeModels", "goModels"):
+            with self.subTest(field=field):
+                _, unknown, free = adaptive.rank_catalog(["nvidia/team/m"], {}, {field: ["nvidia/team/*"]}, meta)
+                self.assertEqual(free, [])
+                self.assertEqual(unknown, ["nvidia/team/m"])
 
     def test_missing_meta_is_paid_not_free(self):
         self.assertEqual(adaptive.classify("some/x", {}, **self.KW), "paid")
@@ -229,7 +251,7 @@ class PaidLadderTest(unittest.TestCase):
 
     def test_apply_preserves_paid_and_free_observer(self):
         free = "opencode/muse-ember-1.1-free"
-        slow = "opencode/subq-savant-1.4-free"
+        slow = "opencode/slow-test-free"
         observed = {free: {"steps": 50, "seconds": 2.0, "errors": 0, "passed": 5, "failed": 0, "delta": 1.2},
                     slow: {"steps": 50, "seconds": 2.0, "errors": 0, "passed": 5, "failed": 0, "delta": -1.2}}
         catalog = {free, slow, "openai/gpt-6.3-astra", "opencode/detected-free"}

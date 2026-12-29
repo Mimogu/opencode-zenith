@@ -84,8 +84,8 @@ def classify(model, meta=None, local_models=(), non_free_models=None, excluded_m
     Free means positive evidence only: an operator local model, an
     omniroute/*, nvidia/*, explabs/*, opencode/big-pickle, or *-free/:free
     route, or models.dev pricing both inputs at an explicit zero. Unknown
-    providers without a zero-cost meta entry are classified paid. An exact
-    nonFreeModels entry wins over every other evidence, variants included;
+    providers without a zero-cost meta entry are classified paid. Positive
+    prices and nonFreeModels patterns override free assumptions;
     excludedModels and retired models are skipped outright so they never
     enter free or paid lists.
     """
@@ -104,14 +104,16 @@ def classify(model, meta=None, local_models=(), non_free_models=None, excluded_m
         pol = pol if pol is not None else oclib.routing_policy()
         non_free_models = pol.get("nonFreeModels", [])
     nonfree_set = set(non_free_models or ())
-    if model in nonfree_set or base in nonfree_set:
+    if oclib._listed(model, nonfree_set):
+        return "paid"
+    entry = (meta or {}).get(model) or (meta or {}).get(base) or {}
+    costs = (entry.get("cost_input"), entry.get("cost_output"))
+    if oclib.has_positive_price(model, meta or {}):
         return "paid"
     if oclib.is_free(model, {"localModels": list(local_models or ()),
                              "nonFreeModels": sorted(nonfree_set),
                              "excludedModels": list(excluded_models or ())} ):
         return "free"
-    entry = (meta or {}).get(model) or (meta or {}).get(base) or {}
-    costs = (entry.get("cost_input"), entry.get("cost_output"))
     if all(type(c) in (int, float) and c == 0 for c in costs):
         return "free"
     return "paid"
@@ -125,7 +127,7 @@ def rank_catalog(catalog, sources, policy, meta=None):
         if oclib._listed(model, excluded):
             continue
         cls = classify(model, meta, local_models=policy.get("localModels", []),
-                       non_free_models=policy.get("nonFreeModels", []) + policy.get("paidModels", []),
+                       non_free_models=policy.get("nonFreeModels", []) + policy.get("paidModels", []) + policy.get("goModels", []),
                        excluded_models=excluded)
         if cls == "skip":
             continue

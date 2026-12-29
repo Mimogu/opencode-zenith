@@ -267,7 +267,7 @@ class ApplyLadderTest(unittest.TestCase):
             self.assertEqual(out["categories"][cat][0], winner)
         live = set(offered)  # models OpenCode no longer offers are dropped, by design
         # measured models join the ladder even when the shipped ladders.json did not list them (Zenith installs)
-        expected = set(before) | {winner, loser}
+        expected = (set(before) | {winner, loser}) - set(oclib.DEFAULT_EXCLUDED_MODELS)
         self.assertEqual(set(out["categories"]["build"]), {m for m in expected if not live or m in live})
 
 

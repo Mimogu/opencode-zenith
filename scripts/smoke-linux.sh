@@ -75,4 +75,11 @@ test ! -e "$cfg"
 test -s "$HOME/.agent-vault/INDEX.md"
 test -z "$(find "$HOME/.local/bin" -mindepth 1 -print -quit)"
 echo "Uninstall: config and managed helpers removed; shared vault retained"
+printf '#!/bin/sh\n# starts opencode-stack for my own CLI\n' >"$HOME/.local/bin/opencode"
+printf '#!/bin/sh\n# Managed by OpenCode Zenith (uv_cwd guard + on-demand stack)\n' >"$HOME/custom-target"
+ln -s "$HOME/custom-target" "$HOME/.local/bin/opencode-desktop"
+bash "$root/uninstall.sh" --yes >/dev/null
+test -f "$HOME/.local/bin/opencode"
+test -L "$HOME/.local/bin/opencode-desktop"
+echo "Uninstall: custom wrappers and symlinks preserved"
 TEST

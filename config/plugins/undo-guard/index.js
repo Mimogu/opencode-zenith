@@ -19,6 +19,20 @@ const dataDir = () => process.env.XDG_DATA_HOME || path.join(HOME, ".local/share
 export const UNDO_DIR = process.env.OPENCODE_UNDO_DIR || path.join(dataDir(), "opencode/undo");
 const undoRoot = () => process.env.OPENCODE_UNDO_DIR || path.join(dataDir(), "opencode/undo");
 const logFile = () => path.join(configDir(), "context-engine.log");
+
+function ensurePrivateDir(dir) {
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+  } catch {}
+}
+
+function appendPrivate(file, text) {
+  try {
+    fs.appendFileSync(file, text, { mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+  } catch {}
+}
 const MAX_ITEM = 300 * 1048576; // one deleted path larger than this is not copied (logged instead)
 export const MAX_SINGLE_FILE = 25 * 1024 * 1024; // 25 MB max single-file backup cap
 const MAX_FILE = MAX_SINGLE_FILE; // overwritten files
@@ -27,7 +41,7 @@ const KEEP_BYTES = 2 * 1024 ** 3;
 
 function log(msg) {
   if (!process.env.OPENCODE_CONFIG_DIR && IS_REPO_CHECKOUT) return;
-  try { fs.appendFileSync(logFile(), `[${new Date().toISOString()}] undo-guard ${msg}\n`); } catch {}
+  appendPrivate(logFile(), `[${new Date().toISOString()}] undo-guard ${msg}\n`);
 }
 
 // the user's own state; caches, trash, build output and generated directories are not worth a copy
@@ -288,6 +302,8 @@ export function backup(files, { sessionID = "", why = "", root = undoRoot(), max
   // a folder and something inside it: the folder covers both
   const tops = files.filter((f) => !files.some((o) => o !== f && f.startsWith(o + "/")));
   const dir = path.join(root, `${stamp()}-${String(sessionID).replace(/^ses_/, "").slice(0, 8) || "nosession"}`);
+  ensurePrivateDir(root);
+  ensurePrivateDir(dir);
   for (const f of tops) {
     if (SKIP_DIRS.has(path.basename(f))) {
       skipped.push(`${f} (excluded directory)`);
@@ -311,7 +327,7 @@ export function backup(files, { sessionID = "", why = "", root = undoRoot(), max
     } catch (e) { skipped.push(`${f} (${String(e.message).slice(0, 80)})`); }
   }
   if (saved.length) {
-    try { fs.appendFileSync(path.join(root, "INDEX.log"), `${new Date().toISOString()}\t${sessionID}\t${dir}\t${why.replace(/\s+/g, " ").slice(0, 200)}\t${saved.join(" ")}\n`); } catch {}
+    appendPrivate(path.join(root, "INDEX.log"), `${new Date().toISOString()}\t${sessionID}\t${dir}\t${why.replace(/\s+/g, " ").slice(0, 200)}\t${saved.join(" ")}\n`);
   }
   return { dir, saved, skipped };
 }

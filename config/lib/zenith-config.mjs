@@ -17,6 +17,7 @@ const profiles = {
 };
 
 export const DEFAULT_EXCLUDED_MODELS = [
+  "opencode/subq-savant-1.4-free",
   "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
   "openrouter/nvidia/nemotron-3-ultra-550b-a55b",
   "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -63,6 +64,24 @@ export function isModelListed(model, list) {
 
 const listed = isModelListed;
 
+let priceCache;
+function meteredModels(filename) {
+  const file = path.join(path.dirname(filename), "ladders.json");
+  try {
+    const { mtimeMs, size } = fs.statSync(file);
+    if (priceCache?.file === file && priceCache.mtimeMs === mtimeMs && priceCache.size === size) {
+      return priceCache.models;
+    }
+    const { meta } = JSON.parse(fs.readFileSync(file, "utf8"));
+    const models = Object.keys(meta ?? {}).filter(id =>
+      [meta[id]?.cost_input, meta[id]?.cost_output].some(cost => typeof cost === "number" && cost > 0));
+    priceCache = { file, mtimeMs, size, models };
+    return models;
+  } catch {
+    return priceCache?.file === file ? priceCache.models : [];
+  }
+}
+
 export function loadZenithConfig(filename = path.join(configDir(), "zenith-config.json")) {
   try {
     const cfg = JSON.parse(fs.readFileSync(filename, "utf8").replace(/^\uFEFF/, ""));
@@ -81,13 +100,13 @@ export function loadZenithConfig(filename = path.join(configDir(), "zenith-confi
       optList("goEconomy")
     ) {
       return {
-        nonFreeModels: [],
         strongModels: [],
         weakModels: [],
         excludedModels: [...DEFAULT_EXCLUDED_MODELS],
         goModels: [],
         goEconomy: [],
         ...cfg,
+        nonFreeModels: [...new Set([...(cfg.nonFreeModels ?? []), ...meteredModels(filename)])],
       };
     }
   } catch {}

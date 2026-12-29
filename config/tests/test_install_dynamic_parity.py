@@ -18,9 +18,35 @@ if str(CFG) not in sys.path:
     sys.path.insert(0, str(CFG))
 
 import deploy_bundle
+import oclib
 
 
 class DeployBundleDynamicResolutionTest(unittest.TestCase):
+    def test_inferred_subscription_limits_require_a_fresh_timestamp(self):
+        now = 1_800_000_000
+        with tempfile.TemporaryDirectory() as tmp:
+            sub = Path(tmp) / "state" / "subscription.json"
+            sub.parent.mkdir()
+            for checked, expected in [(None, False), ("bad", False), (now + 60, False),
+                                      (now - 86401, False), (now, True), (now * 1000, True)]:
+                with self.subTest(checked=checked):
+                    sub.write_text(json.dumps({"checked": checked, "models": ["opencode-go/demo"]}))
+                    self.assertEqual(oclib.subscription_free_capped(now, tmp), expected)
+                    self.assertEqual(deploy_bundle.is_opencode_free_capped(Path(tmp), now=now), expected)
+
+    def test_provider_keys_do_not_authorize_paid_automatic_defaults(self):
+        routes = ["openai/paid", "openrouter/vendor/paid", "nvidia/metered",
+                  "opencode-go/paid", "openrouter/vendor/ok:free", "opencode/basic-free"]
+        env = {"OPENAI_API_KEY": "test-only", "OPENROUTER_API_KEY": "test-only", "NVIDIA_API_KEY": "test-only"}
+        ladders = {"categories": {"build": routes}, "meta": {"nvidia/metered": {"cost_input": 1}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            for profile in ("free-only", "subscription-saver", "maximum-quality"):
+                policy = {"routingProfile": profile, "providers": [r.split("/")[0] for r in routes],
+                          "paidModels": ["openai/paid"], "paidActions": ["fallback"]}
+                with self.subTest(profile=profile):
+                    best = deploy_bundle.resolve_best_model(Path(tmp), environ=env, ladders=ladders, zenith_cfg=policy)
+                    self.assertEqual(best, "openrouter/vendor/ok:free")
+
     def test_no_hardcoded_default_model_strings_in_deploy_bundle(self):
         src = (CFG / "deploy_bundle.py").read_text(encoding="utf-8")
         for forbidden in (

@@ -1,6 +1,7 @@
 import fs from "fs";
 import os from "os";
 import { allowed, isFreeModel, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { goMeterExhausted, isOpencodeFreeModel, opencodeFreeCapped } from "../../lib/provider-limits.mjs";
 import path from "path";
 import { execFile } from "child_process";
 
@@ -306,81 +307,7 @@ export function paidFallback(cur, data, isCooling = () => false, policy = loadZe
   return pickWindowAwareCandidate(usable, { activeTokens, meta: data?.meta, configDir, requireVision });
 }
 
-/** True when `state/subscription.json` (fresh within 15 min) reports an exhausted OpenCode Go meter. */
-export function goMeterExhausted(now = Date.now(), subPath = path.join(getDir(), "state/subscription.json")) {
-  try {
-    const st = JSON.parse(fs.readFileSync(subPath, "utf-8"));
-    if (!Number.isFinite(st?.checked) || now - st.checked > 15 * 60_000 || !Array.isArray(st.meters)) return false;
-    return st.meters.some((m) => (m?.limited === true || Number(m?.percent) >= 100) &&
-      (!Number.isFinite(m?.resetsAt) || m.resetsAt > now));
-  } catch { return false; }
-}
-
-export function isOpencodeFreeModel(model) {
-  return /^opencode\/[^/]+-free$/.test(String(model || "").split("#")[0]);
-}
-
-/** True when OpenCode Go is active or the OpenCode free tier is marked capped in
- *  `state/subscription.json` or `.cooldown_state.json`, so `opencode/*-free` must never be selected. */
-export function opencodeFreeCapped({
-  now = Date.now(),
-  configDir = getDir(),
-  state = null,
-  policy = null,
-  agent = "",
-} = {}) {
-  try {
-    const subPath = path.join(configDir, "state", "subscription.json");
-    if (fs.existsSync(subPath)) {
-      const sub = JSON.parse(fs.readFileSync(subPath, "utf-8"));
-      if (sub && typeof sub === "object") {
-        if (
-          sub.freeCapped === true ||
-          sub.free_capped === true ||
-          sub.freeLimited === true ||
-          sub.capped === true ||
-          sub.opencodeFreeCapped === true ||
-          sub.freeTierCapped === true ||
-          sub.goActive === true ||
-          sub.plan === "go" ||
-          sub.tier === "go" ||
-          sub.status === "go-active" ||
-          sub.free?.limited === true ||
-          Number(sub.free?.percent) >= 100
-        ) {
-          return true;
-        }
-        const fresh = !Number.isFinite(sub.checked) || (now - sub.checked <= 24 * 3600_000);
-        const hasGoModels = Array.isArray(sub.models) && sub.models.some((m) => String(m).startsWith("opencode-go/"));
-        const hasGoMeters = Array.isArray(sub.meters) && sub.meters.length > 0;
-        const meterExhausted = Array.isArray(sub.meters) && sub.meters.some(
-          (m) => (m?.limited === true || Number(m?.percent) >= 100) && (!Number.isFinite(m?.resetsAt) || m.resetsAt > now)
-        );
-        if (fresh && (hasGoModels || hasGoMeters)) {
-          if (meterExhausted) return true;
-          const pol = policy || loadZenithConfig(path.join(configDir, "zenith-config.json"));
-          if (pol?.routingProfile !== "balanced") return true;
-        }
-      }
-    }
-  } catch {}
-
-  try {
-    const st = state || JSON.parse(fs.readFileSync(path.join(configDir, ".cooldown_state.json"), "utf-8"));
-    const nowSec = now / 1000;
-    let coolingFreeCount = 0;
-    for (const [m, info] of Object.entries(st || {})) {
-      if (!isOpencodeFreeModel(m) || !(Number(info?.cooldown_until) > nowSec)) continue;
-      coolingFreeCount++;
-      if (/account limit|free[-_ ]?(?:tier|usage|limit|cap)|go[-_ ]?active|FreeLimitGoActive/i.test(String(info?.last_error || ""))) {
-        return true;
-      }
-    }
-    if (coolingFreeCount >= 2) return true;
-  } catch {}
-
-  return false;
-}
+export { goMeterExhausted, isOpencodeFreeModel, opencodeFreeCapped };
 
 function cooldownState() {
   try {
@@ -572,41 +499,37 @@ export function nextModel(currentModel, agent, isFreeCap = false, activeTokens =
   return null; // every candidate is cooling: the caller waits for the soonest reset or gives up
 }
 
-export const CONTENT_REJECTED = /content safety|input rejected|safety screening|content[-_ ]policy|policy violation/i;
-export const SAFETY_PRONE = /claude-|antigravity\/|agy\/|^omniroute\/omni-(code|review)$/i;
-export function isSafetyProne(model) { return SAFETY_PRONE.test(String(model || "")); }
+function contentRejected(type, text) {
+  return /content[-_ ]?policy|safety|content[-_ ]?filter/i.test(type) ||
+    /content safety|safety screening|content[-_ ]policy|policy violation|content_filter/i.test(text);
+}
 
-/** Next usable model for a safety-rejected request: the category chain in order, safety-prone
- *  routes skipped, cooling routes skipped. Falls back to any non-prone route in the chain.
- *  When `opts.requireVision` is true, prefers vision-capable non-prone models first. */
-export function nextSafetyModel(currentModel, agent, chainArg, policy = loadZenithConfig(), stateArg, skipFreePool = false, opts = {}) {
-  const requireVision = typeof opts === "boolean" ? opts : Boolean(opts?.requireVision);
-  const configDir = (opts && typeof opts === "object" && opts.configDir) || getDir();
-  const cat = categoryFor(agent, currentModel);
-  const chain = fallbackChain(chainArg ?? ladders().categories?.[cat], policy);
-  if (!chain.length && !requireVision) return null;
-  const state = stateArg ?? cooldownState();
-  const now = Date.now() / 1000;
-  const usable = (m) => m !== currentModel && !isSafetyProne(m) && !(state[m]?.cooldown_until > now) &&
-    !(skipFreePool && isOpencodeFreeModel(m));
-  const idx = chain.indexOf(currentModel);
-  const after = idx >= 0 ? chain.slice(idx + 1) : chain;
-  if (requireVision) {
-    const usableVision = (m) => usable(m) && checkVisionModel(m, configDir);
-    const inChain = after.find(usableVision) || chain.find(usableVision);
-    if (inChain) return inChain;
-    if (!chainArg) {
-      const cross = fallbackChain([
-        ...(ladders().categories?.vision || []),
-        ...(ladders().categories?.build || []),
-        ...(ladders().categories?.explore || []),
-      ], policy);
-      const crossPick = cross.find(usableVision);
-      if (crossPick) return crossPick;
+function userTurnID(messages) {
+  const user = messages.findLast(m => (m?.type === "user" || m?.role === "user") &&
+    !m.synthetic && m.metadata?.source !== "auto-failover");
+  return user?.id ?? user?.time?.created;
+}
+
+// Provider attempt counters restart across models and synthetic continuations.
+export function createSwitchBudget() {
+  const turns = new Map();
+  return (sessionID, messages, from, to) => {
+    const id = userTurnID(messages);
+    let turn = turns.get(sessionID);
+    if (!turn || (id != null && turn.id != null && id !== turn.id)) {
+      turn = { id, switches: 0, visited: new Set() };
     }
-    return null;
-  }
-  return after.find(usable) || chain.find(usable) || null;
+    turn.id ??= id;
+    capMap(turns, sessionID, turn);
+    if (turn.switches >= 3 || from === to || turn.visited.has(to)) {
+      log(`${sessionID} stopping failover: ${turn.switches >= 3 ? "turn switch limit" : "route already tried"}`);
+      return false;
+    }
+    turn.visited.add(from);
+    turn.visited.add(to);
+    turn.switches++;
+    return true;
+  };
 }
 
 /** The model in `chain` whose cooldown ends first, and in how many seconds. */
@@ -1743,9 +1666,10 @@ export default {
     }
 
     const controller = new AbortController();
+    const reserveSwitch = createSwitchBudget();
     let goPausedUntil = 0;
     const paidReturn = new Map(); // sessionID -> { preferred, at }
-    const recentSwitch = new Map(); // sessionID -> { from, to, at, stuckCount }
+    const recentSwitch = new Map(); // sessionID -> { from, to, at, turn, stuckCount }
     const sameModelRetries = new Map(); // `${sessionID}:${model}` -> { count, paramCount, at }
     const sessionModels = new Map(); // sessionID -> last resolved "provider/model"
     const freshStep = new Set(); // sessionID currently on first step of turn
@@ -1767,6 +1691,7 @@ export default {
         const errMsg = error.message || "";
         const errBody = typeof error.response?.body === "string" ? error.response.body : "";
         const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
+        if (contentRejected(errType, errText)) return false;
 
         let resolvedIdleModel = parseModel(last?.model);
         let idleAgent = last?.agent || "build";
@@ -1854,7 +1779,7 @@ export default {
         const stIdle = cooldownState();
         const goOutIdle = goMeterExhausted();
         const skipFreePoolIdle = freeAccountCapped(currentModel, errType, errText) ||
-          opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: stIdle, policy, agent });
+          opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: stIdle, policy });
         const isCoolingIdle = (m) => m === unavailableModel ||
           Number(stIdle[m]?.cooldown_until) > Date.now() / 1000 ||
           (goOutIdle && String(m).startsWith("opencode-go/")) ||
@@ -1892,6 +1817,7 @@ export default {
           log(`recovery failover: no available fallback after ${currentModel}`);
           return false;
         }
+        if (!reserveSwitch(sessionID, messages, currentModel, next)) return false;
         if (requireVisionIdle && !checkVisionModel(next, getDir())) {
           capMap(pendingVisionGuard, sessionID, { model: next, at: Date.now() });
           log(`recovery ${sessionID}: zero healthy vision models; falling back to text-only ${next} with [VISION_UNAVAILABLE_GUARD]`);
@@ -1935,7 +1861,7 @@ export default {
           : isConnRefusedIdle ? (errType || "provider.transport")
           : (errType || "limit");
         log(`recovery failing over ${currentModel} -> ${next} (${reasonLabel})`);
-        capMap(recentSwitch, sessionID, { from: currentModel, to: next, at: Date.now() });
+        capMap(recentSwitch, sessionID, { from: currentModel, to: next, at: Date.now(), turn: userTurnID(messages) });
         await api.session.switchModel({ sessionID, model: toModelObj(next) });
         if (api.session.synthetic) {
           const claim = tryClaim(sessionID, "auto-failover", Date.now());
@@ -2081,15 +2007,21 @@ export default {
                 : freeAll;
               const free = visionFree.length ? visionFree : freeAll;
               const cooldown = cooldownState();
-              const freeCappedNow = opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: cooldown, policy: cfg, agent: ev.agent });
+              const freeCappedNow = opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: cooldown, policy: cfg });
               const usableFree = freeCappedNow ? free.filter((m) => !isOpencodeFreeModel(m)) : free;
               const pool = usableFree.length ? usableFree : free;
               const backup = pool.find((m) => !(cooldown[m]?.cooldown_until > Date.now() / 1000)) ?? pool[0];
               if (ev.agent === "vision" && backup && !checkVisionModel(backup, getDir()) && ev.sessionID) {
                 capMap(pendingVisionGuard, ev.sessionID, { model: backup, at: Date.now() });
               }
-              // Never leave an excluded pin in place, even when no free route remains.
-              ev.model = toModelObj(backup ?? "zenith-blocked/no-authorized-free-model");
+              const blocked = "zenith-blocked/no-authorized-free-model";
+              const target = backup ?? blocked;
+              if (sameProvider(cur, target)) {
+                ev.model = toModelObj(target);
+              } else if (ev.sessionID && typeof api.session.switchModel === "function") {
+                await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(target) });
+                log(`${ev.sessionID} deferred cross-provider model.resolve switch: ${cur} -> ${target}`);
+              }
               return;
             }
           }
@@ -2104,7 +2036,6 @@ export default {
             configDir: getDir(),
             state: stResolve,
             policy: cfgResolve,
-            agent: ev.agent || (ev.kind === "compaction" ? "compaction" : ""),
           });
           const isCompaction = ev.kind === "compaction" || ev.agent === "compaction";
           const curUnconfigured = !cur;
@@ -2119,8 +2050,12 @@ export default {
             if (curUnconfigured || curCooling || curCapped || curGoOut || curDisallowed) {
               const compNext = nextModel(cur, "compaction", freeCappedNow, 0, ladders().meta || {});
               if (compNext && compNext !== cur) {
-                ev.model = toModelObj(compNext);
-                if (ev.sessionID) capMap(sessionModels, ev.sessionID, compNext);
+                if (sameProvider(cur, compNext)) {
+                  ev.model = toModelObj(compNext);
+                  if (ev.sessionID) capMap(sessionModels, ev.sessionID, compNext);
+                } else if (ev.sessionID && typeof api.session.switchModel === "function") {
+                  await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(compNext) });
+                }
                 log(`${ev.sessionID || "?"} compaction model resilient fallback: ${cur || "(unconfigured)"} -> ${compNext}`);
               }
             }
@@ -2141,7 +2076,11 @@ export default {
               resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: false });
             }
             if (resolved && resolved !== cur) {
-              ev.model = toModelObj(resolved);
+              if (sameProvider(cur, resolved)) {
+                ev.model = toModelObj(resolved);
+              } else if (ev.sessionID && typeof api.session.switchModel === "function") {
+                await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(resolved) });
+              }
               if (ev.sessionID) capMap(sessionModels, ev.sessionID, resolved);
               if (requireVisionResolve && ev.sessionID && !checkVisionModel(resolved, getDir())) {
                 capMap(pendingVisionGuard, ev.sessionID, { model: resolved, at: Date.now() });
@@ -2184,7 +2123,12 @@ export default {
           if (ev.agent === "balanced" && ev.kind === "primary") {
             const target = balancedTarget(ev, cur, cfgResolve, stResolve, goPausedUntil, isPinned);
             if (target) {
-              ev.model = toModelObj(target);
+              if (!sameProvider(cur, target)) {
+                if (!ev.sessionID || typeof api.session.switchModel !== "function") return;
+                await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(target) });
+              } else {
+                ev.model = toModelObj(target);
+              }
               return;
             }
           }
@@ -2205,7 +2149,7 @@ export default {
           const resting = new Set(Object.keys(st).filter((m) => Number(st[m]?.cooldown_until || 0) > now));
           const next = bigInputModel(cur, chars, chainFor(categoryFor(ev.agent, cur)), resting, metaMap, activeTok, { requireVision: requireVisionBig });
           if (!next || !allowed(next, "fallback", { ...cfgResolve, routingProfile: "free-only" })) return;
-          if (!isBigAvoid && !sameProvider(cur, next)) return;
+          if (!sameProvider(cur, next)) return;
           ev.model = toModelObj(next);
           log(`${ev.sessionID} big input (${chars} chars, ${activeTok} tok): ${cur} -> ${next} for this request`);
         } catch (e) { log(`big-input check failed: ${e.message}`); }
@@ -2226,18 +2170,13 @@ export default {
           const errMsg = event.error?.message || "";
           const errBody = typeof event.error?.response?.body === "string" ? event.error.response.body : "";
           const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
+          if (contentRejected(errType, errText)) {
+            if (event.decision) event.decision.retry = false;
+            log(`${event.sessionID} content rejected; stopping without retry`);
+            return;
+          }
           if (currentModel.startsWith("opencode-go/") || event.agent === "balanced") {
             goPausedUntil = nowMs + 180000;
-          }
-
-          const prevSw = recentSwitch.get(event.sessionID);
-          if (prevSw && prevSw.from === currentModel && nowMs - prevSw.at < 15_000) {
-            prevSw.stuckCount = (prevSw.stuckCount || 0) + 1;
-            if (attempt >= 3 || prevSw.stuckCount >= 2) {
-              log(`${event.sessionID} in-flight retry stuck on ${currentModel} after switch to ${prevSw.to} (attempt ${attempt}) — stopping retry loop`);
-              if (event.decision) event.decision.retry = false;
-              return;
-            }
           }
 
           const isFreeCap = freeAccountCapped(currentModel, errType, errText);
@@ -2267,14 +2206,13 @@ export default {
           const isConnRefused = /connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport";
           const isLocalOmniRefused = isConnRefused && currentModel.startsWith("omniroute/") && /connectionrefused|unable to connect|econnrefused/i.test(errText);
           const isThoughtSignature = /thought_signature|thought-signatures|missing.*thought/i.test(errText);
-          const isContentRejected = CONTENT_REJECTED.test(errText) || /content[-_ ]?policy|safety/i.test(errType);
           const isTooLargeForModel = status === 413 || /request too large for model|tokens per minute \(TPM\): limit/i.test(errText);
           const { media: isMediaLimit, overflow: isContextOverflow } = classify(status, errType, errText);
 
           // Dynamic Unsupported-Parameter Self-Healing: learn unknown/invalid parameters, persist atomically,
           // and retry the SAME model immediately without cooling down or failing over to a weaker model.
           const mayHaveBadParam = !isQuota && !isFreeCap && !isMissingKey && !isModelUnavailable &&
-            !isContextOverflow && !isMediaLimit && !isContentRejected &&
+            !isContextOverflow && !isMediaLimit &&
             (status === 400 || status === 422 || /unknown (?:request )?(?:parameter|field|argument|option|property|name)|unrecognized request argument|extra (?:inputs|fields) (?:are )?not permitted|extra_forbidden|additional properties are not allowed|(?:unsupported|invalid|unexpected) (?:request )?(?:parameter|field|argument|option|property)|is not (?:a )?(?:supported|valid|recognized|allowed)/i.test(errText));
           const badParams = mayHaveBadParam ? extractUnsupportedParams(errText) : [];
           if (badParams.length && currentModel) {
@@ -2296,7 +2234,7 @@ export default {
           const isTransientBlip = isStall || status === 408 || status === 502 || status === 503 || status === 504 || status === 524 ||
             /timed?\s*out|etimedout|econnreset|epipe|socket hang up|fetch failed|network error|unexpected end|premature close|stream.*(?:reset|aborted|closed)|UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT/i.test(errText) ||
             (isConnRefused && !isLocalOmniRefused) ||
-            (status === 200 && !isQuota && !isBlocked && !isFreeCap && !isMissingKey && !isModelUnavailable && !isContextOverflow && !isTooLargeForModel && !isContentRejected && !isMediaLimit && !isThoughtSignature);
+            (status === 200 && !isQuota && !isBlocked && !isFreeCap && !isMissingKey && !isModelUnavailable && !isContextOverflow && !isTooLargeForModel && !isMediaLimit && !isThoughtSignature);
 
           if (attempt < 2 && (isStall || ((onPaid || onStrong) && isTransientBlip && !isQuota && !isBlocked && !isFreeCap && !isMissingKey && !isModelUnavailable && !isLocalOmniRefused))) {
             capMap(sameModelRetries, retryKey, { count: consecutiveSame + 1, paramCount: prevParamRetries, at: nowMs });
@@ -2343,7 +2281,7 @@ export default {
           }
 
           const isClientError = status >= 400 && status < 500 &&
-            !isQuota && !isBlocked && !isContextOverflow && !isTooLargeForModel && !isMissingKey && !isModelUnavailable && !isContentRejected && status !== 408;
+            !isQuota && !isBlocked && !isContextOverflow && !isTooLargeForModel && !isMissingKey && !isModelUnavailable && status !== 408;
           if (isMissingKey && attempt >= 1) {
             const toCool = missingKeyModels(currentModel, allKnownModels([currentModel]));
             if (toCool.length) coolAll(toCool, "missing key", 600);
@@ -2356,24 +2294,24 @@ export default {
           if (isModelUnavailable && attempt >= 1) {
             coolAll([currentModel], "model unavailable", 21600);
           }
-          const transientStrongStream = status === 200 && onStrong && !isQuota && !isBlocked && !isInternal && !isStall && !isContextOverflow && !isTooLargeForModel && !isConnRefused && !isContentRejected;
+          const transientStrongStream = status === 200 && onStrong && !isQuota && !isBlocked && !isInternal && !isStall && !isContextOverflow && !isTooLargeForModel && !isConnRefused;
           const shouldFailover = isFreeCap || (isMissingKey && attempt >= 1) || (isModelUnavailable && attempt >= 1) ||
             (transientStrongStream ? attempt >= 2 : (attempt >= 2 && !isClientError)) ||
             (attempt >= 1 && (isQuota || isBlocked || isInternal || isStall || isContextOverflow || isTooLargeForModel ||
-                              isConnRefused || isThoughtSignature || isContentRejected));
+                              isConnRefused || isThoughtSignature));
           if (!shouldFailover) return;
 
           const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType, event.error?.retryAfterMs || 0);
           if (acct) {
             coolAll(acct.models, "account limit", acct.seconds);
             log(`${acct.what} is out for every model (${acct.models.length} routes) for ${Math.round(acct.seconds / 60)} min; skipping them all`);
-          } else if (!isFreeCap && !isMissingKey && !isModelUnavailable && !isContentRejected) {
+          } else if (!isFreeCap && !isMissingKey && !isModelUnavailable) {
             recordFailure(currentModel, `provider failure: status ${Number(status) || 0}`);
           }
           const cat = categoryFor(event.agent, currentModel);
           const stNow = cooldownState();
           const goOut = goMeterExhausted();
-          const skipFreePool = isFreeCap || opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: stNow, policy, agent: event.agent });
+          const skipFreePool = isFreeCap || opencodeFreeCapped({ now: Date.now(), configDir: getDir(), state: stNow, policy });
           const isCooling = (m) => Number(stNow[m]?.cooldown_until) > Date.now() / 1000 ||
             (goOut && String(m).startsWith("opencode-go/")) ||
             (skipFreePool && isOpencodeFreeModel(m));
@@ -2382,6 +2320,17 @@ export default {
           if (typeof api.session?.context === "function") {
             try { retryMsgs = (await api.session.context({ sessionID: event.sessionID })) || []; } catch {}
           }
+          const turn = userTurnID(retryMsgs);
+          const prevSw = recentSwitch.get(event.sessionID);
+          if (prevSw && prevSw.from === currentModel && nowMs - prevSw.at < 15_000 &&
+              (turn == null || prevSw.turn == null || turn === prevSw.turn)) {
+            prevSw.stuckCount = (prevSw.stuckCount || 0) + 1;
+            if (attempt >= 3 || prevSw.stuckCount >= 2) {
+              log(`${event.sessionID} in-flight retry stuck on ${currentModel} after switch to ${prevSw.to} (attempt ${attempt}) — stopping retry loop`);
+              if (event.decision) event.decision.retry = false;
+              return;
+            }
+          }
           const retrySessionInfo = await getSessionInfo(api, event.sessionID);
           const activeTokens = computeActiveContextTokens(retryMsgs, retrySessionInfo);
           const ladderData = ladders();
@@ -2389,17 +2338,16 @@ export default {
 
           const selectRetryCandidate = (wantVision) => {
             let cand = null;
-            if (onPaid && !isContentRejected) {
+            if (onPaid) {
               cand = paidFallback(currentModel, ladderData, isCooling, policy, cat, activeTokens, { requireVision: wantVision });
               if (cand) log(`paid model ${currentModel} failed: next paid ladder route ${cand}`);
             }
             if (!cand) {
-              cand = isContentRejected ? nextSafetyModel(currentModel, event.agent, undefined, policy, stNow, skipFreePool, { requireVision: wantVision })
-                : isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true }) : null;
+              cand = isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true }) : null;
               if (!allowed(cand, "fallback", { ...policy, routingProfile: "free-only" })) cand = null;
               if (cand && isCooling(cand)) cand = null;
               if (cand && wantVision && !checkVisionModel(cand, getDir())) cand = null;
-              if (cand && !isContentRejected && activeTokens > 0 && modelContextWindow(cand, ladderData.meta) * 0.70 < activeTokens) {
+              if (cand && activeTokens > 0 && modelContextWindow(cand, ladderData.meta) * 0.70 < activeTokens) {
                 const wider = nextModel(currentModel, event.agent, skipFreePool, activeTokens, ladderData.meta, { requireVision: wantVision });
                 if (wider && modelContextWindow(wider, ladderData.meta) * 0.70 >= activeTokens) {
                   cand = wider;
@@ -2407,14 +2355,13 @@ export default {
               }
               if (cand) log(`strong model ${currentModel} failed: next strong route ${cand}`);
             }
-            if (!cand && onStrong && !isContentRejected) {
+            if (!cand && onStrong) {
               const chain = chainFor(cat);
               const usable = chain.filter((m) => m !== currentModel && !isStrong(m, policy, getDir()) && !isCooling(m)
                 && !((isFreeCap || skipFreePool) && isOpencodeFreeModel(m)));
               cand = pickWindowAwareCandidate(usable, { activeTokens, meta: ladderData.meta, requireVision: wantVision });
               if (cand) log(`no strong route left after ${currentModel}: ladder head ${cand}`);
             }
-            if (isContentRejected && !cand) return null;
             cand ||= nextModel(currentModel, event.agent, skipFreePool, activeTokens, ladderData.meta, { requireVision: wantVision });
             if (!cand && !skipFreePool && onPaid) {
               const pn = paidNeighbor(currentModel, ladderData, isCooling, policy);
@@ -2430,7 +2377,7 @@ export default {
           if (!next && requireVision) {
             next = selectRetryCandidate(false);
           }
-          if (isContentRejected && !next) {
+          if (next && !reserveSwitch(event.sessionID, retryMsgs, currentModel, next)) {
             if (event.decision) event.decision.retry = false;
             return;
           }
@@ -2450,6 +2397,10 @@ export default {
               (isFreeCap && m.startsWith("opencode/") && /-free$/.test(m)) ||
               (skipFreePool && isOpencodeFreeModel(m)));
             if (soon && soon.s <= WAIT_FOR_RESET_S) {
+              if (!reserveSwitch(event.sessionID, retryMsgs, currentModel, soon.m)) {
+                if (event.decision) event.decision.retry = false;
+                return;
+              }
               log(`every model is resting; waiting ${Math.round(soon.s)} s for ${soon.m}`);
               await api.session.switchModel({ sessionID: event.sessionID, model: toModelObj(soon.m) });
               if (event.decision) { event.decision.retry = true; event.decision.delay = Math.ceil(soon.s * 1000) + 3000; }
@@ -2493,7 +2444,7 @@ export default {
           recordDowngradeIfNeeded(event.sessionID, currentModel, next, policy, ladderData.meta, getDir());
           log(`failing over ${currentModel} -> ${next} (attempt ${attempt}, status ${status})`);
           sameModelRetries.delete(retryKey);
-          capMap(recentSwitch, event.sessionID, { from: currentModel, to: next, at: Date.now(), stuckCount: 0 });
+          capMap(recentSwitch, event.sessionID, { from: currentModel, to: next, at: Date.now(), turn, stuckCount: 0 });
           if (event.sessionID) capMap(sessionModels, event.sessionID, next);
           await api.session.switchModel({ sessionID: event.sessionID, model: toModelObj(next) });
 

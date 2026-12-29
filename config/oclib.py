@@ -436,6 +436,7 @@ def list_models() -> list[str]:
 
 
 DEFAULT_EXCLUDED_MODELS = (
+    "opencode/subq-savant-1.4-free",
     "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
     "openrouter/nvidia/nemotron-3-ultra-550b-a55b",
     "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
@@ -447,6 +448,31 @@ DEFAULT_EXCLUDED_MODELS = (
 )
 RETIRED_PROVIDER_RE = re.compile(r"(?i)(?:^|/)ddgw/")
 RETIRED_MODEL_RE = re.compile(r"(?i)(?:^|/)(?:ddgw/|.*nemotron-3-ultra-550b-a55b)")
+
+
+_price_cache: tuple[str, int, int, tuple[str, ...]] = ("", 0, 0, ())
+
+
+def _metered_models() -> tuple[str, ...]:
+    global _price_cache
+    path = os.path.join(CONFIG_DIR, "ladders.json")
+    previous = _price_cache[3] if _price_cache[0] == path else ()
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return previous
+    stamp = (path, stat.st_mtime_ns, stat.st_size)
+    if _price_cache[:3] == stamp:
+        return previous
+    data = load_json(path)
+    if not isinstance(data, dict):
+        return previous
+    meta = data.get("meta")
+    if not isinstance(meta, dict):
+        return ()
+    models = tuple(model for model in meta if has_positive_price(model, meta))
+    _price_cache = (*stamp, models)
+    return models
 
 
 def routing_policy() -> dict:
@@ -467,6 +493,7 @@ def routing_policy() -> dict:
             for k in opt_fields:
                 if cfg.get(k) is None:
                     cfg[k] = []
+            cfg["nonFreeModels"] = list(dict.fromkeys([*cfg["nonFreeModels"], *_metered_models()]))
             return cfg
     except (OSError, ValueError):
         pass
@@ -524,6 +551,17 @@ def route_allowed(model: str, action: str, policy: dict) -> bool:
                "custom": ("subagent", "fallback")}
     return (action in actions.get(policy["routingProfile"], ()) and action in policy.get("paidActions", [])
             and _listed(model, policy.get("paidModels", [])))
+
+
+def has_positive_price(model: str, meta: dict) -> bool:
+    for key in (model, model.partition("#")[0]):
+        entry = meta.get(key)
+        if isinstance(entry, dict) and any(
+            type(cost) in (int, float) and cost > 0
+            for cost in (entry.get("cost_input"), entry.get("cost_output"))
+        ):
+            return True
+    return False
 
 
 def is_free(model: str, policy: dict | None = None) -> bool:
@@ -1460,7 +1498,7 @@ def subscription_free_capped(
             checked_ms = val * 1000.0
         else:
             checked_ms = val if val > now_s * 100.0 else val * 1000.0
-    fresh = checked_ms is None or (now_ms - checked_ms <= 24 * 3600_000)
+    fresh = checked_ms is not None and 0 <= now_ms - checked_ms <= 24 * 3600_000
 
     models = sub.get("models")
     has_go_models = isinstance(models, list) and any(

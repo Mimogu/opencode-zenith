@@ -18,7 +18,6 @@ import autoFailover, {
   pickWindowAwareCandidate,
   paidFallback,
   nextModel,
-  nextSafetyModel,
   bigInputModel,
   recordFailure,
   coolAll,
@@ -203,6 +202,7 @@ describe("provider-capabilities.mjs: supportsVision, isVisionModel & nemotron-3.
     const tpl = JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "opencode.json.template"), "utf8"));
     const combos = JSON.parse(fs.readFileSync(path.join(CONFIG_DIR, "omniroute-combos.json"), "utf8"));
 
+    expect(tpl.warming).toBe(false);
     expect(tpl.providers.nvidia.models["nvidia/nemotron-3.5-lightning-30b-a3b"].limit.context).toBe(262144);
     expect(tpl.providers.nvidia.models["nvidia/nemotron-3.5-lightning-30b-a3b"].attachment).toBe(false);
     expect(tpl.providers.nvidia.models["nvidia/nemotron-3.5-lightning-30b-a3b"].modalities.input).toEqual(["text"]);
@@ -487,7 +487,7 @@ describe("Modality-aware failover, [VISION_UNAVAILABLE_GUARD] & dynamic model.re
     expect(ctxTrans.messages.length).toBe(1);
   });
 
-  test("paidFallback, nextSafetyModel, and bigInputModel enforce requireVision", () => {
+  test("paidFallback and bigInputModel enforce requireVision", () => {
     const dir = mkTempDir("mod-helpers-");
     process.env.OPENCODE_CONFIG_DIR = dir;
     const policy = {
@@ -507,14 +507,6 @@ describe("Modality-aware failover, [VISION_UNAVAILABLE_GUARD] & dynamic model.re
     };
     expect(paidFallback("openai/gpt-6", { meta }, () => false, policy, "build", 0, { requireVision: true, configDir: dir }))
       .toBe("anthropic/claude-sonnet-4-6");
-
-    const safetyChain = [
-      "anthropic/claude-sonnet-4-6",
-      "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
-      "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-    ];
-    expect(nextSafetyModel("anthropic/claude-sonnet-4-6", "build", safetyChain, { ...policy, routingProfile: "free-only" }, {}, false, { requireVision: true, configDir: dir }))
-      .toBe("nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b");
 
     expect(bigInputModel(
       "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
@@ -563,24 +555,26 @@ describe("Modality-aware failover, [VISION_UNAVAILABLE_GUARD] & dynamic model.re
     }));
     fs.writeFileSync(path.join(dir, ".cooldown_state.json"), "{}");
 
-    const hooks = new Map();
+    const hooks = new Map(), switched = [];
     await autoFailover.setup({
       session: {
         hook: (name, fn) => hooks.set(name, fn),
+        switchModel: async (arg) => { switched.push(arg); },
         context: async () => [],
       },
     });
     const resolve = hooks.get("experimental.model.resolve");
 
-    // Capped code-reviewer pinned to opencode/hy4-flash-free -> resolves to review ladder healthy model
-    const revEv = { agent: "code-reviewer", kind: "subagent", model: { providerID: "opencode", id: "hy4-flash-free" } };
+    // Cross-provider queue does not poison the in-flight request.
+    const revEv = { sessionID: "rev", agent: "code-reviewer", kind: "subagent", model: { providerID: "opencode", id: "hy4-flash-free" } };
     await resolve(revEv);
-    expect(revEv.model).toEqual({ providerID: "omniroute", id: "gemini/gemini-3-flash-preview" });
+    expect(revEv.model.providerID).toBe("opencode");
+    expect(switched.at(-1).model).toEqual({ providerID: "omniroute", id: "gemini/gemini-3-flash-preview" });
 
-    // Unconfigured verifier -> resolves to review ladder
-    const verEv = { agent: "verifier", kind: "subagent", model: null };
+    const verEv = { sessionID: "ver", agent: "verifier", kind: "subagent", model: null };
     await resolve(verEv);
-    expect(verEv.model).toEqual({ providerID: "omniroute", id: "gemini/gemini-3-flash-preview" });
+    expect(verEv.model).toBeNull();
+    expect(switched.at(-1).model).toEqual({ providerID: "omniroute", id: "gemini/gemini-3-flash-preview" });
 
     // Vision agent pinned to text-only lightning -> dynamically resolved to vision model!
     const visEv = { agent: "vision", kind: "subagent", model: { providerID: "nvidia", id: "nvidia/nemotron-3.5-lightning-30b-a3b" } };
@@ -588,9 +582,10 @@ describe("Modality-aware failover, [VISION_UNAVAILABLE_GUARD] & dynamic model.re
     expect(visEv.model).toEqual({ providerID: "nvidia", id: "nvidia/nemotron-3.5-super-vl-120b-a12b" });
 
     // Local agent pinned to capped opencode model -> resolves to quick ladder
-    const locEv = { agent: "local", kind: "subagent", model: { providerID: "opencode", id: "muse-ember-1.1-free" } };
+    const locEv = { sessionID: "loc", agent: "local", kind: "subagent", model: { providerID: "opencode", id: "muse-ember-1.1-free" } };
     await resolve(locEv);
-    expect(locEv.model).toEqual({ providerID: "nvidia", id: "nvidia/nemotron-3.5-lightning-30b-a3b" });
+    expect(locEv.model.providerID).toBe("opencode");
+    expect(switched.at(-1).model).toEqual({ providerID: "nvidia", id: "nvidia/nemotron-3.5-lightning-30b-a3b" });
   });
 });
 

@@ -111,7 +111,8 @@ export function extractSessionState(messages) {
     const role = m.role || m.type;
     if (role === "user") {
       const t = textOf(m.content ?? m.text).trim();
-      if (t && !CHECKPOINT_RE.test(t)) {
+      if (t && !CHECKPOINT_RE.test(t) && !m.metadata?.synthetic && m.type !== "synthetic" &&
+          !/^<background-result\b|^Zenith handoff saved:|^# Zenith New Handoff\b/.test(t)) {
         userMsgs.push(clip(t, 220));
         if (userMsgs.length > 5) userMsgs.shift();
       }
@@ -625,11 +626,11 @@ function safeSessionFilename(sessionID) {
 function atomicWriteFile(filePath, content) {
   const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
-    fs.writeFileSync(tmpPath, content, "utf8");
+    fs.writeFileSync(tmpPath, content, { mode: 0o600, flag: "wx" });
     fs.renameSync(tmpPath, filePath);
-  } catch {
+  } catch (error) {
     try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
-    fs.writeFileSync(filePath, content, "utf8");
+    throw error;
   }
 }
 
@@ -638,7 +639,11 @@ export function writeHandoffFile(dir, sessionID, yamlContent) {
   if (!dir || typeof dir !== "string" || typeof yamlContent !== "string") return null;
   try {
     const handoffsDir = path.join(dir, ".zenith", "handoffs");
-    fs.mkdirSync(handoffsDir, { recursive: true });
+    for (const folder of [path.dirname(handoffsDir), handoffsDir]) {
+      if (fs.lstatSync(folder, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+    }
+    fs.chmodSync(handoffsDir, 0o700);
     const sessionFile = path.join(handoffsDir, `${safeSessionFilename(sessionID)}.yaml`);
     const latestFile = path.join(handoffsDir, "latest.yaml");
     atomicWriteFile(sessionFile, yamlContent);
