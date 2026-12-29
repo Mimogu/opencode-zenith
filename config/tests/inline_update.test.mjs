@@ -6,6 +6,9 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const contrib = fileURLToPath(new URL("../../contrib/inline-slash/", import.meta.url));
+const updaterSource = readFileSync(join(contrib, "opencode-inline-update"), "utf8");
+const launcherValidationLine = updaterSource.split("\n").findIndex(line => line.includes('[[ $previous == "$opt"/opencode-inline-')) + 1;
+expect(launcherValidationLine).toBeGreaterThan(0);
 
 function failedUpdate(notifierExit, invalidLauncher = false) {
   const home = mkdtempSync(join(tmpdir(), "zenith-inline-update-"));
@@ -25,6 +28,8 @@ function failedUpdate(notifierExit, invalidLauncher = false) {
       }
     }
     const desktop = join(home, "desktop");
+    const versionFile = join(home, "opencode-cli.version");
+    writeFileSync(versionFile, "2.6.7\n");
     const notify = join(home, "notify-send");
     const version = invalidLauncher ? "opencode-rune 2.6.7 (stable)" : "unexpected-version";
     writeFileSync(desktop, `#!/bin/sh\nprintf '${version}\\n'\n`, { mode: 0o700 });
@@ -37,12 +42,14 @@ function failedUpdate(notifierExit, invalidLauncher = false) {
       "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
       "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
       "--ro-bind", desktop, "/usr/bin/opencode-desktop", "--ro-bind", notify, "/usr/bin/notify-send",
+      "--ro-bind", versionFile, "/usr/share/opencode/opencode-cli.version",
       "--bind", home, home, "--setenv", "HOME", home, "--setenv", "PATH", "/usr/bin:/bin",
       "--setenv", "NOTIFY_EXIT", String(notifierExit), join(home, ".local/bin/opencode-inline-update"),
     ], { encoding: "utf8", timeout: 30_000 });
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(1);
-    expect(result.stderr).toMatch(/inline update failed at line \d+ \(exit 1\)/);
+    const expectedLine = invalidLauncher ? launcherValidationLine : "\\d+";
+    expect(result.stderr).toMatch(new RegExp(`inline update failed at line ${expectedLine} \\(exit 1\\)`));
     expect(readFileSync(join(home, "notified"), "utf8")).toContain("OpenCode Desktop update failed");
     expect(readlinkSync(launcher)).toBe(target);
   } finally {
