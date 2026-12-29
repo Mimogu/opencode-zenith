@@ -215,6 +215,7 @@ test("repeated query words do not change ranking or document term frequency", ()
   assert.equal(tokenize(repeated).length, 2 * tokenize(words).length);
   assert.equal(index.post.get("spreadsheet").get(0), 2);
   assert.deepEqual(index.search(repeated), index.search(words));
+  assert.deepEqual(index.search(`${words} spreadsheets export`), index.search(words));
 });
 
 test("explicit skill prefilter preserves case-insensitive names and boundaries", () => {
