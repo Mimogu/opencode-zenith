@@ -393,12 +393,20 @@ def ladder_head(category: str) -> str:
 
     has_policy = type(policy.get("version")) is int and policy.get("version") == 1
     excluded = policy.get("excludedModels", []) if has_policy else list(DEFAULT_EXCLUDED_MODELS)
+    go_out = go_meter_exhausted(now)
+
+    if has_policy and policy.get("routingProfile") == "paid-first":
+        paid_cands = paid_candidates_for_category(category, ladders, policy, action="default")
+        paid_pick = _pick_usable_paid(paid_cands, ledger, now, go_out)
+        if paid_pick:
+            return paid_pick
+
     filtered = [m for m in candidates if not _listed(m, excluded)]
 
     def _permitted(m: str) -> bool:
         if not has_policy:
             return True
-        return route_allowed(m, "default", policy) or route_allowed(m, "fallback", policy)
+        return is_free(m, policy) and (route_allowed(m, "default", policy) or route_allowed(m, "fallback", policy))
 
     # 1. Healthy, non-capped, policy-permitted candidate
     for m in filtered:
@@ -443,11 +451,17 @@ DEFAULT_EXCLUDED_MODELS = (
     "omniroute/nvidia/nvidia/nemotron-3-ultra-550b-a55b",
     "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b",
     "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/stepfun-ai/step-5-preview",
+    "nvidia/poolside/laguna-xs-2.1",
+    "omniroute/nvidia/stepfun-ai/step-5-preview",
+    "omniroute/nvidia/poolside/laguna-xs-2.1",
     "ddgw/*",
     "omniroute/ddgw/*",
 )
 RETIRED_PROVIDER_RE = re.compile(r"(?i)(?:^|/)ddgw/")
-RETIRED_MODEL_RE = re.compile(r"(?i)(?:^|/)(?:ddgw/|.*nemotron-3-ultra-550b-a55b)")
+RETIRED_MODEL_RE = re.compile(
+    r"(?i)(?:^|/)(?:ddgw/|.*(?:nemotron-3-ultra-550b-a55b|step-5-preview|laguna-xs-2\.1))"
+)
 
 
 _price_cache: tuple[str, int, int, tuple[str, ...]] = ("", 0, 0, ())
@@ -487,7 +501,9 @@ def routing_policy() -> dict:
         )
         if isinstance(cfg, dict) and type(cfg.get("version")) is int and cfg["version"] == 1 and all(
             isinstance(cfg.get(k), list) and all(isinstance(v, str) for v in cfg[k]) for k in fields
-        ) and opt_ok and cfg.get("routingProfile") in ("free-only", "subscription-saver", "balanced", "maximum-quality", "custom"):
+        ) and opt_ok and cfg.get("routingProfile") in (
+            "free-only", "subscription-saver", "balanced", "maximum-quality", "paid-first", "custom"
+        ):
             if cfg.get("excludedModels") is None:
                 cfg["excludedModels"] = list(DEFAULT_EXCLUDED_MODELS)
             for k in opt_fields:
@@ -539,18 +555,31 @@ def route_allowed(model: str, action: str, policy: dict) -> bool:
         return provider in providers or (action in ("fallback", "subagent") and (
             _listed(model, policy.get("localModels", [])) or (policy.get("routingProfile") == "subscription-saver"
             and "opencode" in providers and provider == "openrouter")))
-    # Paid models never run automatically: no background probes/benches and no
-    # global default, whatever the profile (custom included). They stay
-    # available only as an in-session fallback/subagent rescue the user
-    # authorized, and as explicit manual choices (which bypass this gate).
-    if action in ("background", "default"):
+    # Background maintenance benchmarks/probes never spend paid quota under any profile.
+    if action == "background":
+        return False
+    if action in ("default", "chore") and policy.get("routingProfile") != "paid-first":
         return False
     if provider not in policy.get("providers", []):
         return False
-    actions = {"balanced": ("subagent",), "maximum-quality": ("subagent", "fallback"),
-               "custom": ("subagent", "fallback")}
-    return (action in actions.get(policy["routingProfile"], ()) and action in policy.get("paidActions", [])
-            and _listed(model, policy.get("paidModels", [])))
+    actions = {
+        "balanced": ("subagent",),
+        "maximum-quality": ("subagent", "fallback"),
+        "paid-first": ("default", "subagent", "chore", "fallback"),
+        "custom": ("subagent", "fallback"),
+    }
+    if action not in actions.get(policy["routingProfile"], ()) or action not in policy.get("paidActions", []):
+        return False
+    if policy["routingProfile"] == "paid-first":
+        explicit_paid = [
+            *(policy.get("paidModels") or []),
+            *(policy.get("goModels") or []),
+            *(policy.get("goEconomy") or []),
+        ]
+        if explicit_paid:
+            return _listed(model, explicit_paid)
+        return is_paid_model(model, policy) and not explicit_nonfree(model, policy)
+    return _listed(model, policy.get("paidModels", []))
 
 
 def has_positive_price(model: str, meta: dict) -> bool:
@@ -812,17 +841,177 @@ def is_reasoning_model(
 
 FRONTMATTER_MODEL_RE = re.compile(r"(?m)^model:\s*.*$")
 NON_CHAT_RE = re.compile(r"(?i)(?:^|/)(?:omni-image|.*(?:content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen|imagen|flux|veo|seedance).*)")
+_DEAD_OR_402_ERR_RE = re.compile(
+    r"(?i)\b(?:402|card[_ ]required|payment[_ ]required|free_tier_requires_payment|"
+    r"model(?:\s+is)?\s+(?:not\s+found|unavailable)|does\s+not\s+exist|probe\s+failed)\b"
+)
+_HEAVY_VL_QUICK_RE = re.compile(r"(?i)(?:120b|70b|397b|405b|550b|super-vl|-vl\b)")
+_FAST_PAID_CHORE_RE = re.compile(r"(?i)\b(?:flash|mini|nano|haiku|lite|fast|instant)\b")
 
 
-def is_manual_primary_model(cur: Any, build_chain: list[str], policy: dict | None = None) -> bool:
+def paid_candidates_for_category(
+    category: str,
+    ladders: dict,
+    policy: dict,
+    *,
+    action: str = "subagent",
+) -> list[str]:
+    """Ordered paid candidates for `category` when `routingProfile == 'paid-first'`."""
+    if policy.get("routingProfile") != "paid-first":
+        return []
+    paid_cats = ((ladders.get("paid") or {}).get("categories") or {}) if isinstance(ladders, dict) else {}
+    raw: list[str] = []
+    if category == "quick":
+        raw.extend(policy.get("goEconomy") or [])
+        raw.extend(m for m in (policy.get("paidModels") or []) if isinstance(m, str) and _FAST_PAID_CHORE_RE.search(m))
+    raw.extend(policy.get("paidModels") or [])
+    raw.extend(policy.get("goModels") or [])
+    raw.extend(paid_cats.get(category) or [])
+    if category != "build":
+        raw.extend(paid_cats.get("build") or [])
+
+    out: list[str] = []
+    seen: set[str] = set()
+    excluded = policy.get("excludedModels", [])
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        clean = item.strip()
+        base = clean.partition("#")[0]
+        if not clean or clean in seen or "/" not in base:
+            continue
+        if NON_CHAT_RE.search(base) or RETIRED_MODEL_RE.search(base) or _listed(clean, excluded):
+            continue
+        if is_paid_model(clean, policy, ladders=ladders) and route_allowed(clean, action, policy):
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
+def _pick_usable_paid(
+    candidates: list[str],
+    ledger: dict,
+    now: float,
+    go_exhausted: bool,
+    *,
+    avoid: set[str] | None = None,
+) -> str | None:
+    skip = avoid or set()
+    for m in candidates:
+        if m in skip:
+            continue
+        if go_exhausted and m.startswith("opencode-go/"):
+            continue
+        if not ledger_available(ledger, m, now):
+            continue
+        return m
+    return None
+
+
+def _auto_slow_free_models(now: float) -> set[str]:
+    """Detect free models exceeding live slow-step thresholds over the last 30 min."""
+    if not _host_db_usable() or step_latency is not _ORIG_STEP_LATENCY:
+        return set()
+    recent = _ORIG_STEP_LATENCY(now - 1800, min_steps=5, until_s=now + 60)
+    if not recent:
+        return set()
+    slow: set[str] = set()
+    for m, sec in recent.items():
+        if not isinstance(m, str) or "/" not in m:
+            continue
+        thresh = 90.0 if is_reasoning_model(m) else 25.0
+        if sec >= thresh:
+            slow.add(m)
+            slow.add(m.partition("#")[0])
+    return slow
+
+
+def is_manual_primary_model(
+    cur: Any,
+    build_chain: list[str],
+    policy: dict | None = None,
+    ladders: dict | None = None,
+) -> bool:
     pol = policy if policy is not None else routing_policy()
+    if not isinstance(cur, str) or not cur:
+        return False
+    if pol.get("routingProfile") == "paid-first":
+        lad = ladders if isinstance(ladders, dict) else {}
+        paid_chain = paid_candidates_for_category("build", lad, pol, action="default")
+        if cur in paid_chain or cur.partition("#")[0] in {m.partition("#")[0] for m in paid_chain}:
+            return False
     return bool(
-        isinstance(cur, str)
-        and cur
-        and cur not in build_chain
+        cur not in build_chain
         and not explicit_nonfree(cur, pol)
         and not NON_CHAT_RE.search(cur)
     )
+
+
+def _is_ledger_dead_or_402(ledger: dict, model: str) -> bool:
+    info = ledger.get(model) or ledger.get(model.partition("#")[0])
+    if not isinstance(info, dict):
+        return False
+    return bool(_DEAD_OR_402_ERR_RE.search(str(info.get("last_error") or "")))
+
+
+def _configured_env_keys() -> dict[str, str]:
+    out: dict[str, str] = {}
+    env_file = os.path.join(CONFIG_DIR, "free-models.env")
+    if os.path.isfile(env_file):
+        with contextlib.suppress(OSError), open(env_file, encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith(("export ", "export\t")):
+                    line = line[7:].strip()
+                if "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip()
+                if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                    v = v[1:-1].strip()
+                elif " #" in v or "\t#" in v:
+                    v = re.split(r"[ \t]+#", v, maxsplit=1)[0].strip()
+                if k and v and not v.upper().startswith("YOUR_"):
+                    out[k] = v
+    for k, v in os.environ.items():
+        val = (v or "").strip()
+        if val and not val.upper().startswith("YOUR_"):
+            out[k] = val
+    return out
+
+
+def _provider_missing_env_key(prov: str, cfg: dict | None = None, env_keys: dict[str, str] | None = None) -> bool:
+    if not prov or prov == "opencode":
+        return False
+    cfg_d = cfg if isinstance(cfg, dict) else (load_json(CONFIG_PATH, {}) if os.path.isfile(CONFIG_PATH) else {})
+    if not isinstance(cfg_d, dict):
+        return False
+    provs = cfg_d.get("providers") or cfg_d.get("provider") or {}
+    pdata = provs.get(prov) if isinstance(provs, dict) else None
+    if not isinstance(pdata, dict):
+        return False
+    required: list[str] = []
+    raw_env = pdata.get("env")
+    if isinstance(raw_env, list):
+        required.extend(str(e).strip() for e in raw_env if isinstance(e, str) and str(e).strip())
+    for sec_name in ("options", "settings"):
+        sec = pdata.get(sec_name)
+        if isinstance(sec, dict):
+            ak = sec.get("apiKey")
+            if isinstance(ak, str) and ak.strip():
+                s = ak.strip()
+                m = re.fullmatch(r"\{env:([A-Za-z_][A-Za-z0-9_]*)\}", s)
+                if m:
+                    required.append(m.group(1))
+                elif not s.startswith(("{env:", "${")) and not s.upper().startswith("YOUR_"):
+                    return False
+    if not required:
+        return False
+    keys = env_keys if env_keys is not None else _configured_env_keys()
+    return not any(keys.get(k) for k in required)
 
 
 def _pick_usable_free(
@@ -831,29 +1020,120 @@ def _pick_usable_free(
     now: float,
     capped: bool,
     policy: dict,
+    *,
+    slow_models: set[str] | None = None,
+    prefer_fast: bool = False,
 ) -> str | None:
     if not eligible:
         return None
-    clean = next(
-        (m for m in eligible if not (capped and is_opencode_free(m, policy)) and ledger_available(ledger, m, now)),
-        None,
-    )
+    active_Eligible = [
+        m for m in eligible
+        if not RETIRED_MODEL_RE.search(m.partition("#")[0])
+    ] or eligible
+    slow = slow_models if slow_models is not None else _auto_slow_free_models(now)
+    cfg_d = load_json(CONFIG_PATH, {}) if os.path.isfile(CONFIG_PATH) else {}
+    env_keys = _configured_env_keys()
+    missing_prov_cache: dict[str, bool] = {}
+
+    def _missing_key(m: str) -> bool:
+        prov = m.partition("#")[0].partition("/")[0]
+        if prov not in missing_prov_cache:
+            missing_prov_cache[prov] = _provider_missing_env_key(prov, cfg_d, env_keys)
+        return missing_prov_cache[prov]
+
+    def _is_clean(m: str, *, allow_slow: bool = False, allow_dead_ledger: bool = False, allow_heavy: bool = True) -> bool:
+        if _missing_key(m):
+            return False
+        if capped and is_opencode_free(m, policy):
+            return False
+        if not ledger_available(ledger, m, now):
+            return False
+        if not allow_dead_ledger and _is_ledger_dead_or_402(ledger, m):
+            return False
+        if not allow_slow and (m in slow or m.partition("#")[0] in slow):
+            return False
+        return allow_heavy or not bool(_HEAVY_VL_QUICK_RE.search(m))
+
+    if prefer_fast:
+        fast_clean = next((m for m in active_Eligible if _is_clean(m, allow_heavy=False)), None)
+        if fast_clean:
+            return fast_clean
+    clean = next((m for m in active_Eligible if _is_clean(m)), None)
     if clean:
         return clean
-    uncapped = next((m for m in eligible if not (capped and is_opencode_free(m, policy))), None)
-    return uncapped or eligible[0]
+    if prefer_fast:
+        fast_slow_ok = next((m for m in active_Eligible if _is_clean(m, allow_slow=True, allow_heavy=False)), None)
+        if fast_slow_ok:
+            return fast_slow_ok
+    slow_ok = next((m for m in active_Eligible if _is_clean(m, allow_slow=True)), None)
+    if slow_ok:
+        return slow_ok
+    any_avail = next((m for m in active_Eligible if _is_clean(m, allow_slow=True, allow_dead_ledger=True)), None)
+    if any_avail:
+        return any_avail
+    uncapped = next(
+        (m for m in active_Eligible if not _missing_key(m) and not (capped and is_opencode_free(m, policy))),
+        None,
+    )
+    return uncapped or next((m for m in active_Eligible if not _missing_key(m)), None) or active_Eligible[0]
 
 
-def sync_agents(ladders: dict | None = None) -> int:
+def desired_category_lead(
+    category: str,
+    ladders: dict,
+    policy: dict,
+    ledger: dict,
+    now: float,
+    *,
+    capped: bool | None = None,
+    go_exhausted: bool | None = None,
+    action: str = "default",
+    slow_models: set[str] | None = None,
+) -> str | None:
+    """Resolve the effective healthy lead for `category`, leading with paid models under `paid-first`
+    and failing over to healthy free models when all paid routes are cooling/exhausted."""
+    cap = opencode_free_capped(now, ledger) if capped is None else capped
+    go_out = go_meter_exhausted(now) if go_exhausted is None else go_exhausted
+    if policy.get("routingProfile") == "paid-first":
+        paid_cands = paid_candidates_for_category(category, ladders, policy, action=action)
+        paid_lead = _pick_usable_paid(paid_cands, ledger, now, go_out)
+        if paid_lead:
+            return paid_lead
+    free_action = "background" if action == "chore" else action
+    chain = (ladders.get("categories") or {}).get(category) or []
+    free_eligible = [
+        m for m in chain
+        if is_free(m, policy) and (route_allowed(m, free_action, policy) or route_allowed(m, "fallback", policy))
+    ]
+    return _pick_usable_free(
+        free_eligible,
+        ledger,
+        now,
+        cap,
+        policy,
+        slow_models=slow_models,
+        prefer_fast=(category == "quick"),
+    )
+
+
+def sync_agents(ladders: dict | None = None, *, slow_models: set[str] | None = None) -> int:
     ladders = ladders or load_ladders()
     policy = routing_policy()
     cfg = load_json(CONFIG_PATH, {}) or {}
     ledger = load_ledger()
     now = time.time()
     capped = opencode_free_capped(now, ledger)
+    go_out = go_meter_exhausted(now)
+    slow = slow_models if slow_models is not None else _auto_slow_free_models(now)
+    env_keys = _configured_env_keys()
+    paid_first = policy.get("routingProfile") == "paid-first"
+
     build_chain = ladders["categories"].get("build") or []
-    build_eligible = [m for m in build_chain if is_free(m, policy) and route_allowed(m, "subagent", policy)]
-    build_lead = _pick_usable_free(build_eligible, ledger, now, capped, policy)
+    build_paid = paid_candidates_for_category("build", ladders, policy, action="subagent") if paid_first else []
+    build_lead = _pick_usable_paid(build_paid, ledger, now, go_out) if paid_first else None
+    if not build_lead:
+        build_eligible = [m for m in build_chain if is_free(m, policy) and route_allowed(m, "subagent", policy)]
+        build_lead = _pick_usable_free(build_eligible, ledger, now, capped, policy, slow_models=slow)
     cfg_model = cfg.get("model") if isinstance(cfg.get("model"), str) else None
     avoid_review = {m for m in (build_lead, cfg_model) if m}
     changed = 0
@@ -864,33 +1144,60 @@ def sync_agents(ladders: dict | None = None) -> int:
         if not os.path.isfile(path):
             continue
         chain = ladders["categories"].get(cat) or []
-        if not chain:
+        paid_cands = paid_candidates_for_category(cat, ladders, policy, action="subagent") if paid_first else []
+        if not chain and not paid_cands:
             continue
-        # agent pins are automatic sync: free models only, even under custom
-        eligible = [m for m in chain if is_free(m, policy) and route_allowed(m, "subagent", policy)]
-        lead = _pick_usable_free(eligible, ledger, now, capped, policy)
-        if cat == "review" and lead and lead in avoid_review:
-            diverse = next(
-                (m for m in eligible
-                 if m not in avoid_review
-                 and not (capped and is_opencode_free(m, policy))
-                 and not _listed(m, policy.get("excludedModels", []))
-                 and not _listed(m, policy.get("weakModels", []))
-                 and ledger_available(ledger, m, now)),
-                None,
+
+        lead: str | None = None
+        if paid_first and paid_cands:
+            if cat == "review":
+                lead = _pick_usable_paid(paid_cands, ledger, now, go_out, avoid=avoid_review)
+                if not lead and build_lead:
+                    lead = _pick_usable_paid(paid_cands, ledger, now, go_out, avoid={build_lead})
+            if not lead:
+                lead = _pick_usable_paid(paid_cands, ledger, now, go_out)
+
+        if not lead:
+            eligible = [m for m in chain if is_free(m, policy) and route_allowed(m, "subagent", policy)]
+            lead = _pick_usable_free(
+                eligible,
+                ledger,
+                now,
+                capped,
+                policy,
+                slow_models=slow,
+                prefer_fast=(cat == "quick"),
             )
-            if not diverse and build_lead:
+            if cat == "review" and lead and lead in avoid_review:
                 diverse = next(
                     (m for m in eligible
-                     if m != build_lead
+                     if m not in avoid_review
+                     and not RETIRED_MODEL_RE.search(m.partition("#")[0])
+                     and not _provider_missing_env_key(m.partition("#")[0].partition("/")[0], cfg, env_keys)
                      and not (capped and is_opencode_free(m, policy))
                      and not _listed(m, policy.get("excludedModels", []))
                      and not _listed(m, policy.get("weakModels", []))
+                     and not _is_ledger_dead_or_402(ledger, m)
+                     and m not in slow
                      and ledger_available(ledger, m, now)),
                     None,
                 )
-            if diverse:
-                lead = diverse
+                if not diverse and build_lead:
+                    diverse = next(
+                        (m for m in eligible
+                         if m != build_lead
+                         and not RETIRED_MODEL_RE.search(m.partition("#")[0])
+                         and not _provider_missing_env_key(m.partition("#")[0].partition("/")[0], cfg, env_keys)
+                         and not (capped and is_opencode_free(m, policy))
+                         and not _listed(m, policy.get("excludedModels", []))
+                         and not _listed(m, policy.get("weakModels", []))
+                         and not _is_ledger_dead_or_402(ledger, m)
+                         and m not in slow
+                         and ledger_available(ledger, m, now)),
+                        None,
+                    )
+                if diverse:
+                    lead = diverse
         if not lead:
             continue
         with open(path, "r", encoding="utf-8") as f:
@@ -911,27 +1218,54 @@ def sync_agents(ladders: dict | None = None) -> int:
     return changed
 
 
-def sync_config_models(ladders: dict | None = None) -> None:
+def sync_config_models(ladders: dict | None = None, *, slow_models: set[str] | None = None) -> None:
     ladders = ladders or load_ladders()
     policy = routing_policy()
     ledger = load_ledger()
     now = time.time()
     capped = opencode_free_capped(now, ledger)
+    go_out = go_meter_exhausted(now)
+    slow = slow_models if slow_models is not None else _auto_slow_free_models(now)
+    paid_first = policy.get("routingProfile") == "paid-first"
 
     def mutate(cfg: dict) -> None:
-        # Permission to retry one session must not authorize future sessions.
         build_chain = ladders["categories"].get("build", [])
         cur = cfg.get("model")
-        if not is_manual_primary_model(cur, build_chain, policy):
-            # global defaults are automatic sync: free models only, even under custom
-            build_eligible = [m for m in build_chain if is_free(m, policy) and route_allowed(m, "default", policy)]
-            choice = _pick_usable_free(build_eligible, ledger, now, capped, policy)
+        if not is_manual_primary_model(cur, build_chain, policy, ladders=ladders):
+            choice: str | None = None
+            if paid_first:
+                choice = _pick_usable_paid(
+                    paid_candidates_for_category("build", ladders, policy, action="default"),
+                    ledger,
+                    now,
+                    go_out,
+                )
+            if not choice:
+                build_eligible = [m for m in build_chain if is_free(m, policy) and route_allowed(m, "default", policy)]
+                choice = _pick_usable_free(build_eligible, ledger, now, capped, policy, slow_models=slow)
             if choice:
                 cfg["model"] = choice
 
-        quick_chain = ladders["categories"].get("quick", [])
-        quick_eligible = [m for m in quick_chain if is_free(m, policy) and route_allowed(m, "background", policy)]
-        quick_choice = _pick_usable_free(quick_eligible, ledger, now, capped, policy)
+        quick_choice: str | None = None
+        if paid_first:
+            quick_choice = _pick_usable_paid(
+                paid_candidates_for_category("quick", ladders, policy, action="chore"),
+                ledger,
+                now,
+                go_out,
+            )
+        if not quick_choice:
+            quick_chain = ladders["categories"].get("quick", [])
+            quick_eligible = [m for m in quick_chain if is_free(m, policy) and route_allowed(m, "background", policy)]
+            quick_choice = _pick_usable_free(
+                quick_eligible,
+                ledger,
+                now,
+                capped,
+                policy,
+                slow_models=slow,
+                prefer_fast=True,
+            )
         if quick_choice:
             if "small_model" in cfg:
                 cfg["small_model"] = quick_choice
@@ -939,6 +1273,24 @@ def sync_config_models(ladders: dict | None = None) -> None:
             title_agent = agents.get("title") if isinstance(agents, dict) else None
             if isinstance(title_agent, dict) and "model" in title_agent:
                 title_agent["model"] = quick_choice
+
+        agents = cfg.get("agents")
+        comp_agent = agents.get("compaction") if isinstance(agents, dict) else None
+        if isinstance(comp_agent, dict) and "model" in comp_agent:
+            comp_choice: str | None = None
+            if paid_first:
+                comp_choice = _pick_usable_paid(
+                    paid_candidates_for_category("explore", ladders, policy, action="chore"),
+                    ledger,
+                    now,
+                    go_out,
+                )
+            if not comp_choice:
+                explore_chain = ladders["categories"].get("explore", [])
+                explore_eligible = [m for m in explore_chain if is_free(m, policy) and route_allowed(m, "background", policy)]
+                comp_choice = _pick_usable_free(explore_eligible, ledger, now, capped, policy, slow_models=slow)
+            if comp_choice:
+                comp_agent["model"] = comp_choice
 
     update_config(mutate)
 
@@ -1021,8 +1373,13 @@ def ledger_record(
             backoff = 60 if m["failures"] == 1 else min(int(m.get("backoff", 60)) * 2, 900)
             if retry_after:
                 backoff = max(backoff, retry_after)
-            m["backoff"] = backoff
-            m["cooldown_until"] = now_s + backoff
+            computed_until = now_s + backoff
+            if prev_until > now_s:
+                m["backoff"] = max(prev_backoff, backoff)
+                m["cooldown_until"] = max(prev_until, computed_until)
+            else:
+                m["backoff"] = backoff
+                m["cooldown_until"] = computed_until
             m["status"] = "cooling_down"
             m["last_error"] = str(error)[:160]
             m["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_s))
@@ -1152,6 +1509,51 @@ def recent_model_completions(since_s: float) -> dict[str, float]:
 
 
 _LOC_FIRST_SEEN: dict[str, float] = {}
+_LOC_EVICTED_DB_TS: dict[str, int] = {}
+
+
+def _active_client_info() -> tuple[set[str], bool]:
+    """Return (active_client_cwds, has_desktop_client) for live interactive OpenCode UI/CLI clients."""
+    if not _host_db_usable() or not os.path.isdir("/proc"):
+        return set(), False
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    cwds: set[str] = set()
+    has_desktop = False
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pdir = f"/proc/{entry}"
+        try:
+            if uid is not None and os.stat(pdir).st_uid != uid:
+                continue
+            with open(f"{pdir}/cmdline", "rb") as fh:
+                raw_cmd = fh.read().decode("utf-8", "replace")
+            args = raw_cmd.replace("\x00", " ").strip()
+            if not args or "opencode" not in args:
+                continue
+            if any(
+                skip in args
+                for skip in ("opencode-stack", "sentinel.py", " serve ", "--service", "service status", "service stop", "service start")
+            ):
+                continue
+            exe = os.readlink(f"{pdir}/exe").removesuffix(" (deleted)")
+            base_exe = os.path.basename(exe)
+            is_desktop_proc = "opencode-desktop" in base_exe or ("electron" in base_exe and "opencode-desktop" in args)
+            is_cli_proc = base_exe in ("opencode", "opencode-cli") or (
+                base_exe in ("node", "bun") and ("@opencode/cli" in args or "/opencode" in args)
+            )
+            if is_desktop_proc:
+                if "--type=" in args:
+                    continue
+                has_desktop = True
+            elif not is_cli_proc:
+                continue
+            cwd = os.path.realpath(f"{pdir}/cwd")
+            if cwd:
+                cwds.add(cwd)
+        except OSError:
+            continue
+    return cwds, has_desktop
 
 
 def service_api_request(method: str, path: str, timeout: float = 5) -> Any:
@@ -1249,22 +1651,38 @@ def evict_idle_locations(idle_s: float = 1800) -> list[str]:
         return []
     try:
         now_ms = time.time() * 1000
+        client_cwds, has_desktop = _active_client_info()
+        present_dirs = {(loc or {}).get("directory") for loc in (locs or []) if isinstance(loc, dict)}
+        for stale_dir in list(_LOC_FIRST_SEEN):
+            if stale_dir not in present_dirs:
+                _LOC_FIRST_SEEN.pop(stale_dir, None)
+        if not has_desktop:
+            _LOC_EVICTED_DB_TS.clear()
+
         for loc in locs or []:
             d = (loc or {}).get("directory")
             if not d:
+                continue
+            is_temp_dir = d.startswith(("/tmp/", "/var/tmp/"))
+            if not is_temp_dir and os.path.realpath(d) in client_cwds:
                 continue
             rows = con.execute("select id, max(time_updated, coalesce(time_idle, 0)) from session_v2 where directory = ?",
                                (d,)).fetchall()
             if any(r[0] in active_ids for r in rows):
                 continue
-            # a folder with no session yet (opened, first request still being typed): idle counts from when the
-            # sentinel first saw it, not from 0 (2026-11-18 review: such folders were closed at once)
-            last = max([r[1] or 0 for r in rows] or [0]) or _LOC_FIRST_SEEN.setdefault(d, now_ms)
+            db_last = int(max([r[1] or 0 for r in rows] or [0]))
+            # If an open opencode-desktop tab re-subscribed to `d` after a prior eviction with no new DB session rows,
+            # do not churn-kill and respawn its MCP servers every 10 minutes.
+            if has_desktop and not is_temp_dir and d in _LOC_EVICTED_DB_TS and _LOC_EVICTED_DB_TS[d] == db_last:
+                continue
+            seen_since = _LOC_FIRST_SEEN.setdefault(d, now_ms)
+            last = max(float(db_last), seen_since)
             if now_ms - last < idle_s * 1000:
                 continue
             api("DELETE", "/api/debug/location?location%5Bdirectory%5D=" + urllib.parse.quote(d, safe=""))
             evicted.append(d)
             _LOC_FIRST_SEEN.pop(d, None)
+            _LOC_EVICTED_DB_TS[d] = db_last
     except sqlite3.Error:
         return evicted
     finally:
@@ -1456,6 +1874,44 @@ def _num_ge(value: Any, threshold: float) -> bool:
         return float(value) >= threshold
     except (TypeError, ValueError):
         return False
+
+
+def go_meter_exhausted(
+    now: float | None = None,
+    config_dir: str | None = None,
+) -> bool:
+    """True when `state/subscription.json` (fresh within 15 min) reports an exhausted OpenCode Go meter."""
+    sub_path = _state_path("subscription.json", config_dir=config_dir)
+    if not os.path.exists(sub_path):
+        return False
+    sub = load_json(sub_path, None)
+    if not isinstance(sub, dict):
+        return False
+    now_s = time.time() if now is None else float(now)
+    now_ms = now_s * 1000.0
+    raw_checked = sub.get("checked")
+    if not isinstance(raw_checked, (int, float)) or isinstance(raw_checked, bool):
+        return False
+    val = float(raw_checked)
+    checked_ms = val if val > 1e11 else val * 1000.0
+    if checked_ms > now_ms or (now_ms - checked_ms) > 15 * 60_000:
+        return False
+    meters = sub.get("meters")
+    if not isinstance(meters, list):
+        return False
+    for m in meters:
+        if not isinstance(m, dict):
+            continue
+        exhausted = m.get("limited") is True or _num_ge(m.get("percent"), 100.0)
+        if not exhausted:
+            continue
+        raw_reset = m.get("resetsAt")
+        if isinstance(raw_reset, (int, float)) and not isinstance(raw_reset, bool):
+            reset_ms = float(raw_reset) if float(raw_reset) > 1e11 else float(raw_reset) * 1000.0
+            if reset_ms <= now_ms:
+                continue
+        return True
+    return False
 
 
 def subscription_free_capped(

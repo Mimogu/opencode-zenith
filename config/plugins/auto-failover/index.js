@@ -705,10 +705,13 @@ export function writeCooldownFallback(models, why, seconds) {
     if (Number.isFinite(seconds) && seconds > 0) {
       backoff = Math.max(backoff, Math.ceil(seconds));
     }
+    const computedUntil = now + backoff;
+    const nextUntil = prevUntil > now ? Math.max(prevUntil, computedUntil) : computedUntil;
+    const effectiveBackoff = prevUntil > now ? Math.max(prevBackoff, backoff) : backoff;
     const entry = {
       failures,
-      backoff,
-      cooldown_until: now + backoff,
+      backoff: effectiveBackoff,
+      cooldown_until: nextUntil,
       status: "cooling_down",
       last_error: String(why || "Request failed").slice(0, 160),
       updated_at: updatedAt,
@@ -1729,7 +1732,9 @@ export default {
           }
         }
 
-        const isLimit = errType === "provider.chatgpt-limit" || errType === "provider.quota" ||
+        const isPaymentRequiredIdle = status === 402 ||
+          /\b(?:payment[_ ]required|card[_ ]required|free_tier_requires_payment|billing[_ ]not[_ ]enabled|credit[_ ]balance[_ ]is[_ ]too[_ ]low)\b/i.test(errText);
+        const isLimit = isPaymentRequiredIdle || errType === "provider.chatgpt-limit" || errType === "provider.quota" ||
           errType === "provider.rate-limit" || errType === "provider.free-limit" ||
           errType === "provider.go-active" || status === 429 || CHATGPT_LIMIT.test(errText) ||
           /FreeLimitGoActiveError|OpenCode Go is active|rate limit|quota|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits/i.test(errText) ||
@@ -1761,6 +1766,13 @@ export default {
         if (acct) {
           coolAll(acct.models, "account limit", acct.seconds);
           log(`${acct.what} reached (recovery); cooling ${acct.models.length} route(s) for ${Math.round(acct.seconds / 60)} min`);
+        } else if (isPaymentRequiredIdle) {
+          const prov = currentModel.split("/")[0];
+          const toCool = (prov === "google-ai-plan" || prov === "explabs")
+            ? allKnownModels([currentModel]).filter((m) => m.startsWith(`${prov}/`))
+            : [currentModel];
+          coolAll(toCool, `HTTP 402 payment/quota required`, 6 * 3600);
+          log(`HTTP 402 on ${currentModel} (recovery); cooling ${toCool.length} route(s) for 360 min`);
         } else if (isNoRoute) {
           const targetToCool = unavailableModel || currentModel;
           coolAll([targetToCool], "model unavailable", 1800);
@@ -2043,12 +2055,25 @@ export default {
           const curCapped = Boolean(cur) && freeCappedNow && isOpencodeFreeModel(cur);
           const curGoOut = Boolean(cur) && goOutResolve && cur.startsWith("opencode-go/");
           const curVisionMismatch = ev.agent === "vision" && Boolean(cur) && !checkVisionModel(cur, getDir());
+          const paidFirstResolve = cfgResolve.routingProfile === "paid-first";
           const curDisallowed = Boolean(cur) && ev.kind !== "primary" &&
-            !allowed(cur, isCompaction ? "background" : "subagent", cfgResolve);
+            !allowed(cur, isCompaction ? (paidFirstResolve ? "chore" : "background") : "subagent", cfgResolve);
+
+          const isCoolingResolve = (m) =>
+            Number(stResolve[m]?.cooldown_until || 0) > nowSecResolve ||
+            (goOutResolve && String(m).startsWith("opencode-go/")) ||
+            (freeCappedNow && isOpencodeFreeModel(m));
 
           if (isCompaction) {
-            if (curUnconfigured || curCooling || curCapped || curGoOut || curDisallowed) {
-              const compNext = nextModel(cur, "compaction", freeCappedNow, 0, ladders().meta || {});
+            if (curUnconfigured || curCooling || curCapped || curGoOut || curDisallowed || (paidFirstResolve && cur && isFreeModel(cur, cfgResolve))) {
+              let compNext = paidFirstResolve
+                ? paidFallback(cur, ladders(), isCoolingResolve, cfgResolve, "explore")
+                : null;
+              if (!compNext) {
+                if (curUnconfigured || curCooling || curCapped || curGoOut || curDisallowed) {
+                  compNext = nextModel(cur, "compaction", freeCappedNow, 0, ladders().meta || {});
+                }
+              }
               if (compNext && compNext !== cur) {
                 if (sameProvider(cur, compNext)) {
                   ev.model = toModelObj(compNext);
@@ -2064,18 +2089,33 @@ export default {
 
           if (curUnconfigured || curCooling || curCapped || curGoOut || curVisionMismatch || curDisallowed) {
             const targetAgent = ev.agent || "build";
-            let requireVisionResolve = targetAgent === "vision" || categoryFor(targetAgent, cur) === "vision";
+            const catResolve = categoryFor(targetAgent, cur);
+            let requireVisionResolve = targetAgent === "vision" || catResolve === "vision";
             if (!requireVisionResolve && ev.sessionID && typeof api.session?.context === "function") {
               try {
                 const ctxMsgs = (await api.session.context({ sessionID: ev.sessionID })) || [];
                 requireVisionResolve = hasImageInput(ctxMsgs) && !hasVisionTranscript(ctxMsgs);
               } catch {}
             }
-            let resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: requireVisionResolve });
+            const tryPaidFirst = paidFirstResolve || (Boolean(cur) && isPaidOrPlanModel(cur, cfgResolve));
+            let resolved = tryPaidFirst
+              ? paidFallback(cur, ladders(), isCoolingResolve, cfgResolve, catResolve, 0, { requireVision: requireVisionResolve })
+              : null;
+            if (!resolved) {
+              resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: requireVisionResolve });
+            }
             if (!resolved && requireVisionResolve) {
-              resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: false });
+              resolved = tryPaidFirst
+                ? paidFallback(cur, ladders(), isCoolingResolve, cfgResolve, catResolve, 0, { requireVision: false })
+                : null;
+              if (!resolved) {
+                resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: false });
+              }
             }
             if (resolved && resolved !== cur) {
+              if (ev.sessionID && cur && isPaidOrPlanModel(cur, cfgResolve) && isFreeModel(resolved, cfgResolve) && !paidReturn.has(ev.sessionID)) {
+                capMap(paidReturn, ev.sessionID, { preferred: cur, at: Date.now() });
+              }
               if (sameProvider(cur, resolved)) {
                 ev.model = toModelObj(resolved);
               } else if (ev.sessionID && typeof api.session.switchModel === "function") {
@@ -2094,6 +2134,24 @@ export default {
           const isFirstStep = ev.step !== undefined
             ? !(ev.step > 1)
             : (!seenSteps.has(ev.sessionID) || freshStep.has(ev.sessionID));
+          if (paidFirstResolve && isFirstStep && isFreeModel(cur, cfgResolve) && !isPinned(ev.sessionID)) {
+            const targetPaid = paidFallback("", ladders(), isCoolingResolve, cfgResolve, categoryFor(ev.agent, cur));
+            if (targetPaid && targetPaid !== cur) {
+              paidReturn.delete(ev.sessionID);
+              if (sameProvider(cur, targetPaid)) {
+                ev.model = toModelObj(targetPaid);
+                if (ev.sessionID) capMap(sessionModels, ev.sessionID, targetPaid);
+                log(`${ev.sessionID || "?"} paid-first promotion (${ev.agent || "build"}): ${cur} -> ${targetPaid}`);
+                return;
+              }
+              if (ev.sessionID && typeof api.session.switchModel === "function") {
+                await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(targetPaid) });
+                capMap(sessionModels, ev.sessionID, targetPaid);
+                log(`${ev.sessionID} scheduling cross-provider paid-first promotion (${ev.agent || "build"}): ${cur} -> ${targetPaid}`);
+                return;
+              }
+            }
+          }
           const ret = paidReturn.get(ev.sessionID);
           if (ret && ev.kind === "primary" && isFirstStep && !isPinned(ev.sessionID)) {
             const cfg = cfgResolve;
@@ -2194,11 +2252,13 @@ export default {
           const isMissingKey = status === 401 && MISSING_KEY.test(errText);
           if (isMissingKey) missingKeyNotice(String(event.model?.providerID || event.providerID || "provider"));
           const isModelUnavailable = status === 404 || MODEL_UNAVAILABLE.test(errText) || /no compatible targets for chat/i.test(errText);
-          const isQuota = status === 429 || errType === "provider.rate-limit" || errType === "provider.quota" ||
+          const isPaymentRequired = status === 402 ||
+            /\b(?:payment[_ ]required|card[_ ]required|free_tier_requires_payment|billing[_ ]not[_ ]enabled|credit[_ ]balance[_ ]is[_ ]too[_ ]low)\b/i.test(errText);
+          const isQuota = isPaymentRequired || status === 429 || errType === "provider.rate-limit" || errType === "provider.quota" ||
             errType === "provider.chatgpt-limit" ||
             /rate limit|quota|too many|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|out of credits|credentials for model .+ are cooling down/i.test(errText) ||
             (currentModel.startsWith("explabs/") && EXPLABS_ACCOUNT.test(errText));
-          const isBlocked = status === 403 || (currentModel.startsWith("opencode-go/") && [401, 402].includes(status)) ||
+          const isBlocked = status === 403 || isPaymentRequired || (currentModel.startsWith("opencode-go/") && [401, 402].includes(status)) ||
             /abusive traffic|not available.*network|forbidden/i.test(errText);
           const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped|no compatible targets for chat/i.test(errText);
           const isInternal = status >= 500 || errType === "provider.invalid-output" || /internal|failed with http/i.test(errText) || isComboIssue;
@@ -2305,6 +2365,13 @@ export default {
           if (acct) {
             coolAll(acct.models, "account limit", acct.seconds);
             log(`${acct.what} is out for every model (${acct.models.length} routes) for ${Math.round(acct.seconds / 60)} min; skipping them all`);
+          } else if (isPaymentRequired) {
+            const prov = currentModel.split("/")[0];
+            const toCool = (prov === "google-ai-plan" || prov === "explabs")
+              ? allKnownModels([currentModel]).filter((m) => m.startsWith(`${prov}/`))
+              : [currentModel];
+            coolAll(toCool, "HTTP 402 payment/quota required", 6 * 3600);
+            log(`HTTP 402 on ${currentModel}; cooling ${toCool.length} route(s) for 360 min`);
           } else if (!isFreeCap && !isMissingKey && !isModelUnavailable) {
             recordFailure(currentModel, `provider failure: status ${Number(status) || 0}`);
           }

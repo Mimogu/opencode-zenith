@@ -42,11 +42,33 @@
       "*opencode.db*": "ask",
       "*--break-system-packages*": "ask",
       "sudo pip*": "ask",
-      "sudo python* -m pip*": "ask"
+      "sudo python* -m pip*": "ask",
+      "*free-models.env*": "deny",
+      "*free-models.fish*": "deny",
+      "*storage.sqlite*": "deny",
+      "*opencode/auth.json*": "deny",
+      "*/.ssh/*": "deny",
+      "*~/.ssh/*": "deny"
     },
     "read": {
       "*": "allow",
-      "*opencode.db*": "ask"
+      "*opencode.db*": "ask",
+      "*.env": "ask",
+      "*.env.*": "ask",
+      "*.env.example": "allow",
+      "*.env.sample": "allow",
+      "*.env.template": "allow",
+      "*.env.dist": "allow",
+      "*free-models.env*": "deny",
+      "*free-models.fish*": "deny",
+      "*storage.sqlite*": "deny",
+      "*opencode/auth.json*": "deny",
+      "*/.omniroute/*": "deny",
+      "*/.ssh/*": "deny",
+      "*/.gnupg/*": "deny",
+      "*/.aws/credentials*": "deny",
+      "*/.git-credentials*": "deny",
+      "*/.netrc*": "deny"
     },
     "edit": "allow",
     "glob": "allow",
@@ -451,22 +473,6 @@
             "context": 262144,
             "input": 262144,
             "output": 32768
-          }
-        },
-        "stepfun-ai/step-5-preview": {
-          "name": "Step 5 Preview (NVIDIA NIM free)",
-          "attachment": false,
-          "modalities": {
-            "input": ["text"],
-            "output": ["text"]
-          }
-        },
-        "poolside/laguna-xs-2.1": {
-          "name": "Poolside Laguna XS 2.1 (NVIDIA NIM free)",
-          "attachment": false,
-          "modalities": {
-            "input": ["text"],
-            "output": ["text"]
           }
         }
       }

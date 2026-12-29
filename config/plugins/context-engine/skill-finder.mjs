@@ -163,7 +163,7 @@ export class SkillFinder {
       for (const raw of list) {
         if (typeof raw !== "string" || !raw.startsWith("omniroute/")) continue;
         const clean = raw.split("#")[0].trim();
-        if (!allowed(clean, "background", policy)) continue;
+        if (!(allowed(clean, "chore", policy) || allowed(clean, "background", policy))) continue;
         const gid = clean.slice("omniroute/".length);
         if (gid && !out.includes(gid)) out.push(gid);
       }
@@ -229,7 +229,9 @@ export class SkillFinder {
   async chat(model, prompt, maxTokens, timeoutMs, fallbackModel = DEFAULTS.fallback_model) {
     const policy = this.resolvePolicy();
     const candidates = [...new Set([model, fallbackModel].filter(Boolean))];
-    const permitted = candidates.filter((m) => allowed(`omniroute/${m}`, "background", policy));
+    const permitted = candidates.filter(
+      (m) => allowed(`omniroute/${m}`, "chore", policy) || allowed(`omniroute/${m}`, "background", policy),
+    );
     if (!permitted.length) throw new Error("background model disabled by routing policy");
     const key = gatewayKey(this.dir);
     if (!key) throw new Error("no gateway key");

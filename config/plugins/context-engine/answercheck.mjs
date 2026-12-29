@@ -17,6 +17,7 @@
 // At most one round per user message, never for subagents or background sessions.
 
 import { Database } from "bun:sqlite";
+import { readHydratedSessionMessages } from "../../lib/session-parts.mjs";
 import { LinkCheck, urlsIn, worthChecking } from "./linkcheck.mjs";
 import { shellWrites, validatorFor } from "./validators.mjs";
 
@@ -51,12 +52,18 @@ export class AnswerCheck {
     try {
       const s = db.query("SELECT parent_id FROM session_v2 WHERE id = ?").get(sessionID);
       if (!s || s.parent_id) return null; // unknown, or a subagent: the parent's linkcheck covers it
-      const rows = db.query("SELECT seq, type, data FROM session_message WHERE session_id = ? ORDER BY seq").all(sessionID);
+      const rows = readHydratedSessionMessages(db, sessionID);
       let start = -1;
       for (let i = rows.length - 1; i >= 0; i--) if (rows[i].type === "user") { start = i; break; }
       if (start < 0) return null;
-      const after = rows.slice(start + 1).map((r) => ({ ...r, data: safeJson(r.data) }));
-      return { userSeq: rows[start].seq, rows: after, request: String(safeJson(rows[start].data)?.text || "") };
+      const after = rows.slice(start + 1);
+      const userData = rows[start].data || {};
+      const userText = typeof userData.text === "string"
+        ? userData.text
+        : Array.isArray(userData.content)
+          ? userData.content.filter((p) => p?.type === "text").map((p) => p.text || "").join("\n")
+          : "";
+      return { userSeq: rows[start].seq, rows: after, request: String(userText || "") };
     } finally {
       db.close();
     }

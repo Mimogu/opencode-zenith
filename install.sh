@@ -193,11 +193,16 @@ fi
 
 # Check OpenCode version (ensure v2.x)
 get_opencode_version() {
-  if has_cmd opencode; then
-    local v
-    v="$(opencode --version 2>/dev/null | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)"
-    echo "$v"
-  fi
+  local cand v=""
+  for cand in opencode /usr/share/opencode/opencode-cli /usr/lib/opencode-desktop/opencode-cli; do
+    if has_cmd "$cand" || [ -x "$cand" ]; then
+      v="$("$cand" --version 2>/dev/null | head -n 1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true)"
+      if [ -n "$v" ]; then
+        echo "$v"
+        return 0
+      fi
+    fi
+  done
 }
 
 # Bun blocks packages' install scripts by default; @opencode/cli's postinstall fetches the real program, so
@@ -942,8 +947,20 @@ if content:
 if os.path.isfile(config_env):
     os.chmod(config_env, 0o600)
 
-# Auto-enable configured providers in zenith-config.json, then align opencode.json defaults dynamically
+# Auto-enable configured providers in zenith-config.json, migrate legacy template env defaults,
+# reconcile OmniRoute combos, and align opencode.json defaults dynamically
 cfg_path = Path(config_dir)
+if deploy_bundle.migrate_legacy_env_defaults(cfg_path):
+    print('  [✓] Migrated legacy template flags in free-models.env (enabled Skill Router, Playbooks & 10/10 pruning).')
+    if shutil.which('systemctl'):
+        subprocess.run(
+            ['systemctl', '--user', 'unset-environment',
+             'OPENCODE_NO_SKILL_ROUTER', 'OPENCODE_NO_PLAYBOOKS',
+             'OPENCODE_PRUNE_KEEP', 'OPENCODE_PRUNE_CHUNK', 'OPENCODE_SILENT_EVERY'],
+            capture_output=True, check=False,
+        )
+    with open(config_env, 'r', encoding='utf-8') as _ef:
+        content = _ef.read()
 synced_providers, synced_changed = deploy_bundle.sync_zenith_providers(
     cfg_path,
     fresh=fresh_zenith_cfg,
@@ -951,62 +968,20 @@ synced_providers, synced_changed = deploy_bundle.sync_zenith_providers(
 )
 if synced_changed:
     print('  [✓] Enabled configured providers in zenith-config.json: ' + ', '.join(synced_providers))
+
+# --- 3. OmniRoute Combos (non-destructive reconciliation + missing combo creation) ---
+combos_cand = None
+for cand in [os.path.join(script_dir, 'config', 'omniroute-combos.json'), os.path.join(config_dir, 'omniroute-combos.json')]:
+    if os.path.isfile(cand):
+        combos_cand = Path(cand)
+        break
+if (has_omniroute or (Path.home() / '.omniroute' / 'storage.sqlite').is_file()) and combos_cand is not None:
+    reconciled = deploy_bundle.reconcile_omniroute_combos(cfg_path, combos_file=combos_cand, use_cli=has_omniroute)
+    if reconciled:
+        print('  [✓] Reconciled OmniRoute combos: ' + ', '.join(reconciled))
+
 if deploy_bundle.align_opencode_models(cfg_path):
     print('  [✓] Aligned default models with configured provider keys.')
-
-def parse_combo_names(raw_out):
-    raw = (raw_out or '').strip()
-    if not raw:
-        return []
-    candidates = [raw]
-    arr_s, arr_e = raw.find('['), raw.rfind(']')
-    obj_s, obj_e = raw.find('{'), raw.rfind('}')
-    if arr_s != -1 and arr_e > arr_s and (obj_s == -1 or arr_s < obj_s):
-        candidates.append(raw[arr_s:arr_e + 1])
-    if obj_s != -1 and obj_e > obj_s:
-        candidates.append(raw[obj_s:obj_e + 1])
-    for cand in candidates:
-        try:
-            parsed = json.loads(cand)
-        except ValueError:
-            continue
-        items = parsed if isinstance(parsed, list) else (parsed.get('combos', []) if isinstance(parsed, dict) else [])
-        if isinstance(items, list):
-            return [c['name'] for c in items if isinstance(c, dict) and isinstance(c.get('name'), str)]
-    return []
-
-# --- 3. OmniRoute Combos ---
-if has_omniroute:
-    combos_file = ''
-    for cand in [os.path.join(script_dir, 'config', 'omniroute-combos.json'), os.path.join(config_dir, 'omniroute-combos.json')]:
-        if os.path.isfile(cand):
-            combos_file = cand
-            break
-
-    if combos_file:
-        try:
-            with open(combos_file, 'r', encoding='utf-8') as cf:
-                target_combos = json.load(cf)
-
-            res = subprocess.run(['omniroute', 'combo', 'list', '--output', 'json'], capture_output=True, text=True)
-            if not res.stdout.strip():
-                res = subprocess.run(['omniroute', 'combo', 'list', '--json'], capture_output=True, text=True)
-            existing = parse_combo_names(res.stdout)
-
-            for c in target_combos:
-                cname = c.get('name')
-                if not cname or cname in existing:
-                    continue
-                models_list = [m for m in c.get('models', []) if not deploy_bundle.is_retired_model(str(m))]
-                if not models_list:
-                    continue
-                models_str = ','.join(models_list)
-                strat = c.get('strategy', 'priority')
-                c_res = subprocess.run(['omniroute', 'combo', 'create', cname, '--strategy', strat, '--models', models_str], capture_output=True, text=True)
-                if c_res.returncode == 0 or 'already exists' in (c_res.stdout + c_res.stderr):
-                    print(f'  [✓] Combo {cname} ready.')
-        except Exception:
-            pass
 PYEOF
 
 echo ""
@@ -1078,6 +1053,7 @@ if has_cmd opencode-stack; then
   opencode-stack up >/dev/null 2>&1 || true
 elif has_cmd pkill; then
   # only the background service (exact command line); "opencode-cli serve --stdio" belongs to open sessions
+  pkill -fx "/usr/share/opencode/opencode-cli serve --service" 2>/dev/null || true
   pkill -fx "/usr/lib/opencode-desktop/opencode-cli serve --service" 2>/dev/null || true
 fi
 

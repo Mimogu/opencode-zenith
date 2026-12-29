@@ -325,6 +325,46 @@ def _text_parts(data: dict) -> str:
     return "\n".join(out)
 
 
+def _session_part_schema(src: sqlite3.Connection) -> tuple[bool, bool]:
+    """Return (message_has_id, has_session_part_table) for backwards compatibility with <= v2.3.2 & test DBs."""
+    try:
+        cols = {str(r[1]) for r in src.execute("PRAGMA table_info(session_message)").fetchall()}
+        has_id = "id" in cols
+        if not has_id:
+            return False, False
+        part_tbl = src.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_part'"
+        ).fetchone()
+        return has_id, bool(part_tbl)
+    except sqlite3.Error:
+        return False, False
+
+
+def _hydrated_message_text(
+    src: sqlite3.Connection,
+    msg_id: str | None,
+    data: dict,
+    has_parts: bool,
+) -> str:
+    inline = _text_parts(data)
+    if inline.strip() or not has_parts or not msg_id:
+        return inline
+    try:
+        rows = src.execute(
+            "SELECT data FROM session_part WHERE message_id=? AND type='text' ORDER BY ordinal",
+            (msg_id,),
+        ).fetchall()
+    except sqlite3.Error:
+        return inline
+    texts: list[str] = []
+    for (pdata,) in rows:
+        pd = _loads_dict(pdata)
+        t = pd.get("text")
+        if isinstance(t, str) and t:
+            texts.append(t)
+    return "\n".join(texts) if texts else inline
+
+
 _SECRET_RES = [
     re.compile(r"-----BEGIN[ A-Z]*PRIVATE KEY-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE KEY-----|$)"),
     re.compile(r"\b(?:sk|pk|rk)-[A-Za-z0-9_\-]{16,}"),
@@ -364,16 +404,18 @@ def build_gist(src: sqlite3.Connection, session_id: str, title: str) -> str | No
     """Title + newest compaction summary, else first request + last answer."""
     if not (title or "").strip():
         return None  # interactive sessions always get a title; untitled ones are bench/probe runs
+    has_id, has_parts = _session_part_schema(src)
     summary_row = src.execute(
         "SELECT data FROM session_message WHERE session_id=? AND type='compaction' "
         "ORDER BY seq DESC LIMIT 1", (session_id,)).fetchone()
     summary_data = _loads_dict(summary_row[0]) if summary_row else {}
     if not str(summary_data.get("summary") or "").strip():
         summary_data = {}
+    msg_select = "SELECT id, data FROM session_message" if has_id else "SELECT NULL, data FROM session_message"
     first_row = src.execute(
-        "SELECT data FROM session_message WHERE session_id=? AND type='user' ORDER BY seq LIMIT 1",
+        f"{msg_select} WHERE session_id=? AND type='user' ORDER BY seq LIMIT 1",
         (session_id,)).fetchone()
-    first_data = _loads_dict(first_row[0]) if first_row else {}
+    first_data = _loads_dict(first_row[1]) if first_row else {}
     if not first_row and not summary_data:
         return None
     if not summary_data:
@@ -384,16 +426,19 @@ def build_gist(src: sqlite3.Connection, session_id: str, title: str) -> str | No
         if steps < 4:
             return None
     parts = [title or ""]
-    first_text = _text_parts(first_data) if first_row else ""
+    first_text = _hydrated_message_text(src, first_row[0], first_data, has_parts) if first_row else ""
     if first_row:
         parts.append("Request: " + _clip(first_text, 500))
     if summary_data:
         parts.append("Summary: " + _clip(str(summary_data.get("summary") or ""), 1400))
     else:
         last = src.execute(
-            "SELECT data FROM session_message WHERE session_id=? AND type='assistant' "
+            f"{msg_select} WHERE session_id=? AND type='assistant' "
             "ORDER BY seq DESC LIMIT 3", (session_id,)).fetchall()
-        answer = next((t for t in (_text_parts(_loads_dict(r[0])) for r in last) if t.strip()), "")
+        answer = next(
+            (t for t in (_hydrated_message_text(src, r[0], _loads_dict(r[1]), has_parts) for r in last) if t.strip()),
+            "",
+        )
         if answer:
             parts.append("Outcome: " + _clip(answer, 700))
     if not summary_data and first_row and len(first_text.strip()) < 40:
@@ -561,8 +606,12 @@ If nothing qualifies, return an empty list. Answer with JSON only:
 
 
 def _session_excerpt(src: sqlite3.Connection, session_id: str, limit: int = 6000) -> str:
-    users = [_text_parts(_loads_dict(d)) for (d,) in src.execute(
-        "SELECT data FROM session_message WHERE session_id=? AND type='user' ORDER BY seq", (session_id,))]
+    has_id, has_parts = _session_part_schema(src)
+    msg_select = "SELECT id, data FROM session_message" if has_id else "SELECT NULL, data FROM session_message"
+    users = [
+        _hydrated_message_text(src, mid, _loads_dict(d), has_parts)
+        for mid, d in src.execute(f"{msg_select} WHERE session_id=? AND type='user' ORDER BY seq", (session_id,))
+    ]
     summary_row = src.execute("SELECT data FROM session_message WHERE session_id=? AND type='compaction' "
                               "ORDER BY seq DESC LIMIT 1", (session_id,)).fetchone()
     parts = ["User: " + _clip(u, 700) for u in users if u.strip()]
@@ -589,7 +638,10 @@ def extraction_allowed() -> bool:
             oclib.CONFIG_DIR = orig_dir
     else:
         policy = oclib.routing_policy()
-    return bool(oclib.route_allowed(f"omniroute/{wire_model}", "background", policy))
+    return bool(
+        oclib.route_allowed(f"omniroute/{wire_model}", "chore", policy)
+        or oclib.route_allowed(f"omniroute/{wire_model}", "background", policy)
+    )
 
 
 def _chat(prompt: str, timeout: float = 180, max_tokens: int = 8192) -> str | None:

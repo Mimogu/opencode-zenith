@@ -147,6 +147,7 @@ NON_CHAT_RE = re.compile(r"(?i)(content-safety|guard|embed|moderation|rerank|whi
 CHEAP_MODELS_PER_DAY = 4
 DEEP_PER_DAY = 3
 REFRESH_DAYS = 5           # re-measure a (model, task) pair at most this often
+LIVENESS_DAYS = 5          # evict models with zero passing runs over the last 5 days
 WINDOW_DAYS = 21
 
 
@@ -652,8 +653,18 @@ def is_blocked_for_ladder(model: str, policy: dict | None = None) -> bool:
 # -------------------------------------------------------------------- apply
 
 SPEED_FREE_S = 4.0   # a step this fast costs nothing
-SPEED_CAP_S = 40.0
-SPEED_WEIGHT = {"build": 0.3, "plan": 0.3, "explore": 0.3, "review": 0.3, "quick": 0.6}  # points per second
+SPEED_CAP_S = 120.0
+SPEED_WEIGHT = {"build": 0.3, "plan": 0.3, "explore": 0.3, "review": 0.3, "quick": 0.85}  # points per second
+_HEAVY_QUICK_MODEL_RE = re.compile(r"(?i)(?:120b|70b|397b|405b|550b|super-vl|-vl\b)")
+
+
+def alive_models(con, policy: dict | None = None, days: int = LIVENESS_DAYS) -> set[str]:
+    """Models with at least one positive measurement inside the strict `days` liveness window."""
+    recent_matrix = latest_matrix(con, days=days)
+    return {
+        m for m, tasks in recent_matrix.items()
+        if not is_blocked_for_ladder(m, policy) and any(task_value(v) > 0 for v in tasks.values())
+    }
 
 
 def paid_section(ranked, unknown, at, policy: dict | None = None):
@@ -736,8 +747,10 @@ def apply_ladders(scores: dict, facts: dict, models_alive: set[str],
                 if model in steps:
                     base -= SPEED_WEIGHT[cat] * max(0.0, min(steps[model], SPEED_CAP_S) - SPEED_FREE_S)
                 else:
-                    lat = min(facts.get(model, {}).get("latency") or 30, 60)
-                    base -= lat * (0.35 if cat == "quick" else 0.05)
+                    lat = min(facts.get(model, {}).get("latency") or 30, SPEED_CAP_S)
+                    base -= lat * (0.45 if cat == "quick" else 0.05)
+                if cat == "quick" and _HEAVY_QUICK_MODEL_RE.search(model):
+                    base -= 12.0
                 if base <= 0:
                     continue
                 delta = (observed or {}).get(model, {}).get("delta", 0)
@@ -925,13 +938,10 @@ def main() -> int:
     con = init_db()
     matrix = latest_matrix(con)
     facts = model_facts(con)
+    alive = alive_models(con, policy=policy, days=LIVENESS_DAYS)
     con.close()
     scores = {m: sc for m, sc in scores_from_matrix(matrix).items() if not is_blocked_for_ladder(m, policy)}
     filtered_facts = {m: f for m, f in facts.items() if not is_blocked_for_ladder(m, policy)}
-    alive = {
-        m for m, tasks in matrix.items()
-        if not is_blocked_for_ladder(m, policy) and any(task_value(v) > 0 for v in tasks.values())
-    }
 
     if not args.rerank:  # a re-rank measured nothing: keep the last round's record
         with oclib._locked(oclib.LAB_RESULTS):

@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { allowed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import { categoryForAgent } from "../../lib/agent-categories.mjs";
 import { isVisionModel } from "../../lib/provider-capabilities.mjs";
 import { goMeterExhausted, isOpencodeFreeModel, opencodeFreeCapped } from "../../lib/provider-limits.mjs";
@@ -132,19 +132,45 @@ export function routeChild(e, cfg = loadZenithConfig()) {
     if (cooldown[m]?.cooldown_until > now / 1000 || cooldown[base]?.cooldown_until > now / 1000) return false;
     return !isVisionAgent || isVisionModel(m, root);
   };
-  if (eligible(e.input.model || configuredAgentModel(agentName))) return null;
+  const requestedOrPinned = e.input.model || configuredAgentModel(agentName);
+  const paidFirst = cfg.routingProfile === "paid-first";
+  if (!paidFirst && eligible(requestedOrPinned)) return null;
+  if (paidFirst && requestedOrPinned && isPaidModel(requestedOrPinned, cfg) && eligible(requestedOrPinned)) {
+    return null;
+  }
 
   let categories = {};
+  let paidCategories = {};
   const laddersPath = fs.existsSync(path.join(root, "ladders.json"))
     ? path.join(root, "ladders.json")
     : path.join(SELF_DIR, "ladders.json");
   try {
-    categories = JSON.parse(fs.readFileSync(laddersPath, "utf8")).categories || {};
+    const lad = JSON.parse(fs.readFileSync(laddersPath, "utf8"));
+    categories = lad.categories || {};
+    paidCategories = lad.paid?.categories || {};
   } catch {}
 
   const baseChain = isVisionAgent
     ? [...(categories?.vision || []), ...(categories?.explore || []), ...(categories?.build || [])]
     : [...(categories?.[category] || []), ...(categories?.build || [])];
+
+  if (paidFirst) {
+    const paidChain = [...new Set([
+      ...(cfg.paidModels || []),
+      ...(cfg.goModels || []),
+      ...(paidCategories?.[category] || []),
+      ...(paidCategories?.build || []),
+    ])];
+    const paidChoice = paidChain.find((m) => isPaidModel(m, cfg) && eligible(m));
+    if (paidChoice) {
+      if (e.input.model !== paidChoice && configuredAgentModel(agentName) !== paidChoice) {
+        e.input = { ...e.input, model: paidChoice };
+      }
+      return null;
+    }
+    if (eligible(requestedOrPinned)) return null;
+  }
+
   const candidates = [...new Set([...(cfg.localModels || []), ...baseChain, ...(cfg.paidModels || [])])];
 
   const free = { ...cfg, routingProfile: "free-only", paidActions: [] };

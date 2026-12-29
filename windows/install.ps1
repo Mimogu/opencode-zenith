@@ -915,6 +915,7 @@ if (-not $NoOmniRoute) {
                 $base = ($modelId.Trim() -split '#', 2)[0].ToLowerInvariant()
                 if (-not $base) { return $false }
                 if ($base -like '*nemotron-3-ultra-550b-a55b*') { return $true }
+                if ($base -like '*step-5-preview*' -or $base -like '*laguna-xs-2.1*') { return $true }
                 if ($base -like 'ddgw/*' -or $base -like '*/ddgw/*') { return $true }
                 return $false
             }
@@ -959,7 +960,7 @@ if (-not $NoOmniRoute) {
     if ($envLines.Count -gt 0) {
         [IO.File]::WriteAllText($envFile, ($envLines -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
     }
-    $finalSyncArgs = @((Join-Path $ConfigDir 'deploy_bundle.py'), '--sync-providers', $ConfigDir, '--align-models')
+    $finalSyncArgs = @((Join-Path $ConfigDir 'deploy_bundle.py'), '--sync-providers', $ConfigDir, '--align-models', '--reconcile-combos')
     if ($freshZenithCfg) { $finalSyncArgs += '--fresh-zenith-config' }
     if ($addedProviders.Count -gt 0) { $finalSyncArgs += @('--added-providers', ($addedProviders -join ',')) }
     & $Python @finalSyncArgs

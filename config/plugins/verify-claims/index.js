@@ -26,7 +26,7 @@ import { createRequire } from "module";
 const require = createRequire(import.meta.url);
 import { begin as gateBegin, tryClaim, claimedSince, markStart, markDone, waitDone } from "../context-engine/nudge-gate.mjs";
 import { isPinned, isStrong, strongModel, toModel } from "../context-engine/strong-model.mjs";
-import { allowed, isModelListed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { allowed, isFreeModel, isModelListed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import { notifyReview } from "../context-engine/notify.mjs";
 export { strongModel };
 
@@ -228,9 +228,12 @@ function loadActivePolicy() {
 }
 
 const PROXY_COMBO_RE = /^omniroute\//i;
+const WEAK_PAID_TIER_RE = /\b(?:flash|lite|mini|nano|haiku|small|tiny|micro)\b/i;
 
-/** Review weak free models, proxy/combo routes (omniroute/*), and any session that suffered a
- *  mid-session downgrade. Only truly frontier paid/strong non-downgraded models skip automatically. */
+/** Run independent verify-claims on ALL free models (including 120B NIM standby routes),
+ *  proxy/combo routes (`omniroute/*`), weak/flash paid economy models, and any session that
+ *  suffered a mid-session downgrade. Only non-downgraded paid frontier models (or explicit
+ *  user-configured `strongModels` entries) skip LLM review automatically. */
 export function shouldSkipReview(model, sessionIDOrCfg = null, maybeCfg = undefined) {
   if (!model || typeof model !== "string") return false;
   let sessionID = null;
@@ -244,7 +247,11 @@ export function shouldSkipReview(model, sessionIDOrCfg = null, maybeCfg = undefi
   if (PROXY_COMBO_RE.test(id)) return false;
   if (sessionID && globalThis.__zenithDowngradedSessions?.has(sessionID)) return false;
   const activeCfg = cfg ?? loadActivePolicy();
-  return isStrong(model, activeCfg, getDir()) || isPaidModel(model, activeCfg);
+  if (Array.isArray(activeCfg?.weakModels) && isModelListed(id, activeCfg.weakModels)) return false;
+  if (Array.isArray(activeCfg?.strongModels) && isModelListed(id, activeCfg.strongModels)) return true;
+  if (isFreeModel(id, activeCfg)) return false;
+  if (isPaidModel(id, activeCfg)) return !WEAK_PAID_TIER_RE.test(id);
+  return false;
 }
 
 // ------------------------------------------------------------------ deterministic stub detector
@@ -1056,7 +1063,7 @@ export function permittedReviewer(id, policy) {
   const providers = directProviders();
   if (isReviewerWeakOrExcluded(id, policy, providers)) return false;
   const model = canonicalReviewerModel(id, providers);
-  return allowed(model, "background", policy);
+  return allowed(model, "chore", policy) || allowed(model, "background", policy);
 }
 
 export async function review(turn, models = null, policy = loadActivePolicy()) {
@@ -1078,8 +1085,7 @@ export async function review(turn, models = null, policy = loadActivePolicy()) {
     `Method for 2: go through the FINAL reply sentence by sentence. For each factual statement, find the tool output that shows it. ` +
     `A guess the agent made earlier ("almost certainly", "probably", "likely") that the final reply states as fact is unsupported. So is a cause or history that no output shows. ` +
     `Finally, read the final reply once more as a whole and compare its sentences with each other: two that conflict (e.g. the same value called both "unavailable" and "available"), or a judgement ("comfortable", "fine", "no problem") that its own numbers do not justify, is unsupported: quote it.\n\n` +
-    `Reply with JSON only (double quotes, no code fence; at most 12 claims, the most important first): {"claims":[{"claim":"<short quote from the final reply>","evidence":"<short quote from a tool output, or none>"}, ...],` +
-    `"verdict":"done"|"continue"|"revise","reason":"<one or two sentences>","next_step":"<if continue: the concrete next action>","unsupported":["<exact quote from the reply>", ...]}\n` +
+    `Reply with JSON only (double quotes, no code fence; emit verdict, reason, next_step and unsupported FIRST, followed by at most 8 concise claims): {"verdict":"done"|"continue"|"revise","reason":"<one or two sentences>","next_step":"<if continue: the concrete next action>","unsupported":["<exact quote from the reply>", ...],"claims":[{"claim":"<short quote from the final reply>","evidence":"<short quote from a tool output, or none>"}, ...]}\n` +
     `"continue" = the work is not done. "revise" = the work is done but some claim has evidence "none" (list those in unsupported). "done" = work done and every claim has evidence.`;
   for (const model of models || reviewerModels(policy)) {
     if (!permittedReviewer(model, policy)) continue;

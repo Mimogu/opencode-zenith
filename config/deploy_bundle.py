@@ -75,6 +75,17 @@ NON_VISION_MODEL_RE = re.compile(
     r"(?:nemotron-3\.5-lightning|flint-|deepseek-v4|minimax-m3)",
     re.IGNORECASE,
 )
+HEAVY_QUICK_MODEL_RE = re.compile(
+    r"(?:120b|70b|397b|405b|550b|super-vl|-vl\b)",
+    re.IGNORECASE,
+)
+LEGACY_TEMPLATE_ENV_DEFAULTS: dict[str, str] = {
+    "OPENCODE_NO_SKILL_ROUTER": "1",
+    "OPENCODE_NO_PLAYBOOKS": "1",
+    "OPENCODE_PRUNE_KEEP": "6",
+    "OPENCODE_PRUNE_CHUNK": "6",
+    "OPENCODE_SILENT_EVERY": "7",
+}
 
 
 def _build_provider_env_keys() -> dict[str, tuple[str, ...]]:
@@ -247,7 +258,7 @@ def is_retired_model(model_id: str, provider_id: str = "") -> bool:
     prov = provider_id.strip().lower()
     if not base:
         return False
-    if "nemotron-3-ultra-550b-a55b" in base:
+    if any(tok in base for tok in ("nemotron-3-ultra-550b-a55b", "step-5-preview", "laguna-xs-2.1")):
         return True
     return prov == "ddgw" or base.startswith("ddgw/") or "/ddgw/" in base
 
@@ -443,6 +454,17 @@ def detect_configured_providers(
 
     for env_key, provider_id in ENV_KEY_TO_PROVIDER:
         if env_map.get(env_key):
+            if provider_id == "explabs":
+                cooldown = _load_json_dict(config_dir / ".cooldown_state.json") or {}
+                card_blocked = any(
+                    isinstance(k, str)
+                    and k.startswith("explabs/")
+                    and isinstance(v, dict)
+                    and re.search(r"card[_ ]required|402|payment", str(v.get("last_error") or ""), re.IGNORECASE)
+                    for k, v in cooldown.items()
+                )
+                if card_blocked:
+                    continue
             add(provider_id)
 
     if (resolved_home / ".omniroute").is_dir():
@@ -543,7 +565,7 @@ def sync_zenith_providers(
     default_example: dict[str, Any] = {
         "version": 1,
         "routingProfile": "subscription-saver",
-        "providers": ["opencode", "nvidia", "explabs"],
+        "providers": ["opencode", "nvidia"],
         "localModels": [],
         "nonFreeModels": [],
         "paidModels": [],
@@ -709,6 +731,310 @@ def is_opencode_free_capped(
             return True
 
     return False
+
+
+def _is_go_meter_exhausted(config_dir: Path, *, now: float | None = None) -> bool:
+    now_s = time.time() if now is None else float(now)
+    now_ms = now_s * 1000.0
+    sub = _load_json_dict(config_dir / "state" / "subscription.json")
+    if sub is None:
+        return False
+    checked_ms = _timestamp_ms(sub.get("checked"))
+    if checked_ms is None or checked_ms > now_ms or (now_ms - checked_ms) > 15 * 60_000:
+        return False
+    meters = sub.get("meters")
+    if not isinstance(meters, list):
+        return False
+    for meter in meters:
+        if not isinstance(meter, dict):
+            continue
+        pct = meter.get("percent")
+        pct_out = isinstance(pct, (int, float)) and not isinstance(pct, bool) and float(pct) >= 100
+        if not (meter.get("limited") is True or pct_out):
+            continue
+        resets_ms = _timestamp_ms(meter.get("resetsAt"))
+        if resets_ms is None or resets_ms > now_ms:
+            return True
+    return False
+
+
+def migrate_legacy_env_defaults(config_dir: Path) -> bool:
+    """Comment out the legacy `.env.example` override block (NO_SKILL_ROUTER=1, NO_PLAYBOOKS=1, 6/6/7)
+    when all 5 match the old template verbatim, preserving every API key and 0600 permissions."""
+    env_file = config_dir / "free-models.env"
+    if not env_file.is_file():
+        return False
+    try:
+        raw = env_file.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    parsed = parse_env_keys(raw)
+    if not all(parsed.get(k) == v for k, v in LEGACY_TEMPLATE_ENV_DEFAULTS.items()):
+        return False
+    replacements = {
+        "OPENCODE_NO_SKILL_ROUTER": "# OPENCODE_NO_SKILL_ROUTER=1",
+        "OPENCODE_NO_PLAYBOOKS": "# OPENCODE_NO_PLAYBOOKS=1",
+        "OPENCODE_PRUNE_KEEP": "# OPENCODE_PRUNE_KEEP=10",
+        "OPENCODE_PRUNE_CHUNK": "# OPENCODE_PRUNE_CHUNK=10",
+        "OPENCODE_SILENT_EVERY": "# OPENCODE_SILENT_EVERY=5",
+    }
+    new_lines: list[str] = []
+    changed = False
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(("export ", "export\t")):
+            stripped = stripped[7:].strip()
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$", stripped)
+        if m and m.group(1) in replacements:
+            new_lines.append(replacements[m.group(1)])
+            changed = True
+        else:
+            new_lines.append(line)
+    if not changed:
+        return False
+    updated = "\n".join(new_lines) + ("\n" if raw.endswith("\n") else "")
+    tmp = env_file.parent / f".{env_file.name}.tmp.{os.getpid()}"
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(updated)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, env_file)
+    if os.name != "nt":
+        with contextlib.suppress(OSError):
+            os.chmod(env_file, 0o600)
+    return True
+
+
+def _make_combo_model_entry(combo_name: str, index: int, model_str: str, existing: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    prov = model_str.split("/", 1)[0] if "/" in model_str else "unknown"
+    slug = re.sub(r"[^a-z0-9]+", "-", model_str.lower()).strip("-")
+    base: dict[str, Any] = dict(existing) if isinstance(existing, Mapping) else {}
+    base["id"] = f"{combo_name}-model-{index}-{slug}"
+    base.setdefault("kind", "model")
+    base["model"] = model_str
+    base["providerId"] = str(base.get("providerId") or prov)
+    base.setdefault("weight", 0)
+    return base
+
+
+def reconcile_omniroute_combos(
+    config_dir: Path,
+    *,
+    home_dir: Path | None = None,
+    combos_file: Path | None = None,
+    use_cli: bool = True,
+) -> list[str]:
+    """Non-destructively reconcile OmniRoute combos (strip retired models, add missing template
+    fallbacks and missing combos such as `omni-vision`, while preserving user custom models & UUIDs)."""
+    import subprocess
+    import uuid
+    from datetime import UTC, datetime
+
+    resolved_home = home_dir if home_dir is not None else Path.home()
+    cfile = combos_file
+    if cfile is None:
+        for cand in (config_dir / "omniroute-combos.json", ROOT / "omniroute-combos.json"):
+            if cand.is_file():
+                cfile = cand
+                break
+    if cfile is None or not cfile.is_file():
+        return []
+    try:
+        raw_combos = json.loads(cfile.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw_combos, list):
+        return []
+
+    targets: list[dict[str, Any]] = []
+    for item in raw_combos:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            continue
+        cname = item["name"].strip()
+        models = [
+            str(m).strip()
+            for m in (item.get("models") or [])
+            if isinstance(m, str) and str(m).strip() and not is_retired_model(str(m))
+        ]
+        if cname and models:
+            targets.append({
+                "name": cname,
+                "strategy": str(item.get("strategy") or "priority"),
+                "models": models,
+            })
+    if not targets:
+        return []
+
+    reconciled: list[str] = []
+    omni_db = resolved_home / ".omniroute" / "storage.sqlite"
+    has_omni_cli = use_cli and shutil.which("omniroute") is not None
+
+    if omni_db.is_file():
+        try:
+            con = sqlite3.connect(str(omni_db), timeout=10)
+        except sqlite3.Error:
+            con = None
+        if con is not None:
+            try:
+                has_table = con.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='combos'"
+                ).fetchone()
+                if has_table:
+                    rows = con.execute("SELECT id, name, data, sort_order FROM combos").fetchall()
+                    by_name: dict[str, tuple[str, str, int]] = {
+                        str(name): (str(cid), str(data_raw), int(sort_ord or 0))
+                        for cid, name, data_raw, sort_ord in rows
+                        if isinstance(name, str)
+                    }
+                    max_sort = max((info[2] for info in by_name.values()), default=0)
+                    now_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+                    target_names = {t["name"] for t in targets}
+
+                    for t in targets:
+                        cname = t["name"]
+                        desired = t["models"]
+                        strat = t["strategy"]
+                        if cname in by_name:
+                            cid, data_raw, _ = by_name[cname]
+                            try:
+                                parsed = json.loads(data_raw)
+                            except ValueError:
+                                parsed = {}
+                            if not isinstance(parsed, dict):
+                                parsed = {}
+                            raw_models = parsed.get("models")
+                            old_entries: list[Any] = raw_models if isinstance(raw_models, list) else []
+                            kept_entries: list[tuple[str, Mapping[str, Any] | None]] = []
+                            seen_models: set[str] = set()
+                            had_retired = False
+                            for entry in old_entries:
+                                if isinstance(entry, Mapping):
+                                    m_str = str(entry.get("model") or "").strip()
+                                    p_str = str(entry.get("providerId") or "").strip()
+                                    if not m_str or is_retired_model(m_str, p_str):
+                                        had_retired = True
+                                        continue
+                                    if m_str not in seen_models:
+                                        seen_models.add(m_str)
+                                        kept_entries.append((m_str, entry))
+                                elif isinstance(entry, str) and entry.strip():
+                                    m_str = entry.strip()
+                                    if is_retired_model(m_str):
+                                        had_retired = True
+                                        continue
+                                    if m_str not in seen_models:
+                                        seen_models.add(m_str)
+                                        kept_entries.append((m_str, None))
+                            added_missing = False
+                            for dm in desired:
+                                if dm not in seen_models:
+                                    seen_models.add(dm)
+                                    kept_entries.append((dm, None))
+                                    added_missing = True
+                            if had_retired or added_missing:
+                                new_models = [
+                                    _make_combo_model_entry(cname, idx, m_str, orig)
+                                    for idx, (m_str, orig) in enumerate(kept_entries, start=1)
+                                ]
+                                parsed["name"] = cname
+                                parsed["models"] = new_models
+                                parsed.setdefault("strategy", strat)
+                                parsed.setdefault("id", cid)
+                                parsed["updatedAt"] = now_iso
+                                con.execute(
+                                    "UPDATE combos SET data = ?, updated_at = ? WHERE id = ?",
+                                    (json.dumps(parsed, ensure_ascii=False), now_iso, cid),
+                                )
+                                reconciled.append(cname)
+                        else:
+                            max_sort += 1
+                            new_id = str(uuid.uuid4())
+                            payload = {
+                                "name": cname,
+                                "models": [
+                                    _make_combo_model_entry(cname, idx, m_str)
+                                    for idx, m_str in enumerate(desired, start=1)
+                                ],
+                                "strategy": strat,
+                                "config": {},
+                                "id": new_id,
+                                "isHidden": False,
+                                "sortOrder": max_sort,
+                                "createdAt": now_iso,
+                                "updatedAt": now_iso,
+                                "version": 2,
+                            }
+                            con.execute(
+                                "INSERT INTO combos (id, name, data, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                                (new_id, cname, json.dumps(payload, ensure_ascii=False), max_sort, now_iso, now_iso),
+                            )
+                            reconciled.append(cname)
+
+                    # Also strip retired models from any non-template custom combos
+                    for cname, (cid, data_raw, _) in by_name.items():
+                        if cname in target_names:
+                            continue
+                        try:
+                            parsed = json.loads(data_raw)
+                        except ValueError:
+                            continue
+                        if not isinstance(parsed, dict) or not isinstance(parsed.get("models"), list):
+                            continue
+                        old_list = parsed["models"]
+                        cleaned_list = [
+                            e for e in old_list
+                            if not (
+                                (isinstance(e, Mapping) and is_retired_model(str(e.get("model") or ""), str(e.get("providerId") or "")))
+                                or (isinstance(e, str) and is_retired_model(e))
+                            )
+                        ]
+                        if cleaned_list and len(cleaned_list) != len(old_list):
+                            parsed["models"] = cleaned_list
+                            parsed["updatedAt"] = now_iso
+                            con.execute(
+                                "UPDATE combos SET data = ?, updated_at = ? WHERE id = ?",
+                                (json.dumps(parsed, ensure_ascii=False), now_iso, cid),
+                            )
+                            reconciled.append(cname)
+
+                    con.commit()
+                    return reconciled
+            except sqlite3.Error:
+                pass
+            finally:
+                con.close()
+
+    if has_omni_cli:
+        existing_names: set[str] = set()
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            res = subprocess.run(["omniroute", "combo", "list", "--output", "json"], capture_output=True, text=True, timeout=10, check=False)
+            if not res.stdout.strip():
+                res = subprocess.run(["omniroute", "combo", "list", "--json"], capture_output=True, text=True, timeout=10, check=False)
+            raw_out = (res.stdout or "").strip()
+            for cand in (raw_out, raw_out[raw_out.find("["):raw_out.rfind("]") + 1] if "[" in raw_out and "]" in raw_out else ""):
+                if not cand:
+                    continue
+                with contextlib.suppress(ValueError):
+                    parsed_cli = json.loads(cand)
+                    items = parsed_cli if isinstance(parsed_cli, list) else (parsed_cli.get("combos", []) if isinstance(parsed_cli, dict) else [])
+                    if isinstance(items, list):
+                        existing_names.update(c["name"] for c in items if isinstance(c, dict) and isinstance(c.get("name"), str))
+                        break
+        for t in targets:
+            if t["name"] in existing_names:
+                continue
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                c_res = subprocess.run(
+                    ["omniroute", "combo", "create", t["name"], "--strategy", t["strategy"], "--models", ",".join(t["models"])],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if c_res.returncode == 0:
+                    reconciled.append(t["name"])
+    return reconciled
 
 
 def _load_cooling_models(config_dir: Path, *, now: float | None = None) -> set[str]:
@@ -932,27 +1258,84 @@ def resolve_best_model(
                 for item in entries:
                     add_candidate(item)
 
-    # Installing a provider key is not permission to spend on background/default slots.
+    # Installing a provider key is not permission to spend on background/default slots
+    # unless the user explicitly selected `paid-first` with authorized paidActions.
     meta = ladders_data.get("meta")
     prices = meta if isinstance(meta, dict) else {}
     policy = dict(z_cfg or {})
-    for allow_cooling in (False, True):
-        for cand in candidates:
-            if not oclib.is_free(cand, policy) or oclib.has_positive_price(cand, prices):
+    profile = str(policy.get("routingProfile") or "subscription-saver")
+    raw_paid_actions = policy.get("paidActions")
+    paid_actions: list[Any] = raw_paid_actions if isinstance(raw_paid_actions, list) else []
+    slot_action = "default" if category == "build" else ("chore" if category in ("quick", "explore") else "subagent")
+    if profile == "paid-first" and slot_action in paid_actions:
+        go_out = _is_go_meter_exhausted(config_dir, now=now)
+        paid_cats = (ladders_data.get("paid") or {}).get("categories") if isinstance(ladders_data.get("paid"), Mapping) else {}
+        paid_raw: list[str] = []
+        if category == "quick":
+            for gm in policy.get("goEconomy") or []:
+                if isinstance(gm, str):
+                    paid_raw.append(gm)
+            for pm in policy.get("paidModels") or []:
+                if isinstance(pm, str) and re.search(r"\b(?:flash|mini|nano|haiku|lite|fast)\b", pm, re.IGNORECASE):
+                    paid_raw.append(pm)
+        for key_name in ("paidModels", "goModels"):
+            for pm in policy.get(key_name) or []:
+                if isinstance(pm, str):
+                    paid_raw.append(pm)
+        if isinstance(paid_cats, Mapping):
+            for pm in paid_cats.get(category) or []:
+                if isinstance(pm, str):
+                    paid_raw.append(pm)
+            if category != "build":
+                for pm in paid_cats.get("build") or []:
+                    if isinstance(pm, str):
+                        paid_raw.append(pm)
+        seen_paid: set[str] = set()
+        for pcand in paid_raw:
+            pclean = pcand.strip()
+            if not pclean or pclean in seen_paid:
+                continue
+            seen_paid.add(pclean)
+            if go_out and pclean.startswith("opencode-go/"):
+                continue
+            if not oclib.is_paid_model(pclean, policy, cfg=dict(oc_data) if isinstance(oc_data, Mapping) else None, ladders=dict(ladders_data)):
+                continue
+            if not oclib.route_allowed(pclean, slot_action, policy):
                 continue
             if not _is_model_authorized(
-                cand,
+                pclean,
                 env_map=env_map,
                 zenith_cfg=z_cfg,
                 oc_cfg=oc_data,
                 free_capped=free_capped,
                 cooling=cooling,
-                allow_cooling=allow_cooling,
+                allow_cooling=False,
             ):
                 continue
-            if category == "vision" and not _is_model_vision_capable(cand, ladders_data, oc_data):
+            if category == "vision" and not _is_model_vision_capable(pclean, ladders_data, oc_data):
                 continue
-            return cand
+            return pclean
+
+    for allow_cooling in (False, True):
+        for skip_heavy_quick in ((True, False) if category == "quick" else (False,)):
+            for cand in candidates:
+                if skip_heavy_quick and HEAVY_QUICK_MODEL_RE.search(cand):
+                    continue
+                if not oclib.is_free(cand, policy) or oclib.has_positive_price(cand, prices):
+                    continue
+                if not _is_model_authorized(
+                    cand,
+                    env_map=env_map,
+                    zenith_cfg=z_cfg,
+                    oc_cfg=oc_data,
+                    free_capped=free_capped,
+                    cooling=cooling,
+                    allow_cooling=allow_cooling,
+                ):
+                    continue
+                if category == "vision" and not _is_model_vision_capable(cand, ladders_data, oc_data):
+                    continue
+                return cand
     return None
 
 
@@ -1132,6 +1515,7 @@ def _cli(argv: list[str]) -> int:
     parser.add_argument("--fresh-zenith-config", action="store_true", help="Treat zenith-config.json as freshly bootstrapped")
     parser.add_argument("--added-providers", default="", help="Comma-separated providers explicitly added during setup")
     parser.add_argument("--align-models", action="store_true", help="Align opencode.json models with configured API keys")
+    parser.add_argument("--reconcile-combos", action="store_true", help="Reconcile OmniRoute combos and migrate legacy template env defaults")
     parser.add_argument("--print-env", metavar="CONFIG_DIR", help="Print validated non-placeholder KEY=VALUE entries from free-models.env")
     args = parser.parse_args(argv[1:])
 
@@ -1154,6 +1538,8 @@ def _cli(argv: list[str]) -> int:
 
     if args.sync_providers:
         cfg_dir = Path(args.sync_providers)
+        if migrate_legacy_env_defaults(cfg_dir):
+            print("  [✓] Migrated legacy template flags in free-models.env (enabled Skill Router, Playbooks & 10/10 pruning).")
         added = [p.strip() for p in args.added_providers.split(",") if p.strip()]
         providers, changed = sync_zenith_providers(
             cfg_dir,
@@ -1162,8 +1548,20 @@ def _cli(argv: list[str]) -> int:
         )
         if changed:
             print("  [✓] Enabled configured providers in zenith-config.json: " + ", ".join(providers))
+        if args.reconcile_combos:
+            updated_combos = reconcile_omniroute_combos(cfg_dir)
+            if updated_combos:
+                print("  [✓] Reconciled OmniRoute combos: " + ", ".join(updated_combos))
         if args.align_models and align_opencode_models(cfg_dir):
             print("  [✓] Aligned default models with configured provider keys.")
+        return 0
+
+    if args.reconcile_combos and args.target:
+        cfg_dir = Path(args.target)
+        migrate_legacy_env_defaults(cfg_dir)
+        updated_combos = reconcile_omniroute_combos(cfg_dir)
+        if updated_combos:
+            print("  [✓] Reconciled OmniRoute combos: " + ", ".join(updated_combos))
         return 0
 
     if args.target:

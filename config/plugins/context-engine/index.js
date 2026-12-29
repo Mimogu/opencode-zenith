@@ -38,7 +38,7 @@ import { addHints } from "./toolhints.mjs";
 import { preprocessToolOutputs } from "./tool-output.mjs";
 import { contextBudget } from "./context-budget.mjs";
 import { addGuardNotes, ThrashCircuitBreaker } from "./guards.mjs";
-import { SecretGuard, redactSecrets } from "./secrets.mjs";
+import { SecretGuard, redactSecrets, guardVaultRead, scrubToolResultEvent } from "./secrets.mjs";
 import { Lessons, CORRECTION, turnTranscript } from "./lessons.mjs";
 import {
   addProgressNotes,
@@ -72,6 +72,10 @@ import { SlashCommands } from "./slash-commands.mjs";
 import { runPostEditSensor } from "./post-edit-sensor.mjs";
 import { ReadViewport } from "./read-viewport.mjs";
 import { allowed, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { providerCapabilities } from "../../lib/provider-capabilities.mjs";
+import { openReadonlySqlite, queryHydratedMessages } from "../../lib/session-parts.mjs";
+
+const LOW_CONTEXT_SUPPRESS_THRESHOLD = 64_000;
 
 const DEFAULT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const IS_REPO_CHECKOUT = fs.existsSync(path.join(DEFAULT_DIR, "..", ".git"));
@@ -230,12 +234,12 @@ async function learnChat(prompt, configDir = resolveConfigDir()) {
   for (const m of buildLearnModels(configDir)) {
     const key = envKey(m.key, configDir);
     const fullId = m.fullId || `${m.key === "NVIDIA_API_KEY" ? "nvidia" : "omniroute"}/${m.model}`;
-    if (!key || !allowed(fullId, "background", policy)) continue;
+    if (!key || !(allowed(fullId, "chore", policy) || allowed(fullId, "background", policy))) continue;
     try {
       const r = await fetch(m.url, {
         method: "POST",
         headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ model: m.model, max_tokens: 3000, temperature: 0, messages: [{ role: "user", content: prompt }] }),
+        body: JSON.stringify({ model: m.model, max_tokens: 8192, temperature: 0, messages: [{ role: "user", content: prompt }] }),
         signal: AbortSignal.timeout(120_000),
       });
       if (!r.ok) { last = `${m.model} HTTP ${r.status}`; continue; }
@@ -274,14 +278,12 @@ function pickRankedVisionModel(rankingPath, cfg) {
   return "";
 }
 
-/** Rows of one session (oldest first) and its folder, read-only. */
+/** Rows of one session (oldest first, hydrated from session_part on v2.4.0+) and its folder, read-only. */
 function sessionRows(sessionID, dbPath) {
-  const { Database } = require("bun:sqlite");
-  const db = new Database(dbPath, { readonly: true });
+  const db = openReadonlySqlite(dbPath);
   try {
-    const s = db.query("SELECT parent_id, directory FROM session_v2 WHERE id = ?").get(sessionID) || {};
-    const rows = db.query("SELECT seq, type, data FROM session_message WHERE session_id = ? ORDER BY seq").all(sessionID)
-      .map((r) => { try { return { seq: r.seq, type: r.type, ...JSON.parse(r.data) }; } catch { return { seq: r.seq, type: r.type }; } });
+    const s = db.get("SELECT parent_id, directory FROM session_v2 WHERE id = ?", sessionID) || {};
+    const rows = queryHydratedMessages(db, sessionID);
     return { rows, parent: s.parent_id, dir: String(s.directory || "") };
   } finally { db.close(); }
 }
@@ -827,16 +829,25 @@ export default {
       } else if (slash?.nativeCommand) {
         notes.push(`slash-native:${slash.nativeCommand}`);
       }
+      const modelCaps = ev?.model ? providerCapabilities(ev.model, DIR) : null;
+      const modelWindow = Number(modelCaps?.contextWindow || 0);
+      const isLowContextModel = modelWindow > 0 && modelWindow < LOW_CONTEXT_SUPPRESS_THRESHOLD;
+      if (isLowContextModel) {
+        notes.push(`low-context:${modelWindow}`);
+      }
+      const doSkillsTurn = doSkills && !isLowContextModel;
+      const doPlaybooksTurn = doPlaybooks && !isLowContextModel;
+      const doLessonsTurn = doLessons && !isLowContextModel;
       const opts = { sessionID: ev.sessionID, agent: ev.agent };
-      if ((doSkills || doRecall) && !text.includes("#nomem")) await embedQuery(text).catch(() => null);
+      if ((doSkillsTurn || doRecall) && !text.includes("#nomem")) await embedQuery(text).catch(() => null);
       const tEmbed = performance.now() - t0;
       const [selected, mem, pb, br] = await Promise.all([
-        doSkills ? skills.select(text, { ...opts, loaded: loadedSkills(ev.messages) }).catch((e) => (log(`skills: ${e.message}`), null)) : null,
+        doSkillsTurn ? skills.select(text, { ...opts, loaded: loadedSkills(ev.messages) }).catch((e) => (log(`skills: ${e.message}`), null)) : null,
         doRecall && !text.includes("#nomem")
           ? recall.recall(text, { sessionID: ev.sessionID, directory: ev.directory || ev.cwd || "" }).catch((e) => (log(`recall: ${e.message}`), null))
           : null,
-        doPlaybooks ? playbooks.select(text, ev.agent, { force: ownMachineChange(text) || ownMachineSession(ev.messages, text) ? ["own-machine"] : [] }).catch((e) => (log(`playbooks: ${e.message}`), null)) : null,
-        browsers.decide(maskPaths(text)).catch((e) => (log(`browsers: ${e.message}`), null)),
+        doPlaybooksTurn ? playbooks.select(text, ev.agent, { force: ownMachineChange(text) || ownMachineSession(ev.messages, text) ? ["own-machine"] : [] }).catch((e) => (log(`playbooks: ${e.message}`), null)) : null,
+        isLowContextModel ? null : browsers.decide(maskPaths(text)).catch((e) => (log(`browsers: ${e.message}`), null)),
       ]);
       const sk = selected && routeMediaSkills(selected);
       const nativeMedia = (tools) => {
@@ -909,7 +920,7 @@ export default {
           notes.push(`skills:${sk.inject.map((s) => `+${s.id}(${s.why})`).concat(sk.hint.map((s) => `?${s.id}(${s.why})`)).join(" ")}`);
         }
       }
-      if (!doSkills && !text.includes("#noskills") && !SUBAGENT.test(text)) {
+      if (!doSkillsTurn && !text.includes("#noskills") && !SUBAGENT.test(text)) {
         const matches = mentionedSkills(text, skills.refresh().skills, loadedSkills(ev.messages));
         const { inject: named, tools } = routeMediaSkills({ inject: matches, hint: [] });
         nativeMedia(tools);
@@ -918,7 +929,7 @@ export default {
           notes.push(`skills:${named.map((s) => `+${s.id}(@named)`).join(" ")}`);
         }
       }
-      if (doLessons && !SUBAGENT.test(text)) {
+      if (doLessonsTurn && !SUBAGENT.test(text)) {
         try {
           const scopes = [...(pb?.ids || []).map((x) => `pb:${x}`), ...(sk?.inject || []).map((x) => `skill:${x.id}`)];
           const prev = turnScopes.get(ev.sessionID);
@@ -1050,7 +1061,7 @@ export default {
 
           const curModelStr = modelString(ev.model);
           const workDir = ev.directory || ev.cwd || sessionDirs.get(ev.sessionID) || api?.location?.directory || "";
-          const activeSecrets = process.env.OPENCODE_NO_SECRET_GUARD === "1" ? [] : secretGuard.secrets();
+          const activeSecrets = process.env.OPENCODE_NO_SECRET_GUARD === "1" ? [] : secretGuard.secrets(workDir);
 
           let turnInfo = ev.sessionID ? sessionTurnCounts.get(ev.sessionID) : null;
           if (ev.sessionID) {
@@ -1297,7 +1308,8 @@ export default {
         } finally {
           if (process.env.OPENCODE_NO_SECRET_GUARD !== "1" && Array.isArray(ev.messages)) {
             try {
-              const r = redactSecrets(ev.messages, secretGuard.secrets());
+              const scrubDir = ev.directory || ev.cwd || sessionDirs.get(ev.sessionID) || api?.location?.directory || "";
+              const r = redactSecrets(ev.messages, secretGuard.secrets(scrubDir));
               if (r.redacted) { ev.messages = r.messages; log(`${ev.sessionID} secret-guard: hid ${r.redacted} secret value(s)`); }
             } catch (e) { log(`secret-guard: ${e.message}`); }
           }
@@ -1335,10 +1347,17 @@ export default {
       })
     );
 
-    // Upgrade 3, 6, 7: Tool execution hooks (`execute.before` & `execute.after`)
+    // Upgrade 3, 6, 7 + Pre-Execution Credential-Vault Guard: Tool execution hooks (`execute.before` & `execute.after`)
     if (typeof api.tool?.hook === "function") {
       hookRegistrations.push(
         api.tool.hook("execute.before", (ev) => {
+          const fallbackDir =
+            ev?.directory || ev?.workdir || ev?.cwd || sessionDirs.get(ev?.sessionID) || api?.location?.directory || "";
+          const blocked = guardVaultRead(ev, { workDir: fallbackDir });
+          if (blocked) {
+            log(`${ev?.sessionID || "-"} secret-guard: BLOCKED ${blocked.tool} read of ${blocked.target}`);
+            return ev;
+          }
           readViewport.onBefore(ev);
           return breaker.beforeExecute(ev);
         })
@@ -1347,6 +1366,10 @@ export default {
         api.tool.hook("execute.after", (ev) => {
           const fallbackDir =
             ev?.directory || ev?.workdir || ev?.cwd || sessionDirs.get(ev?.sessionID) || api?.location?.directory || "";
+          try {
+            const n = scrubToolResultEvent(ev, secretGuard.secrets(fallbackDir));
+            if (n > 0) log(`${ev?.sessionID || "-"} secret-guard: scrubbed ${n} secret value(s) from tool result`);
+          } catch (e) { log(`secret-guard after error: ${e.message}`); }
           try { breaker.afterExecute(ev); } catch (e) { log(`breaker after error: ${e.message}`); }
           try { runPostEditSensor(ev, { directory: fallbackDir }); } catch (e) { log(`post-edit sensor error: ${e.message}`); }
           try { readViewport.onAfter(ev); } catch (e) { log(`read-viewport error: ${e.message}`); }
@@ -1422,7 +1445,7 @@ export default {
 
           const compDir = ev.directory || ev.cwd || sessionDirs.get(ev.sessionID) || api?.location?.directory || "";
           const gitTruth = compDir ? await captureGitGroundTruth(compDir, 500) : null;
-          const secrets = process.env.OPENCODE_NO_SECRET_GUARD === "1" ? [] : secretGuard.secrets();
+          const secrets = process.env.OPENCODE_NO_SECRET_GUARD === "1" ? [] : secretGuard.secrets(compDir);
           const anchor = buildCompactionAnchor(originalMessages, {
             deadEnds: breaker.getDeadEnds(ev.sessionID),
             loadedSkills: [...loadedSkills(originalMessages)],

@@ -13,6 +13,7 @@ const profiles = {
   "subscription-saver": [],
   balanced: ["subagent"],
   "maximum-quality": ["subagent", "fallback"],
+  "paid-first": ["default", "subagent", "chore", "fallback"],
   custom: ["subagent", "fallback"],
 };
 
@@ -24,6 +25,10 @@ export const DEFAULT_EXCLUDED_MODELS = [
   "omniroute/nvidia/nvidia/nemotron-3-ultra-550b-a55b",
   "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b",
   "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+  "nvidia/stepfun-ai/step-5-preview",
+  "nvidia/poolside/laguna-xs-2.1",
+  "omniroute/nvidia/stepfun-ai/step-5-preview",
+  "omniroute/nvidia/poolside/laguna-xs-2.1",
   "ddgw/*",
   "omniroute/ddgw/*",
 ];
@@ -178,7 +183,10 @@ export function allowed(model, action, cfg = loadZenithConfig()) {
   const id = model.split("#")[0];
   if (!id.includes("/")) return false;
   if (RETIRED_PROVIDER_RE.test(id) || listed(model, cfg.excludedModels)) return false;
-  if (["background", "default"].includes(action) && !isFreeModel(model, cfg)) return false;
+  if (action === "background" && !isFreeModel(model, cfg)) return false;
+  if (["default", "chore"].includes(action) && cfg.routingProfile !== "paid-first" && !isFreeModel(model, cfg)) {
+    return false;
+  }
   const provider = id.split("/")[0];
   const providers = Array.isArray(cfg.providers) ? cfg.providers : [];
   if (isFreeModel(model, cfg)) {
@@ -192,10 +200,18 @@ export function allowed(model, action, cfg = loadZenithConfig()) {
     );
   }
   if (!providers.includes(provider)) return false;
-  return Boolean(
-    profiles[cfg.routingProfile]?.includes(action) &&
-      Array.isArray(cfg.paidActions) &&
-      cfg.paidActions.includes(action) &&
-      listed(model, cfg.paidModels)
-  );
+  if (!profiles[cfg.routingProfile]?.includes(action)) return false;
+  if (!Array.isArray(cfg.paidActions) || !cfg.paidActions.includes(action)) return false;
+  if (cfg.routingProfile === "paid-first") {
+    const explicitPaid = [
+      ...(Array.isArray(cfg.paidModels) ? cfg.paidModels : []),
+      ...(Array.isArray(cfg.goModels) ? cfg.goModels : []),
+      ...(Array.isArray(cfg.goEconomy) ? cfg.goEconomy : []),
+    ];
+    if (explicitPaid.length > 0) {
+      return listed(model, explicitPaid);
+    }
+    return isPaidModel(model, cfg) && !listed(model, cfg.nonFreeModels);
+  }
+  return Boolean(listed(model, cfg.paidModels));
 }

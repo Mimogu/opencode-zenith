@@ -56,6 +56,7 @@ DEFAULT_BOARD_FILENAME = "board.db"
 SQLITE_BUSY_TIMEOUT_MS = 15000
 DEFAULT_WORKER_TIMEOUT = 240
 DEFAULT_MAX_WORKERS = 4
+DEFAULT_MAX_PER_PROVIDER = 2
 
 _MENTION_RE = re.compile(r"@([a-zA-Z0-9][a-zA-Z0-9_-]*)")
 _NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
@@ -84,7 +85,9 @@ _PAID_PROVIDER_SUFFIX_RE = re.compile(
 _NON_CHAT_RE = re.compile(
     r"(?i)(?:^|/)(?:omni-image|.*(?:content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen|imagen|flux|veo|seedance).*)"
 )
-_RETIRED_MODEL_RE = re.compile(r"(?i)(?:^|/)(?:ddgw/|.*nemotron-3-ultra-550b-a55b)")
+_RETIRED_MODEL_RE = re.compile(
+    r"(?i)(?:^|/)(?:ddgw/|.*(?:nemotron-3-ultra-550b-a55b|step-5-preview|laguna-xs-2\.1))"
+)
 _VENDOR_TAIL_PREFIXES = (
     "meta-",
     "google-",
@@ -430,8 +433,11 @@ def _is_model_permitted(model: str, zcfg: dict[str, Any]) -> bool:
     raw_paid_actions = zcfg.get("paidActions")
     if isinstance(raw_paid_actions, list):
         paid_actions = {str(a) for a in raw_paid_actions}
-        if not (paid_actions & {"subagent", "primary", "race"}):
+        if not (paid_actions & {"default", "subagent", "primary", "race"}):
             return False
+
+    if profile == "paid-first" and not paid_models and not strong_models and not go_models:
+        return not _listed(clean, non_free)
 
     return bool(
         _listed(clean, paid_models)
@@ -557,14 +563,27 @@ def resolve_default_models(
 
     selected: list[str] = []
     seen_families: set[str] = set()
+    seen_providers: set[str] = set()
 
+    # Pass 1: distinct provider AND distinct model family so workers spread across quotas
     for m in filtered:
+        prov = m.partition("/")[0]
         fam = model_family(m)
-        if fam and fam not in seen_families:
+        if prov and fam and prov not in seen_providers and fam not in seen_families:
             selected.append(m)
+            seen_providers.add(prov)
             seen_families.add(fam)
         if len(selected) >= count:
             break
+
+    # Pass 2: distinct model family across any healthy provider
+    for m in filtered:
+        if len(selected) >= count:
+            break
+        fam = model_family(m)
+        if m not in selected and fam and fam not in seen_families:
+            selected.append(m)
+            seen_families.add(fam)
 
     for m in filtered:
         if len(selected) >= count:
@@ -783,10 +802,11 @@ def build_bwrap_cmd(
 
 
 def extract_text_from_opencode_output(raw: str) -> str:
-    """Extract assistant text from opencode `--format json` JSONL or fall back to plain stdout."""
+    """Extract final assistant text from opencode `--format json` JSONL (excluding reasoning/tool parts) or fall back to plain stdout."""
     if not raw:
         return ""
     blobs: list[str] = []
+    saw_json_event = False
     for line in raw.splitlines():
         s = line.strip()
         if not s.startswith("{"):
@@ -797,15 +817,32 @@ def extract_text_from_opencode_output(raw: str) -> str:
             continue
         if not isinstance(obj, dict):
             continue
+        saw_json_event = True
+        outer_type = obj.get("type")
+        if isinstance(outer_type, str) and outer_type != "text":
+            continue
         part = obj.get("part")
-        if isinstance(part, dict) and isinstance(part.get("text"), str):
-            blobs.append(part["text"])
-        elif isinstance(obj.get("text"), str):
-            blobs.append(obj["text"])
-        elif isinstance(obj.get("content"), str):
-            blobs.append(obj["content"])
-    if blobs:
-        return "\n".join(blobs).strip()
+        if isinstance(part, dict):
+            part_type = part.get("type")
+            if isinstance(part_type, str) and part_type != "text":
+                continue
+            if isinstance(part.get("text"), str):
+                blobs.append(part["text"])
+                continue
+        if outer_type in (None, "text"):
+            if isinstance(obj.get("text"), str):
+                blobs.append(obj["text"])
+            elif isinstance(obj.get("content"), str):
+                blobs.append(obj["content"])
+    non_empty = [b.strip() for b in blobs if isinstance(b, str) and b.strip()]
+    if non_empty:
+        if len(non_empty) > 1:
+            total_chars = sum(len(x) for x in non_empty)
+            if len(non_empty[-1]) >= 400 or len(non_empty[-1]) >= int(0.6 * total_chars):
+                return non_empty[-1]
+        return "\n".join(non_empty).strip()
+    if saw_json_event:
+        return ""
     return raw.strip()
 
 
@@ -1503,6 +1540,17 @@ def _execute_worker(
     return res
 
 
+def _clip_worker_report(text: str, max_chars: int = 8000) -> str:
+    """Head + tail clip so trailing References / Citations sections are never chopped off."""
+    clean = (text or "").strip()
+    if len(clean) <= max_chars:
+        return clean
+    head_n = int(max_chars * 0.55)
+    tail_n = max_chars - head_n
+    omitted = len(clean) - head_n - tail_n
+    return f"{clean[:head_n]}\n\n[... {omitted} chars omitted ...]\n\n{clean[-tail_n:]}"
+
+
 def _build_synthesis_prompt(
     goal: str,
     mode: str,
@@ -1519,7 +1567,7 @@ def _build_synthesis_prompt(
             f"=== @{r.name} (role={r.role}, model={r.model or 'default'}, status={r.status}, "
             f"diff_lines={r.diff_lines}) ==="
         )
-        sections.append((r.output or r.error or "(no output)")[:6000])
+        sections.append(_clip_worker_report(r.output or r.error or "(no output)"))
         if r.diff:
             sections.append("```diff")
             sections.append(r.diff[:4000])
@@ -1587,6 +1635,7 @@ def run_swarm(
     worktrees: bool = False,
     models: list[str] | None = None,
     max_workers: int = DEFAULT_MAX_WORKERS,
+    max_per_provider: int = DEFAULT_MAX_PER_PROVIDER,
     sandbox: bool = False,
     worker_timeout: int = DEFAULT_WORKER_TIMEOUT,
     dry_run: bool = False,
@@ -1699,12 +1748,30 @@ def run_swarm(
             exec_items.append((spec, work_dir, port_offset, branch, copied, brief_seq))
 
         pool_size = min(max(1, max_workers), len(exec_items))
+        per_prov_limit = max(1, int(max_per_provider or DEFAULT_MAX_PER_PROVIDER))
+        provider_semaphores: dict[str, threading.Semaphore] = {}
+        sem_lock = threading.Lock()
+
+        def _get_provider_sem(model_id: str | None) -> threading.Semaphore:
+            prov = (model_id or "default").strip().partition("/")[0] or "default"
+            with sem_lock:
+                sem = provider_semaphores.get(prov)
+                if sem is None:
+                    sem = threading.Semaphore(per_prov_limit)
+                    provider_semaphores[prov] = sem
+                return sem
+
+        def _guarded_worker(*w_args: Any) -> WorkerResult:
+            spec_arg: TaskSpec = w_args[2]
+            with _get_provider_sem(spec_arg.model):
+                return _execute_worker(*w_args)
+
         results: list[WorkerResult] = []
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=pool_size)
         try:
             futs = [
                 pool.submit(
-                    _execute_worker,
+                    _guarded_worker,
                     board,
                     swarm_id,
                     spec,
@@ -1732,15 +1799,19 @@ def run_swarm(
         order = {spec.name: i for i, spec in enumerate(specs)}
         results.sort(key=lambda r: order.get(r.name, 999))
 
-        # Synthesis pass
-        synth_prompt = _build_synthesis_prompt(goal, mode, results)
+        all_ok = all(r.status == "done" for r in results)
+        any_ok = any(r.status == "done" for r in results)
+
+        # Synthesis pass: skip LLM synthesizer when 0 workers succeeded so it never hallucinates findings
         synthesis_text = ""
-        try:
-            sproc = synthesizer_fn(synth_model, synth_prompt, repo_dir, worker_timeout)
-            if sproc.returncode == 0:
-                synthesis_text = extract_text_from_opencode_output(sproc.stdout)
-        except (OSError, subprocess.SubprocessError, RuntimeError):
-            synthesis_text = ""
+        if any_ok:
+            synth_prompt = _build_synthesis_prompt(goal, mode, results)
+            try:
+                sproc = synthesizer_fn(synth_model, synth_prompt, repo_dir, worker_timeout)
+                if sproc.returncode == 0:
+                    synthesis_text = extract_text_from_opencode_output(sproc.stdout)
+            except (OSError, subprocess.SubprocessError, RuntimeError):
+                synthesis_text = ""
 
         if not synthesis_text.strip():
             synthesis_text = _fallback_synthesis(goal, mode, results)
@@ -1752,8 +1823,6 @@ def run_swarm(
             kind="synthesis",
         )
 
-        all_ok = all(r.status == "done" for r in results)
-        any_ok = any(r.status == "done" for r in results)
         final_status = "completed" if all_ok else ("partial" if any_ok else "failed")
         board.update_swarm_status(swarm_id, final_status)
 
@@ -1832,12 +1901,52 @@ def save_research_to_vault(
     return path
 
 
+def _write_research_output_safe(
+    out_resolved: Path,
+    content: str,
+    swarm_id: str,
+    *,
+    overwrite: bool = False,
+) -> tuple[Path, bool]:
+    """Write `content` to `out_resolved` without clobbering an existing non-empty file unless `overwrite=True`.
+    Returns `(written_path, was_redirected_to_sidecar)`."""
+    out_resolved.parent.mkdir(parents=True, exist_ok=True)
+    payload = content.rstrip() + "\n"
+    if overwrite:
+        out_resolved.write_text(payload, encoding="utf-8")
+        return out_resolved, False
+
+    try:
+        fd = os.open(str(out_resolved), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        return out_resolved, False
+    except FileExistsError:
+        try:
+            if out_resolved.is_file() and out_resolved.stat().st_size == 0:
+                out_resolved.write_text(payload, encoding="utf-8")
+                return out_resolved, False
+        except OSError:
+            pass
+
+    tag = re.sub(r"[^a-zA-Z0-9_-]+", "", swarm_id)[-8:] or uuid.uuid4().hex[:6]
+    suffix = out_resolved.suffix or ".md"
+    stem = out_resolved.stem if out_resolved.suffix else out_resolved.name
+    sidecar = out_resolved.with_name(f"{stem}.swarm-{tag}{suffix}")
+    if sidecar.exists():
+        sidecar = out_resolved.with_name(f"{stem}.swarm-{tag}-{uuid.uuid4().hex[:4]}{suffix}")
+    sidecar.write_text(payload, encoding="utf-8")
+    return sidecar, True
+
+
 def run_research(
     topic: str,
     angles: list[str] | None = None,
     model: str | None = None,
     max_workers: int = DEFAULT_MAX_WORKERS,
+    max_per_provider: int = DEFAULT_MAX_PER_PROVIDER,
     out_path: Path | None = None,
+    overwrite: bool = False,
     save_to_vault: bool = False,
     db_path: Path | None = None,
     work_dir: Path | None = None,
@@ -1904,6 +2013,7 @@ def run_research(
         worktrees=False,
         models=[model] if model else None,
         max_workers=max_workers,
+        max_per_provider=max_per_provider,
         sandbox=False,
         worker_timeout=worker_timeout,
         dry_run=False,
@@ -1913,15 +2023,23 @@ def run_research(
     )
 
     report = str(swarm_result.get("synthesis") or "")
+    run_ok = bool(swarm_result.get("ok"))
     saved_out: str | None = None
-    if out_path is not None:
+    out_protected: str | None = None
+    if out_path is not None and run_ok:
         out_resolved = out_path.expanduser().resolve()
-        out_resolved.parent.mkdir(parents=True, exist_ok=True)
-        out_resolved.write_text(report.rstrip() + "\n", encoding="utf-8")
-        saved_out = str(out_resolved)
+        written_path, redirected = _write_research_output_safe(
+            out_resolved,
+            report,
+            str(swarm_result.get("swarm_id") or "research"),
+            overwrite=overwrite,
+        )
+        saved_out = str(written_path)
+        if redirected:
+            out_protected = str(out_resolved)
 
     vault_path: str | None = None
-    if save_to_vault:
+    if save_to_vault and run_ok:
         vpath = save_research_to_vault(
             topic=clean_topic,
             angles=resolved_angles,
@@ -1932,7 +2050,7 @@ def run_research(
         vault_path = str(vpath)
 
     return {
-        "ok": bool(swarm_result.get("ok")),
+        "ok": run_ok,
         "dry_run": False,
         "mode": "research",
         "swarm_id": swarm_result.get("swarm_id"),
@@ -1941,6 +2059,7 @@ def run_research(
         "angles": resolved_angles,
         "db_path": swarm_result.get("db_path"),
         "out": saved_out,
+        "out_protected": out_protected,
         "vault_path": vault_path,
         "workers": swarm_result.get("workers", []),
         "report": report,
@@ -2011,6 +2130,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--worktrees", action="store_true", help="Run each worker in an isolated git worktree")
     p_run.add_argument("--models", help="Comma-separated list of provider/model identifiers")
     p_run.add_argument("--max-workers", type=int, default=DEFAULT_MAX_WORKERS, help="Maximum parallel workers")
+    p_run.add_argument(
+        "--max-per-provider",
+        type=int,
+        default=DEFAULT_MAX_PER_PROVIDER,
+        help="Maximum concurrent workers targeting the same provider",
+    )
     p_run.add_argument("--sandbox", action="store_true", help="Wrap Linux workers in Bubblewrap (bwrap)")
     p_run.add_argument(
         "--worker-timeout",
@@ -2026,7 +2151,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_res.add_argument("--angles", help="Comma-separated research angles (default: 4 auto-generated)")
     p_res.add_argument("--model", help="Provider/model identifier for research workers")
     p_res.add_argument("--max-workers", type=int, default=DEFAULT_MAX_WORKERS, help="Maximum parallel workers")
+    p_res.add_argument(
+        "--max-per-provider",
+        type=int,
+        default=DEFAULT_MAX_PER_PROVIDER,
+        help="Maximum concurrent workers targeting the same provider",
+    )
     p_res.add_argument("--out", help="Write synthesized Markdown report to this file")
+    p_res.add_argument("--overwrite", action="store_true", help="Allow overwriting an existing non-empty --out file")
     p_res.add_argument(
         "--save-to-vault",
         action="store_true",
@@ -2102,6 +2234,7 @@ def main(argv: list[str] | None = None) -> int:
                 worktrees=args.worktrees,
                 models=models_list,
                 max_workers=args.max_workers,
+                max_per_provider=args.max_per_provider,
                 sandbox=args.sandbox,
                 worker_timeout=args.worker_timeout,
                 dry_run=args.dry_run,
@@ -2137,7 +2270,9 @@ def main(argv: list[str] | None = None) -> int:
                 angles=angles_list,
                 model=args.model,
                 max_workers=args.max_workers,
+                max_per_provider=args.max_per_provider,
                 out_path=Path(args.out) if args.out else None,
+                overwrite=args.overwrite,
                 save_to_vault=args.save_to_vault,
                 db_path=Path(args.db) if args.db else None,
                 worker_timeout=args.worker_timeout,
@@ -2154,7 +2289,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"  {idx}. {angle}")
             else:
                 print(result["report"])
-                if result.get("out"):
+                if result.get("out_protected"):
+                    print(
+                        f"\n[zenith-swarm] Preserved existing non-empty file {result['out_protected']}; "
+                        f"wrote synthesis to {result['out']} (pass --overwrite to replace).",
+                        file=sys.stderr,
+                    )
+                elif result.get("out"):
                     print(f"\n[zenith-swarm] Report written to: {result['out']}", file=sys.stderr)
                 if result.get("vault_path"):
                     print(f"[zenith-swarm] Saved to memory vault: {result['vault_path']}", file=sys.stderr)

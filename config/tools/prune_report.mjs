@@ -7,6 +7,7 @@
 import { Database } from "bun:sqlite";
 import os from "os";
 import path from "path";
+import { readHydratedSessionMessages } from "../lib/session-parts.mjs";
 const { prune } = await import(process.env.PRUNE_MODULE || "../plugins/context-engine/prune.mjs");
 
 const days = Number(process.argv[2] || 21);
@@ -19,7 +20,7 @@ const textOf = (d) => (Array.isArray(d.content) ? d.content.filter((p) => p?.typ
 function rebuild(rows) {
   const out = []; // [{ msg, step: bool }]
   for (const { type, data } of rows) {
-    const d = JSON.parse(data);
+    const d = typeof data === "string" ? JSON.parse(data) : (data || {});
     if (type === "user") out.push({ msg: { id: d.id || String(out.length), role: "user", content: [{ type: "text", text: textOf(d) }] } });
     else if (type === "system") out.push({ msg: { role: "system", content: [{ type: "text", text: String(d.text ?? "") }] } });
     else if (type === "compaction") { out.length = 0; out.push({ msg: { role: "user", content: [{ type: "text", text: String(d.text ?? d.summary ?? textOf(d)) }] } }); }
@@ -44,7 +45,7 @@ const size = (msgs) => msgs.reduce((n, m) => n + JSON.stringify(m.content).lengt
 let before = 0, after = 0, steps = 0, n = 0;
 const perSession = [];
 for (const { id } of sessions) {
-  const rows = db.query("SELECT type, data FROM session_message WHERE session_id = ? ORDER BY time_created").all(id);
+  const rows = readHydratedSessionMessages(db, id, { orderBy: "seq" });
   const all = rebuild(rows);
   let b = 0, a = 0;
   for (let k = 0; k < all.length; k++) {

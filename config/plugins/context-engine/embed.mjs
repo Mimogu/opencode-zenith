@@ -58,8 +58,11 @@ export const fromBlob = (b) => {
   return new Float32Array(u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength));
 };
 
+const lexicalOnlyMode = () =>
+  process.env.OPENCODE_NO_EMBED === "1" || process.env.OPENCODE_LEXICAL_ONLY === "1";
+
 async function call(inputs, timeoutMs) {
-  if (Date.now() < downUntil) return null;
+  if (lexicalOnlyMode() || Date.now() < downUntil) return null;
   try {
     const res = await fetch(`${ollamaBaseUrl()}/api/embed`, {
       method: "POST",
@@ -132,12 +135,13 @@ async function reachable(timeoutMs = 600) {
  * (/etc/polkit-1/rules.d/50-ollama-ondemand.rules) lets the user start just
  * ollama.service without a password. Never throws; recall stays keyword-only until it is up. */
 export async function ensureServer(waitMs = 20_000) {
+  if (lexicalOnlyMode()) return false;
   if (await reachable()) return true;
   if (process.env.OPENCODE_NO_OLLAMA_START === "1") return false;
   if (process.platform === "win32") return false;
   try {
     const { spawn } = await import("child_process");
-    spawn("systemctl", ["start", "--no-block", "ollama.service"], { stdio: "ignore", detached: true, windowsHide: true }).unref();
+    spawn("systemctl", ["--no-ask-password", "start", "--no-block", "ollama.service"], { stdio: "ignore", detached: true, windowsHide: true }).unref();
   } catch {
     return false;
   }

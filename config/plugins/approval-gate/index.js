@@ -23,11 +23,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { queryHydratedMessages } from "../../lib/session-parts.mjs";
 
-const require = createRequire(import.meta.url);
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const IS_REPO_CHECKOUT = fs.existsSync(path.join(SELF_DIR, "..", ".git"));
 const configDir = () => path.resolve(process.env.OPENCODE_CONFIG_DIR || SELF_DIR);
@@ -166,14 +165,26 @@ export function fold(state, messages) {
       if (p?.type === "text" && st.held && String(p.text || "").trim().length > 0) st.askedAfterHold = true;
       if (p?.type !== "tool") continue;
       const code = String(p.state?.input?.code || p.state?.input?.command || "");
-      const out = (p.state?.content || []).map((c) => c?.text || "").join("\n").replace(/\\"/g, '"').replace(/\\n/g, "\n");
+      const rawOut = (p.state?.content || []).map((c) => c?.text || "").join("\n");
+      const out = rawOut.replace(/\\"/g, '"').replace(/\\n/g, "\n");
       if (out.includes(HELD_MARK)) { st.held = st.n; st.askedAfterHold = false; }
-      // the page the browser is on: the newest "Page URL:" line or navigate call (not tab lists)
+      // the page the browser is on: the newest "Page URL:" line, navigate call, or browse action JSON (not tab lists / evaluate)
       for (const u of code.matchAll(/(?:(?:\.|\[["'`])?(?:browser_navigate|navigate_page|new_page|navigate|goto)(?:["'`]\])?\s*\(\s*(?:\{[^}]*?url\s*:\s*)?["'`]|tabs\s*\(\s*\{[^}]*?action\s*:\s*["'`]new["'`][^}]*?url\s*:\s*["'`])(https?:\/\/[^\s"'`\\)]+)/g)) st.host = hostOf(u[1]) || st.host;
       for (const u of out.matchAll(/Page URL:\s*(https?:\/\/[^\s"'`\\)]+)/g)) st.host = hostOf(u[1]) || st.host;
+      if (!/\b(?:tabs|list_pages|evaluate|run_code)\b/i.test(code)) {
+        const head = rawOut.split(/\n\nLogs:\n/)[0].trim();
+        if (head.startsWith("{") && head.endsWith("}")) {
+          try {
+            const parsedOut = JSON.parse(head);
+            if (parsedOut && typeof parsedOut === "object" && !Array.isArray(parsedOut) && typeof parsedOut.url === "string") {
+              st.host = hostOf(parsedOut.url) || st.host;
+            }
+          } catch {}
+        }
+      }
       // element labels from the newest snapshot only: refs are reused when the page changes
       const snap = new Map();
-      for (const x of out.matchAll(/-\s+(\w+)\s+"([^"]*)"[^\n]*?\[ref=([\w]+)\]/g)) snap.set(x[3], `${x[1]} "${x[2]}"`);
+      for (const x of out.matchAll(/-\s+(\w+)\s+"([^"]*)"[^\n]*?\[ref=([\w-]+)(?:\s[^\]]*)?\]/g)) snap.set(x[3], `${x[1]} "${x[2]}"`);
       // chrome-devtools and Firefox: `uid=e4 button "Guide"`, `uid=e7 span text="EG"`, `uid=e14 div` (no name)
       for (const x of out.matchAll(/uid=([\w-]+)\s+(\w+)(?:\s+"([^"]*)")?([^\n]*)/g)) {
         const text = (x[4].match(/\btext="([^"]*)"/) || [])[1] || "";
@@ -186,33 +197,13 @@ export function fold(state, messages) {
 }
 
 const cache = new Map(); // `${dbFile}::${sessionID}` -> { seq, state }
-function querySessionMessages(file, sessionID, afterSeq) {
-  try {
-    const { Database } = require("bun:sqlite");
-    const db = new Database(file, { readonly: true });
-    try {
-      return db.query("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionID, afterSeq);
-    } finally { db.close(); }
-  } catch (err) {
-    try {
-      const { DatabaseSync } = require("node:sqlite");
-      const db = new DatabaseSync(file, { readOnly: true });
-      try {
-        return db.prepare("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionID, afterSeq);
-      } finally { db.close(); }
-    } catch {
-      throw err;
-    }
-  }
-}
 
 function sessionState(sessionID) {
   const file = dbPath();
   const cacheKey = `${file}::${sessionID}`;
   let c = cache.get(cacheKey);
   try {
-    const rows = querySessionMessages(file, sessionID, c?.seq ?? -1);
-    const msgs = rows.map((r) => { try { return { seq: r.seq, type: r.type, ...JSON.parse(r.data) }; } catch { return { seq: r.seq, type: r.type }; } });
+    const msgs = queryHydratedMessages(file, sessionID, c?.seq ?? -1);
     // rows are updated in place while a step runs (a held message or snapshot arrives later): only final
     // rows go into the cache; the rest are folded into a copy for this call and read again next time
     let k = 0;

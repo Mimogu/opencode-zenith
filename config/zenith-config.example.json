@@ -1,7 +1,7 @@
 {
   "version": 1,
   "routingProfile": "subscription-saver",
-  "providers": ["opencode", "nvidia", "explabs"],
+  "providers": ["opencode", "nvidia"],
   "localModels": [],
   "nonFreeModels": [],
   "paidModels": [],
@@ -16,6 +16,10 @@
     "omniroute/nvidia/nvidia/nemotron-3-ultra-550b-a55b",
     "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b",
     "omniroute/openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    "nvidia/stepfun-ai/step-5-preview",
+    "nvidia/poolside/laguna-xs-2.1",
+    "omniroute/nvidia/stepfun-ai/step-5-preview",
+    "omniroute/nvidia/poolside/laguna-xs-2.1",
     "ddgw/*",
     "omniroute/ddgw/*"
   ],

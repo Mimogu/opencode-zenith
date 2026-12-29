@@ -15,9 +15,9 @@ import oclib
 import subscription
 
 
-def sh(cmd: list[str]) -> str:
+def sh(cmd: list[str], *, timeout: int = 10) -> str:
     try:
-        r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=10, **oclib.NO_WINDOW)
+        r = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=timeout, **oclib.NO_WINDOW)
         return r.stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -29,8 +29,9 @@ def main() -> int:
     ledger = oclib.load_ledger()
     now = time.time()
 
-    print(f"opencode   {sh([*oclib.OPENCODE_CMD, '--version']) or '?'}")
     pkg = oclib.package_version_info(check_updates=False)
+    ver_out = sh([*oclib.OPENCODE_CMD, "--version"], timeout=25) or str(pkg.get("installed") or "?")
+    print(f"opencode   {ver_out}")
     method = pkg.get("method") or "pacman"
     pkg_label = pkg.get("package")
     if pkg.get("behind"):
@@ -43,7 +44,7 @@ def main() -> int:
     print(f"package    {up}")
 
     active = [name for name in ("opencode-sentinel", "camofox-browser", "omniroute")
-              if sh(["systemctl", "--user", "is-active", name]) == "active"]
+              if sh(["systemctl", "--user", "is-active", name], timeout=3) == "active"]
     print(f"services   {', '.join(active) or 'none active'}")
     mcp = cfg.get('mcp') or {}
     mcp = mcp.get('servers', mcp) if isinstance(mcp.get('servers'), dict) else mcp   # v2 nests them under "servers"
@@ -69,21 +70,58 @@ def main() -> int:
     print(f"gateway    OmniRoute: {f'healthy ({omni_display})' if omni_ok else 'UNREACHABLE'}")
 
     policy = oclib.routing_policy()
-    print(f"\nrouting    {policy.get('routingProfile', 'invalid: blocked')}")
+    capped = oclib.opencode_free_capped(now, ledger)
+    go_out = oclib.go_meter_exhausted(now)
+    paid_first = policy.get("routingProfile") == "paid-first"
+    print(f"\nrouting    {policy.get('routingProfile', 'invalid: blocked')}"
+          + (" (opencode/*-free capped)" if capped else ""))
     print(f"go         {subscription.describe(policy, oclib.load_json(subscription.STATE) or {})}")
-    print("category   allowed lead                          eligible / listed -> cross-provider fallback")
-    print("-" * 78)
+    print("category   effective lead                        healthy / listed -> cross-provider fallback")
+    print("-" * 80)
+    effective_leads: dict[str, str] = {}
     for cat in oclib.CATEGORIES:
         listed = ladders["categories"].get(cat) or []
-        chain = list(dict.fromkeys(m for m in listed if oclib.route_allowed(m, "fallback", policy)))
-        lead = chain[0] if chain else "-"
-        fallback = next((m for m in chain if m.partition("/")[0] != lead.partition("/")[0]), "-")
-        print(f"{cat:<10} {lead:<37} {len(chain)} / {len(listed)} -> {fallback}")
+        paid_cands = (
+            oclib.paid_candidates_for_category(cat, ladders, policy, action="default" if cat == "build" else "subagent")
+            if paid_first else []
+        )
+        free_chain = [
+            m for m in listed
+            if not oclib.RETIRED_MODEL_RE.search(m.partition("#")[0])
+            and oclib.route_allowed(m, "fallback", policy)
+        ]
+        combined = list(dict.fromkeys([*paid_cands, *free_chain]))
+
+        def _is_usable(m: str) -> bool:
+            if capped and oclib.is_opencode_free(m, policy):
+                return False
+            if go_out and m.startswith("opencode-go/"):
+                return False
+            return oclib.ledger_available(ledger, m, now)
+
+        healthy = [m for m in combined if _is_usable(m)]
+        action = "default" if cat == "build" else ("chore" if cat == "quick" else "subagent")
+        lead = (
+            oclib.desired_category_lead(cat, ladders, policy, ledger, now, capped=capped, go_exhausted=go_out, action=action)
+            or (healthy[0] if healthy else (combined[0] if combined else "-"))
+        )
+        effective_leads[cat] = lead
+        fallback_pool = healthy if healthy else combined
+        fallback = next((m for m in fallback_pool if m.partition("/")[0] != lead.partition("/")[0]), "-")
+        total_listed = len(dict.fromkeys([*paid_cands, *listed]))
+        print(f"{cat:<10} {lead:<37} {len(healthy)} / {total_listed} -> {fallback}")
 
     pinned = " [PINNED]" if cfg.get("pin_model") else ""
-    hours = [m for m in ("build", "plan", "explore", "review", "quick")
-             if cfg.get("model") == (ladders["categories"].get(m) or [None])[0]]
-    print(f"\ndefault    {cfg.get('model')}  ({'head of ' + hours[0] if hours else 'custom'}{pinned})")
+    cur_default = cfg.get("model")
+    matched_cats = [c for c in oclib.CATEGORIES if cur_default and cur_default == effective_leads.get(c)]
+    raw_heads = [c for c in oclib.CATEGORIES if cur_default == (ladders["categories"].get(c) or [None])[0]]
+    if matched_cats:
+        label = ("paid-first lead of " if paid_first and oclib.is_paid_model(str(cur_default), policy, ladders=ladders) else "effective lead of ") + matched_cats[0]
+    elif raw_heads:
+        label = "head of " + raw_heads[0]
+    else:
+        label = "custom"
+    print(f"\ndefault    {cur_default}  ({label}{pinned})")
     print(f"small      {cfg.get('small_model')}")
 
     live = [(m, v) for m, v in ledger.items()

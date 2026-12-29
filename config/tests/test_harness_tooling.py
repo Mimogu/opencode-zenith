@@ -411,17 +411,17 @@ class DeployBundleAndProviderSyncTest(unittest.TestCase):
             shutil.copy2(CFG / "opencode.json.template", cfg_dir / "opencode.json.template")
             deploy_bundle.render_and_merge_opencode_json(cfg_dir, check_mcp_commands=False)
 
-            # 1. Clean-room zero-key install: must NOT falsely enable omniroute or openrouter
+            # 1. Clean-room zero-key / zero-card install: must NOT falsely enable omniroute, openrouter, or card-gated explabs
             provs0, changed0 = deploy_bundle.sync_zenith_providers(
                 cfg_dir, fresh=True, home_dir=home, environ={}, data_dir=data
             )
             self.assertTrue(changed0)
-            self.assertEqual(provs0, ["opencode", "nvidia", "explabs"])
+            self.assertEqual(provs0, ["opencode", "nvidia"])
 
-            # 2. Uncustomized zenith-config.json + OMNIROUTE_API_KEY, OPENROUTER_API_KEY, ~/.omniroute,
-            #    google-ai-plan in opencode.json, and anthropic in auth.json -> auto-enables all of them!
+            # 2. Uncustomized zenith-config.json + OMNIROUTE_API_KEY, OPENROUTER_API_KEY, EXPLABS_API_KEY opt-in,
+            #    ~/.omniroute, google-ai-plan in opencode.json, and anthropic in auth.json -> auto-enables all of them!
             (cfg_dir / "free-models.env").write_text(
-                "OMNIROUTE_API_KEY=sk-omni-live-123\nOPENROUTER_API_KEY=sk-or-live-456\n",
+                "OMNIROUTE_API_KEY=sk-omni-live-123\nOPENROUTER_API_KEY=sk-or-live-456\nEXPLABS_API_KEY=exp-live-789\n",
                 encoding="utf-8",
             )
             (home / ".omniroute").mkdir()

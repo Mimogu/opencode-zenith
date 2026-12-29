@@ -9,10 +9,9 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { createRequire } from "module";
 import { fileURLToPath } from "url";
+import { queryHydratedMessages } from "../../lib/session-parts.mjs";
 
-const require = createRequire(import.meta.url);
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const IS_REPO_CHECKOUT = fs.existsSync(path.join(SELF_DIR, "..", ".git"));
 const configDir = () => path.resolve(process.env.OPENCODE_CONFIG_DIR || SELF_DIR);
@@ -86,7 +85,7 @@ export function classify(server, name, args = "") {
     }
     if (/^(navigate)$/.test(name)) {
       if (!/\btab\s*:/.test(a)) return { kind: "new" };
-      return { kind: "nav", what: name };
+      return { kind: "nav", what: name, index: num(a, "tab") };
     }
     if (name === "execute") {
       if (!/\btab\s*:/.test(a)) {
@@ -95,7 +94,7 @@ export function classify(server, name, args = "") {
       if (/page\.close\(|\.tabs\(\s*\{[^}]*action\s*:\s*["'`]close/.test(a)) {
         return { kind: "close", index: num(a, "tab") };
       }
-      if (/page\.goto|browse\.navigate/.test(a)) return { kind: "nav", what: "execute.navigate" };
+      if (/page\.goto|browse\.navigate/.test(a)) return { kind: "nav", what: "execute.navigate", index: num(a, "tab") };
       return { kind: "read" };
     }
     if (name === "close") return { kind: "close", index: num(a, "tab") };
@@ -140,7 +139,16 @@ export function step(st, c) {
   if (c.kind === "new") { st.onOwn[s] = true; return ""; }
   if (c.kind === "select") { st.onOwn[s] = c.index === null || c.index === "?" ? false : st.ownIdx[s].has(c.index); return ""; }
   if (st.thisTab) return "";
-  if (c.kind === "nav" && !st.onOwn[s]) return `${c.what} would change the page in one of the user's own tabs`;
+  if (c.kind === "nav") {
+    if (c.index !== undefined && c.index !== null) {
+      if (c.index === "?" || !st.ownIdx[s].has(c.index)) {
+        return `${c.what} would change the page in one of the user's own tabs`;
+      }
+      st.onOwn[s] = true;
+      return "";
+    }
+    if (!st.onOwn[s]) return `${c.what} would change the page in one of the user's own tabs`;
+  }
   if (c.kind === "close") {
     if (c.index === "?") return "closing a tab by a computed index could close one of the user's own tabs (use the literal index of your own tab)";
     const mine = c.index === null ? st.onOwn[s] : st.ownIdx[s].has(c.index);
@@ -222,33 +230,13 @@ export function heldMessage(d) {
 // into a copy for this call and read again next time.
 const cache = new Map();
 const isFinal = (m) => m.type !== "assistant" || !!m.time?.completed;
-function querySessionMessages(file, sessionID, afterSeq) {
-  try {
-    const { Database } = require("bun:sqlite");
-    const db = new Database(file, { readonly: true });
-    try {
-      return db.query("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionID, afterSeq);
-    } finally { db.close(); }
-  } catch (err) {
-    try {
-      const { DatabaseSync } = require("node:sqlite");
-      const db = new DatabaseSync(file, { readOnly: true });
-      try {
-        return db.prepare("SELECT seq, type, data FROM session_message WHERE session_id = ? AND seq > ? ORDER BY seq").all(sessionID, afterSeq);
-      } finally { db.close(); }
-    } catch {
-      throw err;
-    }
-  }
-}
 
 function sessionState(sessionID) {
   const file = dbPath();
   const cacheKey = `${file}::${sessionID}`;
   let c = cache.get(cacheKey);
   try {
-    const rows = querySessionMessages(file, sessionID, c?.seq ?? -1);
-    const msgs = rows.map((r) => { try { return { seq: r.seq, type: r.type, ...JSON.parse(r.data) }; } catch { return { seq: r.seq, type: r.type }; } });
+    const msgs = queryHydratedMessages(file, sessionID, c?.seq ?? -1);
     let k = 0;
     while (k < msgs.length && isFinal(msgs[k])) k++;
     c = { seq: k ? msgs[k - 1].seq : c?.seq ?? -1, state: fold(c?.state, msgs.slice(0, k)) };

@@ -132,6 +132,7 @@ class State:
         self.strong_alerted = False
         self.strong_probe_at = 0.0
         self.probe_failed_until: dict[str, float] = {}
+        self.last_desired_targets: dict[str, str] = {}
 
 
 def usable(model: str, st: State, ledger: dict, now: float | None = None) -> bool:
@@ -526,35 +527,66 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
 
 
 def apply(effective: dict[str, str], ladders: dict, cfg: dict, st: State, now: float = 0) -> None:
+    now_s = now or time.time()
     policy = oclib.routing_policy()
     build_chain = (ladders.get("categories") or {}).get("build") or []
-    manual_primary = oclib.is_manual_primary_model(cfg.get("model"), build_chain, policy)
-    title_agent = ((cfg.get("agents") or {}).get("title") if isinstance(cfg.get("agents"), dict) else None)
-    need_model = bool(effective.get("build") and not manual_primary and cfg.get("model") != effective["build"])
-    need_small = bool(effective.get("quick") and "small_model" in cfg and cfg.get("small_model") != effective["quick"])
-    need_title = bool(effective.get("quick") and isinstance(title_agent, dict) and "model" in title_agent
-                      and title_agent.get("model") != effective["quick"])
-    need_sync = need_model or need_small or need_title
-    if effective == st.last_effective and not need_sync:
-        return
     rotated = {
         **ladders,
         "categories": {cat: [effective[cat]] + [m for m in chain if m != effective[cat]]
                        for cat, chain in (ladders.get("categories") or {}).items()
                        if effective.get(cat)},
     }
-    oclib.sync_agents(rotated)
+    slow_now = {m for m, until in st.slow_until.items() if until > now_s}
+    ledger = oclib.load_ledger()
+    paid_first = policy.get("routingProfile") == "paid-first"
+    desired_build = (
+        oclib.desired_category_lead("build", rotated, policy, ledger, now_s, action="default", slow_models=slow_now)
+        if paid_first else effective.get("build")
+    ) or effective.get("build")
+    desired_quick = (
+        oclib.desired_category_lead("quick", rotated, policy, ledger, now_s, action="chore", slow_models=slow_now)
+        if paid_first else (
+            oclib.desired_category_lead("quick", rotated, policy, ledger, now_s, action="chore", slow_models=slow_now)
+            or effective.get("quick")
+        )
+    ) or effective.get("quick")
+    desired_targets = {
+        cat: (
+            oclib.desired_category_lead(cat, rotated, policy, ledger, now_s, action="subagent", slow_models=slow_now)
+            or effective.get(cat, "")
+        )
+        for cat in oclib.CATEGORIES
+    }
+
+    manual_primary = oclib.is_manual_primary_model(cfg.get("model"), build_chain, policy, ladders=rotated)
+    title_agent = ((cfg.get("agents") or {}).get("title") if isinstance(cfg.get("agents"), dict) else None)
+    need_model = bool(desired_build and not manual_primary and cfg.get("model") != desired_build)
+    need_small = bool(desired_quick and "small_model" in cfg and cfg.get("small_model") != desired_quick)
+    need_title = bool(desired_quick and isinstance(title_agent, dict) and "model" in title_agent
+                      and title_agent.get("model") != desired_quick)
+    need_sync = need_model or need_small or need_title
+    targets_changed = paid_first and desired_targets != st.last_desired_targets
+    if effective == st.last_effective and not need_sync and not targets_changed:
+        return
+    try:
+        oclib.sync_agents(rotated, slow_models=slow_now)
+    except TypeError:
+        oclib.sync_agents(rotated)
     if need_sync:
-        oclib.sync_config_models(rotated)
+        try:
+            oclib.sync_config_models(rotated, slow_models=slow_now)
+        except TypeError:
+            oclib.sync_config_models(rotated)
     for cat, m in effective.items():
         prev = st.last_effective.get(cat)
         if prev != m:
-            st.effective_since[cat] = now or time.time()
+            st.effective_since[cat] = now_s
         if prev and m and prev != m:
             head = (ladders["categories"].get(cat) or [m])[0]
             direction = "back to head" if m == head else "failover"
             oclib.log("sentinel", f"{cat}: {prev} -> {m} ({direction})")
     st.last_effective = dict(effective)
+    st.last_desired_targets = desired_targets
 
 
 def run_loop() -> None:
