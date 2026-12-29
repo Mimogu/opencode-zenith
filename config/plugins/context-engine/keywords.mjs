@@ -37,8 +37,14 @@ const keepRaw = (t) => !STOP.has(t) && (t.length >= 3 || KEEP_SHORT.has(t)) && !
 
 /** Meaningful stems of `text`, in order, repeats kept (term frequency matters to BM25). */
 export function tokenize(text) {
+  return stems(text, false);
+}
+
+function stems(text, uniqueQuery) {
   const out = [];
-  for (let t of String(text || "").toLowerCase().replace(/[’']/g, "").match(/[a-z0-9][a-z0-9+#.-]*[a-z0-9+#]|[a-z0-9]/g) || []) {
+  const words = String(text || "").toLowerCase().replace(/[’']/g, "").match(/[a-z0-9][a-z0-9+#.-]*[a-z0-9+#]|[a-z0-9]/g) || [];
+  // Query weights use unique stems, but indexed documents need every occurrence.
+  for (let t of uniqueQuery ? new Set(words) : words) {
     t = t.replace(/\.+$/, "");
     const parts = /[.-]/.test(t) ? t.split(/[.-]+/) : [];
     if (keepRaw(t)) out.push(stem(t));
@@ -132,7 +138,7 @@ export class KeywordIndex {
    * something the corpus never mentions cannot look well covered.
    */
   search(query, limit = 20) {
-    const qterms = [...new Set(tokenize(query))];
+    const qterms = [...new Set(stems(query, true))];
     if (!qterms.length || !this.N) return [];
     const score = new Map(), covered = new Map(), terms = new Map();
     let mass = 0;

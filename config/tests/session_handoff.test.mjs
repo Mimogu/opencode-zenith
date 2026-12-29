@@ -40,6 +40,72 @@ test("children, missing APIs and failed writes never advertise a target", async 
   expect(await new SessionHandoffCoordinator({}).create(input)).toBeNull();
 });
 
+test("failed delivery is not cached; concurrent retries share one target and notice", async () => {
+  let online = false, attempts = 0;
+  const writes = [];
+  const c = new SessionHandoffCoordinator({session:{
+    get: async () => {
+      attempts++;
+      if (!online) throw Error("offline");
+      return {location:{directory:input.workDir}};
+    },
+    create: async x => x,
+    synthetic: async x => writes.push(x),
+  }});
+  expect(await c.create(input)).toBeNull();
+  expect(attempts).toBe(2);
+  await c.onIdle(input.sourceSessionID);
+  expect(writes).toHaveLength(0);
+  online = true;
+  const [a,b] = await Promise.all([c.create(input), c.create(input)]);
+  expect(a.link).toBe(b.link);
+  expect(attempts).toBe(3);
+  await c.onIdle(input.sourceSessionID);
+  expect(writes.map(x => x.resume)).toEqual([false,false]);
+});
+
+test("a failed snapshot write retries the same message without recreating the session", async () => {
+  let created = 0;
+  const writes = [];
+  const c = new SessionHandoffCoordinator({session:{
+    get: async () => ({location:{directory:input.workDir}}),
+    create: async x => { created++; return x; },
+    synthetic: async x => {
+      writes.push(x);
+      if (writes.length === 1) throw Error("response lost");
+    },
+  }});
+  expect((await c.create(input)).link).toContain("opencode://session/");
+  expect(created).toBe(1);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+});
+
+test("cancellations and explicit refusals never trigger automatic retries", async () => {
+  for (const error of [{name:"AbortError"}, {status:403}, {statusCode:429}]) {
+    let attempts = 0;
+    const c = new SessionHandoffCoordinator({session:{
+      get: async () => { attempts++; throw error; },
+      create: async x => x,
+      synthetic: async () => {},
+    }});
+    expect(await c.create(input)).toBeNull();
+    expect(attempts).toBe(1);
+  }
+});
+
+test("an API error result cannot advertise an unseeded target", async () => {
+  let writes = 0;
+  const c = new SessionHandoffCoordinator({session:{
+    get: async () => ({location:{directory:input.workDir}}),
+    create: async x => x,
+    synthetic: async () => { writes++; return {error:{status:403}}; },
+  }});
+  expect(await c.create(input)).toBeNull();
+  await c.onIdle(input.sourceSessionID);
+  expect(writes).toBe(1);
+});
+
 test("background results do not replace the task", () => {
   const yaml = buildHandoffV2([{role:"user",text:"fix tests"},{role:"user",text:"<background-result>done</background-result>"}]);
   expect(yaml).toContain('last_user_goal: "fix tests"');

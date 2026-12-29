@@ -7,6 +7,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { loadIndex, route, lastUserText, frontmatter, hintText, skillDirectories } from "../plugins/context-engine/router.mjs";
 import { Skills, compactCatalog, extractBodySignals } from "../plugins/context-engine/skills.mjs";
+import { KeywordIndex, tokenize } from "../plugins/context-engine/keywords.mjs";
 
 const CFG = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const bundle = path.join(CFG, "skills");
@@ -205,6 +206,22 @@ test("Skills tolerates JSON null state files without crashing", async () => {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("repeated query words do not change ranking or document term frequency", () => {
+  const words = "spreadsheet data-export";
+  const repeated = `${words} ${words}`;
+  const index = new KeywordIndex([{id:"sheet", text:repeated}]);
+  assert.equal(tokenize(repeated).length, 2 * tokenize(words).length);
+  assert.equal(index.post.get("spreadsheet").get(0), 2);
+  assert.deepEqual(index.search(repeated), index.search(words));
+});
+
+test("explicit skill prefilter preserves case-insensitive names and boundaries", () => {
+  for (const prompt of ["/XLSX", "Xlsx skill", "Skill: XLSX"]) {
+    assert.ok(route(prompt, idx).some(h => h.id === "xlsx" && h.why.includes("named")));
+  }
+  assert.ok(!route("/xlsxyz", idx).some(h => h.why.includes("named")));
 });
 
 test("router caches explicit regexes and caps regex scan on 50KB prompts (<25ms)", () => {

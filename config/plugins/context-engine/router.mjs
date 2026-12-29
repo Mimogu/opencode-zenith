@@ -111,7 +111,9 @@ export function route(prompt, index, agent = "") {
 
   // Explicit mentions win outright: "use the pdf skill", "/pdf", "skill: pdf".
   const explicit = new Set();
+  const lower = scanText.toLowerCase();
   for (const s of skills) {
+    if (/^[a-z0-9_-]+$/.test(s.id) && !lower.includes(s.id)) continue;
     if (explicitRegex(s).test(scanText)) explicit.add(s.id);
   }
 

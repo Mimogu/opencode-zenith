@@ -478,17 +478,17 @@ class DeployBundleAndProviderSyncTest(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "POSIX shell lifecycle test for scripts/opencode-stack")
 class OpenCodeStackLifecycleTest(unittest.TestCase):
-    def _resolve_stack_script(self) -> str:
-        repo_cand = REPO_ROOT / "scripts" / "opencode-stack"
-        if repo_cand.is_file():
-            return str(repo_cand)
-        local_cand = Path.home() / ".local" / "bin" / "opencode-stack"
-        if local_cand.is_file():
-            return str(local_cand)
-        which_cand = shutil.which("opencode-stack")
-        if which_cand and Path(which_cand).is_file():
-            return which_cand
-        self.skipTest("opencode-stack script not available outside checkout")
+    def _isolated_stack_script(self, root: Path) -> Path:
+        source = REPO_ROOT / "scripts" / "opencode-stack"
+        if not source.is_file():
+            self.skipTest("opencode-stack lifecycle tests require a checkout")
+        # resolve_cli prefers absolute system paths over PATH, even with a fake HOME.
+        script = source.read_text(encoding="utf-8")
+        assignment = 'CLI="$(resolve_cli)"'
+        self.assertEqual(script.count(assignment), 1)
+        isolated = root / "opencode-stack"
+        isolated.write_text(script.replace(assignment, 'CLI="$TEST_CLI"'), encoding="utf-8")
+        return isolated
 
     def _setup_fake_stack_env(self, root: Path, *, ollama_initially_active: bool = False) -> tuple[Path, Path, Path, dict[str, str]]:
         home = root / "home"
@@ -578,7 +578,10 @@ exit 7
         ollama_mock.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
         ollama_mock.chmod(0o755)
 
-        for stub in ("pgrep", "pkill"):
+        cli = fake_bin / "opencode"
+        cli.write_text('#!/bin/sh\necho "opencode $*" >> "$TEST_CALLS"\n', encoding="utf-8")
+        cli.chmod(0o755)
+        for stub in ("pgrep", "pkill", "browser-ctl"):
             p = fake_bin / stub
             p.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
             p.chmod(0o755)
@@ -587,14 +590,16 @@ exit 7
             "HOME": str(home),
             "OPENCODE_CONFIG_DIR": str(cfg_dir),
             "XDG_RUNTIME_DIR": str(runtime),
+            "TEST_CLI": str(cli),
+            "TEST_CALLS": str(log_file),
             "OLLAMA_HOST": "127.0.0.1:11499",
             "PATH": f"{fake_bin}:/usr/bin:/bin",
         }
         return state_dir, runtime, log_file, env
 
     def test_stack_starts_and_stops_managed_ollama_and_unloads_calibrated_model(self):
-        stack_script = self._resolve_stack_script()
         with tempfile.TemporaryDirectory() as tmp:
+            stack_script = self._isolated_stack_script(Path(tmp))
             state_dir, runtime, log_file, env = self._setup_fake_stack_env(Path(tmp), ollama_initially_active=False)
 
             subprocess.run(["bash", stack_script, "up"], env=env, check=True, capture_output=True, text=True)
@@ -606,13 +611,14 @@ exit 7
             self.assertFalse((runtime / "opencode-stack-ollama.state").exists())
 
             calls = log_file.read_text(encoding="utf-8")
+            self.assertIn("opencode service stop", calls)
             self.assertIn("http://127.0.0.1:11499/api/embed", calls)
             self.assertIn('"model":"qwen3-embedding:0.6b","keep_alive":0', calls)
             self.assertIn("systemctl --no-ask-password stop ollama.service", calls)
 
     def test_stack_preserves_preexisting_external_ollama_unless_opt_in_env_set(self):
-        stack_script = self._resolve_stack_script()
         with tempfile.TemporaryDirectory() as tmp:
+            stack_script = self._isolated_stack_script(Path(tmp))
             state_dir, runtime, log_file, env = self._setup_fake_stack_env(Path(tmp), ollama_initially_active=True)
 
             subprocess.run(["bash", stack_script, "up"], env=env, check=True, capture_output=True, text=True)
@@ -628,6 +634,7 @@ exit 7
             env_opt_in = {**env, "OPENCODE_STOP_OLLAMA_ON_IDLE": "1"}
             subprocess.run(["bash", stack_script, "down"], env=env_opt_in, check=True, capture_output=True, text=True)
             self.assertFalse((state_dir / "system_ollama_active").exists())
+            self.assertEqual(log_file.read_text(encoding="utf-8").count("opencode service stop"), 2)
 
     def test_offline_install_preserves_user_data_and_auto_enables_providers(self):
         install_path = REPO_ROOT / "install.sh"
