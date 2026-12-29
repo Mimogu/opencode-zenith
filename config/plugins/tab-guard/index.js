@@ -192,8 +192,19 @@ export function fold(state, messages) {
           st.onOwn[c.server] = true;
         } else if (c.kind === "close") closeTab(st, c.server, c.index);
         else {
-          if (c.server === "browse") {
-            for (const match of out.matchAll(/"tab"\s*:\s*(\d+)/g)) st.ownIdx["browse"].add(Number(match[1]));
+          // Only propagate newly spawned popup tab IDs when a non-tab-list/status action
+          // ran explicitly inside an already-owned tab (never from select/tabs/unowned reads).
+          if (
+            c.server === "browse" &&
+            c.kind !== "select" &&
+            c.name !== "tabs" &&
+            c.name !== "status" &&
+            c.index !== undefined &&
+            c.index !== null &&
+            c.index !== "?" &&
+            st.ownIdx["browse"].has(c.index)
+          ) {
+            for (const match of out.matchAll(/"(?:newTab|tab)"\s*:\s*(\d+)/g)) st.ownIdx["browse"].add(Number(match[1]));
           }
           step(st, c);
         }

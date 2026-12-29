@@ -759,8 +759,8 @@ def _is_go_meter_exhausted(config_dir: Path, *, now: float | None = None) -> boo
 
 
 def migrate_legacy_env_defaults(config_dir: Path) -> bool:
-    """Comment out the legacy `.env.example` override block (NO_SKILL_ROUTER=1, NO_PLAYBOOKS=1, 6/6/7)
-    when all 5 match the old template verbatim, preserving every API key and 0600 permissions."""
+    """Comment out the legacy `.env.example` override block (NO_SKILL_ROUTER=1, NO_PLAYBOOKS=1, 6/6[/7])
+    when matching the old template defaults, preserving every API key and 0600 permissions."""
     env_file = config_dir / "free-models.env"
     if not env_file.is_file():
         return False
@@ -769,7 +769,11 @@ def migrate_legacy_env_defaults(config_dir: Path) -> bool:
     except OSError:
         return False
     parsed = parse_env_keys(raw)
-    if not all(parsed.get(k) == v for k, v in LEGACY_TEMPLATE_ENV_DEFAULTS.items()):
+    required_four = ("OPENCODE_NO_SKILL_ROUTER", "OPENCODE_NO_PLAYBOOKS", "OPENCODE_PRUNE_KEEP", "OPENCODE_PRUNE_CHUNK")
+    if not all(parsed.get(k) == LEGACY_TEMPLATE_ENV_DEFAULTS[k] for k in required_four):
+        return False
+    silent_val = parsed.get("OPENCODE_SILENT_EVERY")
+    if silent_val not in (None, "", LEGACY_TEMPLATE_ENV_DEFAULTS["OPENCODE_SILENT_EVERY"]):
         return False
     replacements = {
         "OPENCODE_NO_SKILL_ROUTER": "# OPENCODE_NO_SKILL_ROUTER=1",
@@ -1433,7 +1437,28 @@ def align_opencode_models(
         and is_opencode_free_model(slot_values[0])
     )
 
+    z_policy = dict(z_cfg) if isinstance(z_cfg, Mapping) else {}
+    paid_first_align = z_policy.get("routingProfile") == "paid-first"
+    paid_cats_align = (
+        (ladders_data.get("paid") or {}).get("categories")
+        if isinstance(ladders_data.get("paid"), Mapping)
+        else {}
+    )
+    all_free_ladder_models: set[str] = set()
+    for arr in cat_map.values():
+        if isinstance(arr, list):
+            for item in arr:
+                if isinstance(item, str) and item.strip():
+                    all_free_ladder_models.add(item.strip())
+                    all_free_ladder_models.add(item.strip().partition("#")[0])
+
     def _ranks_better(best: str, cur: str, category: str) -> bool:
+        if paid_first_align and isinstance(paid_cats_align, Mapping):
+            p_entries = paid_cats_align.get(category) or paid_cats_align.get("build")
+            if isinstance(p_entries, list) and best in p_entries:
+                if cur not in p_entries:
+                    return True
+                return p_entries.index(best) < p_entries.index(cur)
         entries = cat_map.get(category)
         if not isinstance(entries, list):
             return best != cur
@@ -1473,6 +1498,13 @@ def align_opencode_models(
         if (cur_s in cooling or cur_base in cooling) and best not in cooling and best.partition("#")[0] not in cooling:
             return True
         is_template_val = (default_key in tpl_defaults and cur_s == tpl_defaults[default_key]) or uniform_free_template
+        if (
+            paid_first_align
+            and oclib.is_paid_model(best, z_policy, cfg=dict(oc_cfg), ladders=dict(ladders_data))
+            and oclib.is_free(cur_s, z_policy)
+            and (is_template_val or default_key != "model" or cur_s in all_free_ladder_models or cur_base in all_free_ladder_models)
+        ):
+            return True
         if is_template_val:
             return _ranks_better(best, cur_s, category)
         return False

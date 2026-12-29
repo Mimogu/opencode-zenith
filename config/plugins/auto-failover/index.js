@@ -300,11 +300,77 @@ export function paidNeighbor(cur, data, isCooling = () => false, policy = loadZe
 export function paidFallback(cur, data, isCooling = () => false, policy = loadZenithConfig(), category = "build", activeTokens = 0, opts = {}) {
   const requireVision = typeof opts === "boolean" ? opts : Boolean(opts?.requireVision);
   const configDir = (opts && typeof opts === "object" && opts.configDir) || getDir();
-  const ranked = data?.paid?.categories?.[category] || data?.paid?.categories?.build || [];
-  const candidates = [...new Set([...(policy?.paidModels || []), ...ranked])];
+  const ranked = [
+    ...(data?.paid?.categories?.[category] || []),
+    ...(category !== "build" ? (data?.paid?.categories?.build || []) : []),
+  ];
+  const fastPaid = category === "quick"
+    ? [
+        ...(policy?.goEconomy || []),
+        ...(policy?.paidModels || []).filter((m) => /\b(?:flash|mini|nano|haiku|lite|fast|instant)\b/i.test(String(m))),
+      ]
+    : [];
+  const candidates = [...new Set([
+    ...fastPaid,
+    ...(policy?.paidModels || []),
+    ...(policy?.goModels || []),
+    ...(policy?.goEconomy || []),
+    ...ranked,
+  ])];
+  const slotAction = category === "quick" ? "chore" : "default";
   const usable = candidates.filter((m) => m !== cur && isPaidModel(m, policy) &&
-    allowed(m, "fallback", policy) && !isCooling(m));
+    (allowed(m, "fallback", policy) || allowed(m, slotAction, policy)) && !isCooling(m));
   return pickWindowAwareCandidate(usable, { activeTokens, meta: data?.meta, configDir, requireVision });
+}
+
+let _ocCfgCache = { file: "", mtimeMs: -1, size: -1, data: null };
+function readOpencodeCfgCached(dir = getDir()) {
+  const file = path.join(dir, "opencode.json");
+  try {
+    const st = fs.statSync(file);
+    if (_ocCfgCache.file === file && _ocCfgCache.mtimeMs === st.mtimeMs && _ocCfgCache.size === st.size) {
+      return _ocCfgCache.data;
+    }
+    const data = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    _ocCfgCache = { file, mtimeMs: st.mtimeMs, size: st.size, data };
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function readAgentFrontmatterModel(agentName, dir = getDir()) {
+  if (!agentName || typeof agentName !== "string") return "";
+  const safe = agentName.trim().replace(/[^A-Za-z0-9_.-]/g, "");
+  if (!safe) return "";
+  try {
+    const raw = fs.readFileSync(path.join(dir, "agents", `${safe}.md`), "utf8");
+    const m = raw.match(/^---[\s\S]*?\nmodel:\s*([^\r\n#]+?)[\t ]*(?:\r?\n|$)/);
+    return m ? m[1].trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function isExplicitManualFreeOverride(ev, cur, dir = getDir(), hasPaidReturn = false) {
+  if (!cur || hasPaidReturn) return false;
+  if (process.env.ZENITH_SWARM_ID) return true;
+  const ocCfg = readOpencodeCfgCached(dir);
+  if (ocCfg?.pin_model === true) return true;
+  const agentName = typeof ev?.agent === "string" ? ev.agent.trim() : "";
+  const agentCfgModel = agentName && typeof ocCfg?.agents?.[agentName]?.model === "string"
+    ? ocCfg.agents[agentName].model.trim()
+    : "";
+  const agentMdModel = readAgentFrontmatterModel(agentName, dir);
+  const rootDefault = typeof ocCfg?.model === "string" ? ocCfg.model.trim() : "";
+  const smallDefault = typeof ocCfg?.small_model === "string" ? ocCfg.small_model.trim() : "";
+
+  const configuredSlots = (ev?.kind && ev.kind !== "primary")
+    ? [agentCfgModel, agentMdModel, smallDefault, rootDefault].filter(Boolean)
+    : [agentCfgModel, agentMdModel, rootDefault].filter(Boolean);
+  if (!configuredSlots.length) return false;
+  const curBase = cur.split("#")[0];
+  return !configuredSlots.some((slot) => slot.split("#")[0] === curBase);
 }
 
 export { goMeterExhausted, isOpencodeFreeModel, opencodeFreeCapped };
@@ -2134,8 +2200,24 @@ export default {
           const isFirstStep = ev.step !== undefined
             ? !(ev.step > 1)
             : (!seenSteps.has(ev.sessionID) || freshStep.has(ev.sessionID));
-          if (paidFirstResolve && isFirstStep && isFreeModel(cur, cfgResolve) && !isPinned(ev.sessionID)) {
-            const targetPaid = paidFallback("", ladders(), isCoolingResolve, cfgResolve, categoryFor(ev.agent, cur));
+          if (
+            paidFirstResolve &&
+            isFirstStep &&
+            isFreeModel(cur, cfgResolve) &&
+            !isPinned(ev.sessionID) &&
+            !isExplicitManualFreeOverride(ev, cur, getDir(), paidReturn.has(ev.sessionID))
+          ) {
+            const catPromo = categoryFor(ev.agent, cur);
+            let requireVisionPromo = ev.agent === "vision" || catPromo === "vision";
+            if (!requireVisionPromo && ev.sessionID && typeof api.session?.context === "function") {
+              try {
+                const ctxMsgs = (await api.session.context({ sessionID: ev.sessionID })) || [];
+                requireVisionPromo = hasImageInput(ctxMsgs) && !hasVisionTranscript(ctxMsgs);
+              } catch {}
+            }
+            const targetPaid = paidFallback("", ladders(), isCoolingResolve, cfgResolve, catPromo, 0, {
+              requireVision: requireVisionPromo,
+            });
             if (targetPaid && targetPaid !== cur) {
               paidReturn.delete(ev.sessionID);
               if (sameProvider(cur, targetPaid)) {

@@ -111,6 +111,80 @@ class RecallSessionPartHydrationTest(unittest.TestCase):
         self.assertIn("User: Research open-source AI video generation models", excerpt)
         self.assertNotIn("INTERNAL_CHAIN_OF_THOUGHT", excerpt)
 
+    def test_index_episodes_hydration_version_backfills_already_watermarked_v267_episodes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_path = root / "opencode.db"
+            mem_path = root / "l2_memory.db"
+
+            src = sqlite3.connect(str(src_path))
+            src.executescript(
+                """
+                CREATE TABLE session_v2 (
+                  id TEXT PRIMARY KEY,
+                  parent_id TEXT,
+                  directory TEXT,
+                  title TEXT,
+                  time_updated INTEGER
+                );
+                CREATE TABLE session_message (
+                  id TEXT PRIMARY KEY,
+                  session_id TEXT,
+                  type TEXT,
+                  seq INTEGER,
+                  data TEXT
+                );
+                CREATE TABLE session_part (
+                  message_id TEXT,
+                  session_id TEXT,
+                  ordinal INTEGER,
+                  type TEXT,
+                  data TEXT
+                );
+                """
+            )
+            src.execute(
+                "INSERT INTO session_v2 VALUES ('ses_old_wm', NULL, '/home/u/proj', 'Video research', 1000)"
+            )
+            src.execute(
+                "INSERT INTO session_message VALUES ('mu1', 'ses_old_wm', 'user', 1, ?)",
+                (json.dumps({"id": "mu1", "type": "user", "text": "Compare open-source AI video models for 6GB VRAM laptops"}),),
+            )
+            for i in range(4):
+                mid = f"ma{i}"
+                src.execute(
+                    "INSERT INTO session_message VALUES (?, 'ses_old_wm', 'assistant', ?, ?)",
+                    (mid, i + 2, json.dumps({"id": mid, "type": "assistant", "content": []})),
+                )
+                src.execute(
+                    "INSERT INTO session_part VALUES (?, 'ses_old_wm', 0, 'text', ?)",
+                    (mid, json.dumps({"type": "text", "text": f"Outcome answer step {i}: Wan 2.2 TI2V-5B works."})),
+                )
+            src.commit()
+            src.close()
+
+            mem = sqlite3.connect(str(mem_path))
+            self.addCleanup(mem.close)
+            agy_recall.ensure_schema(mem)
+            # Simulate pre-fix watermark already at 1000 with missing Outcome:
+            mem.execute(
+                "INSERT INTO episodes(session_id, directory, title, time_updated, gist, hash) VALUES (?,?,?,?,?,?)",
+                ("ses_old_wm", "/home/u/proj", "Video research", 1000, "Video research\nRequest: Compare open-source AI video models", "oldhash"),
+            )
+            mem.execute("INSERT INTO kv(key, value) VALUES ('episodes_watermark', '1000')")
+            mem.commit()
+
+            with mock.patch.object(agy_recall, "embed", return_value=[]):
+                stats = agy_recall.index_episodes(mem, src_path=str(src_path), settle_ms=0)
+            self.assertEqual(stats["indexed"], 1)
+            repaired_gist = mem.execute("SELECT gist FROM episodes WHERE session_id='ses_old_wm'").fetchone()[0]
+            self.assertIn("Outcome: Outcome answer step 3: Wan 2.2 TI2V-5B works.", repaired_gist)
+            ver = mem.execute("SELECT value FROM kv WHERE key='episodes_hydration_version'").fetchone()[0]
+            self.assertEqual(ver, "2")
+
+        with mock.patch.dict(os.environ, {"OPENCODE_LEXICAL_ONLY": "1"}):
+            self.assertIsNone(agy_recall.embed(["test zero-ram lexical mode in python"]))
+
 
 class OclibPaidFirstMonotonicAndSentinelTest(unittest.TestCase):
     def setUp(self):
@@ -535,6 +609,56 @@ class DeployBundleMigrationAndOmnirouteReconcileTest(unittest.TestCase):
             self.assertNotIn("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", code_models)
             self.assertIn("omni-vision", rows)
 
+            # 4) align_opencode_models promotes free template/fallback models to paid leads under paid-first!
+            (cfg / ".cooldown_state.json").write_text("{}", encoding="utf-8")
+            (cfg / "zenith-config.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "routingProfile": "paid-first",
+                    "providers": ["opencode", "nvidia", "openai", "opencode-go"],
+                    "localModels": [],
+                    "nonFreeModels": [],
+                    "paidModels": ["openai/gpt-6.3-astra"],
+                    "goModels": ["opencode-go/kimi-k3.1-pro"],
+                    "goEconomy": ["opencode-go/hy4-flash"],
+                    "paidActions": ["default", "subagent", "chore", "fallback"],
+                    "excludedModels": list(oclib.DEFAULT_EXCLUDED_MODELS),
+                }),
+                encoding="utf-8",
+            )
+            (cfg / "ladders.json").write_text(
+                json.dumps({
+                    "categories": {
+                        "build": ["opencode/muse-ember-1.1-free", "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"],
+                        "quick": ["opencode/muse-ember-1.1-free", "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b"],
+                        "explore": ["opencode/muse-ember-1.1-free"],
+                    },
+                    "paid": {"categories": {"build": ["openai/gpt-6.3-astra"]}},
+                }),
+                encoding="utf-8",
+            )
+            (cfg / "opencode.json.template").write_text(
+                json.dumps({
+                    "model": "opencode/muse-ember-1.1-free",
+                    "small_model": "opencode/muse-ember-1.1-free",
+                    "agents": {
+                        "title": {"model": "opencode/muse-ember-1.1-free"},
+                        "compaction": {"model": "opencode/muse-ember-1.1-free"},
+                    },
+                }),
+                encoding="utf-8",
+            )
+            (cfg / "opencode.json").write_text(
+                (cfg / "opencode.json.template").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            self.assertTrue(deploy_bundle.align_opencode_models(cfg, environ={"OPENAI_API_KEY": "sk-test-paid"}))
+            aligned_oc = json.loads((cfg / "opencode.json").read_text(encoding="utf-8"))
+            self.assertEqual(aligned_oc["model"], "openai/gpt-6.3-astra")
+            self.assertEqual(aligned_oc["small_model"], "opencode-go/hy4-flash")
+            self.assertEqual(aligned_oc["agents"]["title"]["model"], "opencode-go/hy4-flash")
+            self.assertEqual(aligned_oc["agents"]["compaction"]["model"], "openai/gpt-6.3-astra")
+
 
 class SwarmTextExtractionConcurrencyAndOutGuardTest(unittest.TestCase):
     def test_extract_text_drops_reasoning_and_tool_parts_and_keeps_final_assistant_report(self):
@@ -648,6 +772,50 @@ class SwarmTextExtractionConcurrencyAndOutGuardTest(unittest.TestCase):
             )
             self.assertFalse(synth_called)
             self.assertFalse(res_fail["ok"])
+
+            # 3) Under paid-first, resolve_default_models uses all healthy paid models before free spillover,
+            #    and excludes opencode-go/* when state/subscription.json reports Go meter exhausted!
+            cfg_sw = root / "cfg_swarm_pf"
+            (cfg_sw / "state").mkdir(parents=True)
+            (cfg_sw / "zenith-config.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "routingProfile": "paid-first",
+                    "providers": ["opencode", "nvidia", "openai", "opencode-go"],
+                    "localModels": [],
+                    "nonFreeModels": [],
+                    "paidModels": ["openai/gpt-6.3-astra"],
+                    "goModels": ["opencode-go/kimi-k3.1-pro", "opencode-go/deepseek-v4-pro"],
+                    "paidActions": ["default", "subagent", "chore", "fallback"],
+                }),
+                encoding="utf-8",
+            )
+            (cfg_sw / "ladders.json").write_text(
+                json.dumps({
+                    "categories": {
+                        "build": ["nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", "opencode/muse-ember-1.1-free"],
+                    }
+                }),
+                encoding="utf-8",
+            )
+            (cfg_sw / ".cooldown_state.json").write_text("{}", encoding="utf-8")
+            workers_pf, _ = zenith_swarm.resolve_default_models(config_dir=cfg_sw, count=3)
+            self.assertEqual(
+                workers_pf,
+                ["openai/gpt-6.3-astra", "opencode-go/kimi-k3.1-pro", "opencode-go/deepseek-v4-pro"],
+            )
+
+            # Now mark OpenCode Go meter exhausted (100%) -> opencode-go/* skipped, spills cleanly to free!
+            (cfg_sw / "state" / "subscription.json").write_text(
+                json.dumps({
+                    "checked": int(time.time() * 1000),
+                    "meters": [{"name": "weekly", "percent": 100, "limited": True, "resetsAt": int((time.time() + 3600) * 1000)}],
+                }),
+                encoding="utf-8",
+            )
+            workers_go_out, _ = zenith_swarm.resolve_default_models(config_dir=cfg_sw, count=3)
+            self.assertIn("openai/gpt-6.3-astra", workers_go_out)
+            self.assertTrue(all(not m.startswith("opencode-go/") for m in workers_go_out))
 
 
 if __name__ == "__main__":

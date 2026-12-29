@@ -124,6 +124,8 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 
 
 def ensure_schema(con: sqlite3.Connection) -> None:
+    with contextlib.suppress(sqlite3.Error):
+        con.execute("PRAGMA busy_timeout = 15000")
     con.executescript(SCHEMA)
 
 
@@ -226,8 +228,9 @@ calibration()
 
 
 def embed(texts: list[str], kind: str = "doc", timeout: float = 60.0) -> list[list[float]] | None:
-    """Normalized embeddings, or None when Ollama is unavailable. Single queries are cached, so a
-    search over facts and then sessions embeds the question once."""
+    """Normalized embeddings, or None when Ollama is unavailable or lexical-only mode is enabled."""
+    if os.environ.get("OPENCODE_LEXICAL_ONLY") == "1" or os.environ.get("OPENCODE_NO_EMBED") == "1":
+        return None
     if not texts:
         return []
     calibration()
@@ -458,6 +461,21 @@ def index_episodes(con: sqlite3.Connection, src_path: str = OPENCODE_DB,
     if not os.path.exists(src_path):
         return stats
     try:
+        hydration_ver = (con.execute("SELECT value FROM kv WHERE key='episodes_hydration_version'").fetchone() or [""])[0]
+    except sqlite3.Error:
+        hydration_ver = ""
+    if hydration_ver not in ("2", "2-in-progress"):
+        con.execute(
+            "INSERT INTO kv(key,value) VALUES('episodes_watermark','0') "
+            "ON CONFLICT(key) DO UPDATE SET value='0'"
+        )
+        con.execute(
+            "INSERT INTO kv(key,value) VALUES('episodes_hydration_version','2-in-progress') "
+            "ON CONFLICT(key) DO UPDATE SET value='2-in-progress'"
+        )
+        hydration_ver = "2-in-progress"
+    need_hydration_backfill = hydration_ver == "2-in-progress"
+    try:
         mark = int((con.execute("SELECT value FROM kv WHERE key='episodes_watermark'").fetchone() or ["0"])[0])
     except (TypeError, ValueError):
         mark = 0
@@ -466,7 +484,8 @@ def index_episodes(con: sqlite3.Connection, src_path: str = OPENCODE_DB,
     try:
         rows = src.execute("""
             SELECT id, directory, title, time_updated FROM session_v2
-            WHERE parent_id IS NULL AND time_updated > ? AND time_updated <= ?
+            WHERE parent_id IS NULL AND title IS NOT NULL AND trim(title) != ''
+              AND time_updated > ? AND time_updated <= ?
             ORDER BY time_updated LIMIT ?""", (mark, cutoff, max_sessions)).fetchall()
         new_mark = mark
         for sid, directory, title, updated in rows:
@@ -487,6 +506,11 @@ def index_episodes(con: sqlite3.Connection, src_path: str = OPENCODE_DB,
             stats["indexed"] += 1
         con.execute("INSERT INTO kv(key,value) VALUES('episodes_watermark',?) "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(new_mark),))
+        if need_hydration_backfill and len(rows) < max_sessions:
+            con.execute(
+                "INSERT INTO kv(key,value) VALUES('episodes_hydration_version','2') "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value"
+            )
         con.commit()
     finally:
         src.close()

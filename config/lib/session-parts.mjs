@@ -149,32 +149,37 @@ export function readHydratedSessionMessages(dbOrFile, sessionID, { afterSeq = nu
     ].join(", ");
     const pOrder = schema.partHasOrdinal ? "message_id, ordinal" : "rowid";
 
-    let partRows = [];
-    if (useAfter && needIds.length <= 64) {
-      const placeholders = needIds.map(() => "?").join(", ");
-      if (schema.partHasSessionId) {
-        partRows = conn.all(
-          `SELECT ${pSelect} FROM session_part WHERE session_id = ? AND message_id IN (${placeholders}) ORDER BY ${pOrder}`,
-          sessionID,
-          ...needIds,
-        );
-      } else {
-        partRows = conn.all(
-          `SELECT ${pSelect} FROM session_part WHERE message_id IN (${placeholders}) ORDER BY ${pOrder}`,
-          ...needIds,
-        );
+    const queryByMessageIds = (ids, withSession = false) => {
+      const acc = [];
+      const CHUNK = 400;
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const slice = ids.slice(i, i + CHUNK);
+        const placeholders = slice.map(() => "?").join(", ");
+        const batch = withSession
+          ? conn.all(
+              `SELECT ${pSelect} FROM session_part WHERE session_id = ? AND message_id IN (${placeholders}) ORDER BY ${pOrder}`,
+              sessionID,
+              ...slice,
+            )
+          : conn.all(
+              `SELECT ${pSelect} FROM session_part WHERE message_id IN (${placeholders}) ORDER BY ${pOrder}`,
+              ...slice,
+            );
+        if (batch?.length) acc.push(...batch);
       }
+      return acc;
+    };
+
+    let partRows = [];
+    if (useAfter && needIds.length <= 400) {
+      partRows = queryByMessageIds(needIds, schema.partHasSessionId);
     } else if (schema.partHasSessionId) {
       partRows = conn.all(
         `SELECT ${pSelect} FROM session_part WHERE session_id = ? ORDER BY ${pOrder}`,
         sessionID,
       );
     } else {
-      const placeholders = needIds.map(() => "?").join(", ");
-      partRows = conn.all(
-        `SELECT ${pSelect} FROM session_part WHERE message_id IN (${placeholders}) ORDER BY ${pOrder}`,
-        ...needIds,
-      );
+      partRows = queryByMessageIds(needIds, false);
     }
 
     if (!partRows?.length) return rows;

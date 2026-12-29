@@ -610,6 +610,35 @@ function appendToLatestToolResult(messages, toolNoticeMap, queuedTexts) {
   return out;
 }
 
+function sanitizeMigratedLegacyEnv(configDir) {
+  if (
+    process.env.OPENCODE_NO_SKILL_ROUTER !== "1" ||
+    process.env.OPENCODE_NO_PLAYBOOKS !== "1" ||
+    process.env.OPENCODE_PRUNE_KEEP !== "6" ||
+    process.env.OPENCODE_PRUNE_CHUNK !== "6"
+  ) {
+    return false;
+  }
+  const envFile = path.join(configDir, "free-models.env");
+  try {
+    const raw = fs.readFileSync(envFile, "utf8");
+    if (!/^#\s*OPENCODE_NO_SKILL_ROUTER=1\b/m.test(raw)) return false;
+    if (/^\s*(?:export\s+)?OPENCODE_NO_SKILL_ROUTER\s*=/m.test(raw)) return false;
+  } catch {
+    return false;
+  }
+  for (const k of [
+    "OPENCODE_NO_SKILL_ROUTER",
+    "OPENCODE_NO_PLAYBOOKS",
+    "OPENCODE_PRUNE_KEEP",
+    "OPENCODE_PRUNE_CHUNK",
+    "OPENCODE_SILENT_EVERY",
+  ]) {
+    delete process.env[k];
+  }
+  return true;
+}
+
 export default {
   id: "context-engine",
   async setup(api) {
@@ -618,6 +647,7 @@ export default {
     const sessionHandoff = new SessionHandoffCoordinator(api);
 
     const DIR = resolveConfigDir();
+    sanitizeMigratedLegacyEnv(DIR);
     const OPENCODE_DB = resolveOpencodeDb(DIR);
     const doSkills = (process.env.OPENCODE_NO_SKILL_ROUTER || envKey("OPENCODE_NO_SKILL_ROUTER", DIR)) !== "1";
     const doRecall = process.env.OPENCODE_NO_RECALL !== "1";

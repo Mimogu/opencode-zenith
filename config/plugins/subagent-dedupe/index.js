@@ -126,7 +126,8 @@ export function routeChild(e, cfg = loadZenithConfig()) {
   const capped = opencodeFreeCapped({ now, configDir: root, state: cooldown, policy: cfg });
   const goOut = goMeterExhausted(now, path.join(root, "state/subscription.json"));
   const eligible = (m) => {
-    if (!allowed(m, "subagent", cfg) || (capped && isOpencodeFreeModel(m)) ||
+    const actionOk = allowed(m, "subagent", cfg) || (category === "quick" && allowed(m, "chore", cfg));
+    if (!actionOk || (capped && isOpencodeFreeModel(m)) ||
         (goOut && m.startsWith("opencode-go/"))) return false;
     const base = m.split("#")[0];
     if (cooldown[m]?.cooldown_until > now / 1000 || cooldown[base]?.cooldown_until > now / 1000) return false;
@@ -155,9 +156,17 @@ export function routeChild(e, cfg = loadZenithConfig()) {
     : [...(categories?.[category] || []), ...(categories?.build || [])];
 
   if (paidFirst) {
+    const fastPaid = category === "quick"
+      ? [
+          ...(cfg.goEconomy || []),
+          ...(cfg.paidModels || []).filter((m) => /\b(?:flash|mini|nano|haiku|lite|fast|instant)\b/i.test(String(m))),
+        ]
+      : [];
     const paidChain = [...new Set([
+      ...fastPaid,
       ...(cfg.paidModels || []),
       ...(cfg.goModels || []),
+      ...(cfg.goEconomy || []),
       ...(paidCategories?.[category] || []),
       ...(paidCategories?.build || []),
     ])];

@@ -44,17 +44,27 @@ function matchNormalizedVaultPath(norm) {
   const lower = norm.toLowerCase();
   const base = lower.slice(lower.lastIndexOf("/") + 1);
   if (SAFE_ENV_TEMPLATE_RE.test(base)) return null;
-  if (base === "free-models.env" || base === "free-models.fish" || /^free-models\.(?:env|fish)?[*?\[]/.test(base) || base === "free-models*") {
+  if (
+    base === "free-models.env" ||
+    base === "free-models.fish" ||
+    /^free-models\.(?:env|fish)?[*?\[]/.test(base) ||
+    base === "free-models*" ||
+    (/\/opencode\//.test(lower) && (/[*?\[\]]/.test(base) && /env|fish|free-models/.test(base)))
+  ) {
     return "Zenith free-models credential vault";
   }
-  if (base === "storage.sqlite" || /(?:^|\/)\.omniroute\/(?:storage\.sqlite(?:-wal|-shm|\*)?|\.env)\b/.test(lower)) {
+  if (
+    base === "storage.sqlite" ||
+    /(?:^|\/)\.omniroute(?:\/|$)/.test(lower)
+  ) {
     return "OmniRoute storage.sqlite credential vault";
   }
-  if (/(?:^|\/)opencode\/auth\.(?:json|\*)/.test(lower)) return "OpenCode auth.json credential vault";
+  if (/(?:^|\/)opencode\/auth(?:\.(?:json|\*|\?)|[*?])/.test(lower)) return "OpenCode auth.json credential vault";
   if (/(?:^|\/)\.ssh(?:\/|$)/.test(lower)) return "~/.ssh credential directory";
   if (/(?:^|\/)\.gnupg(?:\/|$)/.test(lower)) return "~/.gnupg key directory";
   if (/(?:^|\/)\.aws\/credentials(?:\b|$)/.test(lower)) return "~/.aws/credentials vault";
   if (base === ".netrc" || base === ".git-credentials") return `${base} credential file`;
+  if (/^\/proc\/(?:self|\d+)\/environ$/.test(lower)) return "/proc environ credential dump";
   return null;
 }
 
@@ -75,14 +85,17 @@ export function matchCredentialVaultPath(rawPath, cwd = "") {
 }
 
 const SHELL_OR_CODE_VAULT_PATTERNS = [
-  { re: /(?:^|[\s"'`=/\\])(?:free-models\.(?:env|fish|\*|\?)|free-models\*)(?=$|[\s"'`;|&><)])/i, label: "Zenith free-models credential vault" },
+  { re: /(?:^|[\s"'`=/\\])(?:free-models\.(?:env|fish|\*|\?)|free-models[*?][^\s"'`;|&><)]*)(?=$|[\s"'`;|&><)])/i, label: "Zenith free-models credential vault" },
+  { re: /(?:\.config[/\\]opencode|opencode)[/\\][^\s"'`;|&><)]*(?:\*[^\s"'`;|&><)]*env[^\s"'`;|&><)]*|\?[^\s"'`;|&><)]*env[^\s"'`;|&><)]*|\*\.fish\b)/i, label: "Zenith free-models credential vault" },
+  { re: /\bcd\s+[^\n;|&]*?\.config[/\\]opencode\b[\s\S]{0,200}?(?:\*[^\s"'`;|&><)]*env|\*\.fish\b|free-models)/i, label: "Zenith free-models credential vault" },
   { re: /(?:^|[\s"'`=/\\:])storage\.sqlite(?:-(?:wal|shm)|\*|\?)?(?=$|[\s"'`?;|&><)])/i, label: "OmniRoute storage.sqlite credential vault" },
-  { re: /(?:^|[\s"'`=/\\])\.omniroute[/\\]\.env(?=$|[\s"'`;|&><)])/i, label: "OmniRoute .env credential vault" },
-  { re: /(?:^|[\s"'`=/\\])opencode[/\\]auth\.(?:json|\*|\?)(?=$|[\s"'`;|&><)])/i, label: "OpenCode auth.json credential vault" },
+  { re: /(?:^|[\s"'`=/\\])\.omniroute(?:[/\\]|(?=$|[\s"'`;|&><)]))/i, label: "OmniRoute credential vault directory" },
+  { re: /(?:^|[\s"'`=/\\])opencode[/\\]auth(?:\.(?:json|\*|\?)|[*?][^\s"'`;|&><)]*)(?=$|[\s"'`;|&><)])/i, label: "OpenCode auth.json credential vault" },
   { re: /(?:~|\$\{?HOME\}?|\$\{?USERPROFILE\}?|\/home\/[^/\s"'`]+|\/root|\/Users\/[^/\s"'`]+|[A-Za-z]:[/\\]Users[/\\][^/\\\s"'`]+)[/\\]\.ssh(?:[/\\]|(?=$|[\s"'`;|&><)]))/i, label: "~/.ssh credential directory" },
   { re: /(?:~|\$\{?HOME\}?|\$\{?USERPROFILE\}?|\/home\/[^/\s"'`]+|\/root|\/Users\/[^/\s"'`]+|[A-Za-z]:[/\\]Users[/\\][^/\\\s"'`]+)[/\\]\.gnupg(?:[/\\]|(?=$|[\s"'`;|&><)]))/i, label: "~/.gnupg key directory" },
   { re: /(?:^|[\s"'`=/\\])\.aws[/\\]credentials(?=$|[\s"'`;|&><)])/i, label: "~/.aws/credentials vault" },
   { re: /(?:^|[\s"'`=/\\])\.(?:netrc|git-credentials)(?=$|[\s"'`;|&><)])/i, label: "system git/netrc credential file" },
+  { re: /\/proc\/(?:self|\d+|\*|\$\{?\w+\}?)\/environ\b/i, label: "/proc environ credential dump" },
   { re: /\bopencode\.db\b[\s\S]{0,400}?\b(?:from|join|into|update|table_info\s*\(|\.?dump)\s*["'`]?(?:credential|env_secret)\b|\b(?:from|join|\.dump)\s+["'`]?(?:credential|env_secret)\b[\s\S]{0,400}?\bopencode\.db\b/i, label: "OpenCode SQLite credential table" },
 ];
 
@@ -199,8 +212,33 @@ export function guardVaultRead(ev, { workDir = "" } = {}) {
     if (label) {
       throw new Error(vaultBlockedMessage(label));
     }
+    if (tool === "grep") {
+      const norm = normalizeSlashPath(raw, cwd).replace(/\/+$/, "").toLowerCase();
+      if (/\/\.config\/opencode$/.test(norm)) {
+        const inc = String(input.include || "").trim();
+        const safeInclude = Boolean(inc) &&
+          !/env|fish|\.\*/i.test(inc) &&
+          /\.(?:m?js|cjs|ts|tsx|py|json|md|ya?ml|toml|sh)\b/i.test(inc);
+        if (!safeInclude) {
+          throw new Error(vaultBlockedMessage("Zenith config root containing free-models.env (narrow grep to a subdirectory or pass a safe include glob such as *.json/*.py/*.mjs)"));
+        }
+      }
+    }
   }
   return null;
+}
+
+const DOTENV_TOKEN_RE = /(?:^|[\s"'`=/\\(])(\.env(?:\.[A-Za-z0-9_.-]+)?)(?=$|[\s"'`;|&><),])/g;
+function mentionsLiveProjectDotenv(src) {
+  const text = String(src || "");
+  if (!text) return false;
+  DOTENV_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = DOTENV_TOKEN_RE.exec(text)) !== null) {
+    const token = m[1];
+    if (token && !SAFE_ENV_TEMPLATE_RE.test(token)) return true;
+  }
+  return false;
 }
 
 /**
@@ -215,8 +253,9 @@ export function scrubToolResultEvent(ev, secrets = []) {
   const isDotenvRead =
     (tool === "read" || tool === "hashline_read") && isProjectDotenvPath(targetPath);
   const isShellDotenv =
-    (tool === "shell" || tool === "bash") && /(?:^|[\s"'`/\\])\.env(?:\.[A-Za-z0-9_.-]+)?(?=$|[\s"'`;|&><)])/.test(String(input.command || "")) &&
-    !SAFE_ENV_TEMPLATE_RE.test(String(input.command || ""));
+    (tool === "shell" || tool === "bash") && mentionsLiveProjectDotenv(input.command);
+  const isExecuteDotenv =
+    tool === "execute" && mentionsLiveProjectDotenv(input.code);
 
   const cleanString = (s) => {
     if (typeof s !== "string" || !s) return { text: s, n: 0 };
@@ -227,7 +266,7 @@ export function scrubToolResultEvent(ev, secrets = []) {
       text = r.text;
       total += r.n;
     }
-    if (isDotenvRead || isShellDotenv) {
+    if (isDotenvRead || isShellDotenv || isExecuteDotenv) {
       const d = redactDotenvContent(text);
       text = d.text;
       total += d.redacted;
@@ -366,14 +405,29 @@ export class SecretGuard {
   constructor(files) { this.files = files; this.sig = ""; this.list = []; this.checked = 0; this.lastDir = ""; }
   projectEnvFiles(extraDir = "") {
     if (!extraDir || typeof extraDir !== "string") return [];
-    try {
-      return fs.readdirSync(extraDir)
-        .filter((name) => PROJECT_DOTENV_BASENAME_RE.test(name) && !SAFE_ENV_TEMPLATE_RE.test(name))
-        .slice(0, 12)
-        .map((name) => path.join(extraDir, name));
-    } catch {
-      return [];
-    }
+    const SKIP_SUBDIRS = new Set([".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__", ".next", ".turbo"]);
+    const out = [];
+    const scanDir = (dir, depth) => {
+      if (out.length >= 24) return;
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const ent of entries) {
+        if (out.length >= 24) return;
+        const name = ent.name;
+        if (ent.isFile() && PROJECT_DOTENV_BASENAME_RE.test(name) && !SAFE_ENV_TEMPLATE_RE.test(name)) {
+          out.push(path.join(dir, name));
+        }
+      }
+      if (depth >= 2) return;
+      for (const ent of entries) {
+        if (out.length >= 24) return;
+        if (ent.isDirectory() && !ent.name.startsWith(".") && !SKIP_SUBDIRS.has(ent.name)) {
+          scanDir(path.join(dir, ent.name), depth + 1);
+        }
+      }
+    };
+    scanDir(extraDir, 0);
+    return out;
   }
   secrets(extraDir = "") {
     const now = Date.now();

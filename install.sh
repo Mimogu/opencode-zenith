@@ -1055,6 +1055,7 @@ elif has_cmd pkill; then
   # only the background service (exact command line); "opencode-cli serve --stdio" belongs to open sessions
   pkill -fx "/usr/share/opencode/opencode-cli serve --service" 2>/dev/null || true
   pkill -fx "/usr/lib/opencode-desktop/opencode-cli serve --service" 2>/dev/null || true
+  pkill -u "$(id -u)" -f '/opencode-cli serve --service$' 2>/dev/null || true
 fi
 
 if [ "$CLEANUP_TEMP" = true ]; then

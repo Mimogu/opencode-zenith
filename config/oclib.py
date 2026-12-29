@@ -401,7 +401,10 @@ def ladder_head(category: str) -> str:
         if paid_pick:
             return paid_pick
 
-    filtered = [m for m in candidates if not _listed(m, excluded)]
+    filtered = [
+        m for m in candidates
+        if not _listed(m, excluded) and not RETIRED_MODEL_RE.search(m.partition("#")[0])
+    ]
 
     def _permitted(m: str) -> bool:
         if not has_policy:

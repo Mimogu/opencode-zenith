@@ -442,7 +442,7 @@ def _is_model_permitted(model: str, zcfg: dict[str, Any]) -> bool:
     return bool(
         _listed(clean, paid_models)
         or _listed(clean, strong_models)
-        or (is_go and _listed(clean, go_models) and zcfg.get("goBalanceOff") is True)
+        or (is_go and _listed(clean, go_models) and (profile == "paid-first" or zcfg.get("goBalanceOff") is True))
     )
 
 
@@ -538,11 +538,19 @@ def resolve_default_models(
                         _add(pool, full_id)
                         _add(synth_raw, full_id)
 
+    go_out = oclib.go_meter_exhausted(now=now, config_dir=str(cfg_dir))
+
     def _is_uncapped(m: str) -> bool:
-        return not (capped and oclib.is_opencode_free(m, free_policy))
+        if capped and oclib.is_opencode_free(m, free_policy):
+            return False
+        return not (go_out and m.startswith("opencode-go/"))
 
     def _is_healthy(m: str) -> bool:
-        return _is_uncapped(m) and oclib.ledger_available(ledger, m, now)
+        return (
+            _is_uncapped(m)
+            and not oclib._is_ledger_dead_or_402(ledger, m)
+            and oclib.ledger_available(ledger, m, now)
+        )
 
     def _prefer_healthy(cands: list[str]) -> list[str]:
         healthy = [m for m in cands if _is_healthy(m)]
@@ -565,31 +573,40 @@ def resolve_default_models(
     seen_families: set[str] = set()
     seen_providers: set[str] = set()
 
-    # Pass 1: distinct provider AND distinct model family so workers spread across quotas
-    for m in filtered:
-        prov = m.partition("/")[0]
-        fam = model_family(m)
-        if prov and fam and prov not in seen_providers and fam not in seen_families:
-            selected.append(m)
-            seen_providers.add(prov)
-            seen_families.add(fam)
-        if len(selected) >= count:
-            break
+    def _spread_tier(tier_models: list[str]) -> None:
+        # Pass 1: distinct provider AND distinct model family so workers spread across quotas
+        for m in tier_models:
+            if len(selected) >= count:
+                return
+            prov = m.partition("/")[0]
+            fam = model_family(m)
+            if m not in selected and prov and fam and prov not in seen_providers and fam not in seen_families:
+                selected.append(m)
+                seen_providers.add(prov)
+                seen_families.add(fam)
+        # Pass 2: distinct model family across any healthy provider in this tier
+        for m in tier_models:
+            if len(selected) >= count:
+                return
+            fam = model_family(m)
+            if m not in selected and fam and fam not in seen_families:
+                selected.append(m)
+                seen_families.add(fam)
+        # Pass 3: remaining healthy models in this tier
+        for m in tier_models:
+            if len(selected) >= count:
+                return
+            if m not in selected:
+                selected.append(m)
 
-    # Pass 2: distinct model family across any healthy provider
-    for m in filtered:
-        if len(selected) >= count:
-            break
-        fam = model_family(m)
-        if m not in selected and fam and fam not in seen_families:
-            selected.append(m)
-            seen_families.add(fam)
-
-    for m in filtered:
-        if len(selected) >= count:
-            break
-        if m not in selected:
-            selected.append(m)
+    if zcfg.get("routingProfile") == "paid-first":
+        paid_filtered = [m for m in filtered if _is_paid_candidate(m, zcfg)]
+        free_filtered = [m for m in filtered if not _is_paid_candidate(m, zcfg)]
+        _spread_tier(paid_filtered)
+        if len(selected) < count:
+            _spread_tier(free_filtered)
+    else:
+        _spread_tier(filtered)
 
     if len(selected) < count:
         for m in base_workers:

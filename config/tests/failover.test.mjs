@@ -1073,13 +1073,13 @@ test("retired models (nemotron-3-ultra-550b-a55b, ddgw/*), Google AI Ultra paid 
   const { providerCapabilities, recordUnsupportedParam, _clearCapabilitiesCache } = await import("../lib/provider-capabilities.mjs");
   const { fallbackChain } = await import("../plugins/auto-failover/index.js");
 
-  // Shipped upstream configs contain zero retired nemotron-3-ultra-550b-a55b or ddgw/* models
+  // Shipped upstream configs contain zero retired nemotron-3-ultra-550b-a55b, step-5-preview, laguna-xs-2.1, or ddgw/* models
   const combosRaw = fs.readFileSync(path.join(import.meta.dir, "..", "omniroute-combos.json"), "utf8");
   const laddersRaw = fs.readFileSync(path.join(import.meta.dir, "..", "ladders.json"), "utf8");
-  expect(combosRaw).not.toContain("nemotron-3-ultra-550b-a55b");
-  expect(combosRaw).not.toContain("ddgw/");
-  expect(laddersRaw).not.toContain("nemotron-3-ultra-550b-a55b");
-  expect(laddersRaw).not.toContain("ddgw/");
+  for (const retiredTok of ["nemotron-3-ultra-550b-a55b", "step-5-preview", "laguna-xs-2.1", "ddgw/"]) {
+    expect(combosRaw).not.toContain(retiredTok);
+    expect(laddersRaw).not.toContain(retiredTok);
+  }
 
   const exampleCfg = loadZenithConfig(path.join(import.meta.dir, "..", "zenith-config.example.json"));
   expect(exampleCfg.excludedModels).toEqual(DEFAULT_EXCLUDED_MODELS);

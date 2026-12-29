@@ -12,7 +12,6 @@
       "opencode/flint-v1.1-free",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
       "opencode/deepseek-v4.1-flash-free",
-      "nvidia/poolside/laguna-xs-2.1",
       "opencode/mimo-v2.6-flash-free",
       "openrouter/nvidia/nemotron-3.5-super-vl:free",
       "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
@@ -21,7 +20,6 @@
       "opencode/subq-savant-1.4-free",
       "openrouter/recursive/flint-v1.1:free",
       "opencode/hy4-flash-free",
-      "nvidia/stepfun-ai/step-5-preview",
       "omniroute/omni-explore",
       "omniroute/openrouter/nvidia/nemotron-3.5-lightning:free",
       "omniroute/omni-quick",
@@ -43,9 +41,7 @@
       "opencode/subq-savant-1.4-free",
       "openrouter/nvidia/nemotron-3.5-super-vl:free",
       "opencode/hy4-flash-free",
-      "nvidia/stepfun-ai/step-5-preview",
       "opencode/mimo-v2.6-flash-free",
-      "nvidia/poolside/laguna-xs-2.1",
       "omniroute/omni-review",
       "opencode/iceman-free",
       "openrouter/nvidia/nemotron-3.5-lightning:free",
@@ -68,14 +64,12 @@
       "opencode/nemotron-3.5-lightning-free",
       "opencode/deepseek-v4.1-flash-free",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-      "nvidia/poolside/laguna-xs-2.1",
       "opencode/subq-savant-1.4-free",
       "opencode/mimo-v2.6-flash-free",
       "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
       "opencode/hy4-flash-free",
       "openrouter/nvidia/nemotron-3.5-lightning:free",
       "openrouter/nvidia/nemotron-3.5-super-vl:free",
-      "nvidia/stepfun-ai/step-5-preview",
       "omniroute/omni-review",
       "openrouter/recursive/flint-v1.1:free",
       "omniroute/omni-explore",
@@ -101,8 +95,6 @@
       "opencode/flint-v1.1-free",
       "opencode/hy4-flash-free",
       "opencode/iceman-free",
-      "nvidia/poolside/laguna-xs-2.1",
-      "nvidia/stepfun-ai/step-5-preview",
       "openrouter/nvidia/nemotron-3.5-lightning:free",
       "openrouter/recursive/flint-v1.1:free",
       "omniroute/omni-explore",
@@ -124,12 +116,10 @@
       "opencode/iceman-free",
       "opencode/flint-v1.1-free",
       "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
-      "nvidia/poolside/laguna-xs-2.1",
       "opencode/mimo-v2.6-flash-free",
       "opencode/hy4-flash-free",
       "openrouter/nvidia/nemotron-3.5-super-vl:free",
       "openrouter/nvidia/nemotron-3.5-lightning:free",
-      "nvidia/stepfun-ai/step-5-preview",
       "opencode/subq-savant-1.4-free",
       "omniroute/omni-explore",
       "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b",
@@ -436,19 +426,6 @@
       "cost": 0.0,
       "runs": 9
     },
-    "nvidia/stepfun-ai/step-5-preview": {
-      "per_category": {
-        "build": 69.5,
-        "plan": 78.2,
-        "explore": 74.7,
-        "review": 75.9,
-        "quick": 72.1
-      },
-      "latency": 49.3,
-      "tokens": 98522,
-      "cost": 0.0,
-      "runs": 9
-    },
     "opencode/nemotron-3.5-super-vl-free": {
       "per_category": {
         "build": 84.5,
@@ -571,19 +548,6 @@
         "review": 61.8,
         "quick": 67.2
       }
-    },
-    "nvidia/poolside/laguna-xs-2.1": {
-      "per_category": {
-        "build": 78.3,
-        "plan": 61.4,
-        "explore": 78.6,
-        "review": 70.7,
-        "quick": 72.8
-      },
-      "latency": 9.8,
-      "tokens": 110402,
-      "cost": 0.0,
-      "runs": 8
     },
     "omniroute/sambanova/gpt-oss-120b": {
       "per_category": {
@@ -1034,24 +998,6 @@
     "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b": {
       "context": 262144,
       "output": 262144,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": false
-    },
-    "nvidia/stepfun-ai/step-5-preview": {
-      "context": 1048576,
-      "output": 1048576,
-      "cost_input": 0,
-      "cost_output": 0,
-      "reasoning": true,
-      "tool_call": true,
-      "attachment": true
-    },
-    "nvidia/poolside/laguna-xs-2.1": {
-      "context": 262144,
-      "output": 16384,
       "cost_input": 0,
       "cost_output": 0,
       "reasoning": true,

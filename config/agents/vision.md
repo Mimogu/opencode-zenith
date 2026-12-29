@@ -1,7 +1,7 @@
 ---
 description: "Vision specialist: looks at images, screenshots, the user's screen or a web page and reports exactly what is visible (text, numbers, UI elements with positions, charts, errors). Use when the task depends on what an image shows. Give it the image path(s) or what to capture and the question."
 mode: subagent
-model: omniroute/omni-explore
+model: omniroute/omni-vision
 ---
 
 # Vision specialist

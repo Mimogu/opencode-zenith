@@ -69,7 +69,9 @@ _PAID_PROVIDER_SUFFIX_RE = re.compile(
 _NON_CHAT_RE = re.compile(
     r"(?i)(?:^|/)(?:omni-image|.*(?:content-safety|guard|embed|moderation|rerank|whisper|tts|image-gen|imagen|flux|veo|seedance).*)"
 )
-_RETIRED_MODEL_RE = re.compile(r"(?i)(?:^|/)(?:ddgw/|.*nemotron-3-ultra-550b-a55b)")
+_RETIRED_MODEL_RE = re.compile(
+    r"(?i)(?:^|/)(?:ddgw/|.*(?:nemotron-3-ultra-550b-a55b|step-5-preview|laguna-xs-2\.1))"
+)
 _VENDOR_TAIL_PREFIXES = (
     "meta-",
     "google-",
@@ -234,13 +236,16 @@ def _is_model_permitted(model: str, zcfg: dict[str, Any]) -> bool:
     raw_paid_actions = zcfg.get("paidActions")
     if isinstance(raw_paid_actions, list):
         paid_actions = {str(a) for a in raw_paid_actions}
-        if not (paid_actions & {"subagent", "primary", "race"}):
+        if not (paid_actions & {"default", "subagent", "primary", "race"}):
             return False
+
+    if profile == "paid-first" and not paid_models and not strong_models and not go_models:
+        return not _listed(clean, non_free)
 
     return bool(
         _listed(clean, paid_models)
         or _listed(clean, strong_models)
-        or (is_go and _listed(clean, go_models) and zcfg.get("goBalanceOff") is True)
+        or (is_go and _listed(clean, go_models) and (profile == "paid-first" or zcfg.get("goBalanceOff") is True))
     )
 
 
@@ -341,11 +346,19 @@ def resolve_default_models(
                         _add(worker_raw, full_id)
                         _add(critic_raw, full_id)
 
+    go_out = oclib.go_meter_exhausted(now=now, config_dir=str(cfg_dir))
+
     def _is_uncapped(m: str) -> bool:
-        return not (capped and oclib.is_opencode_free(m, free_policy))
+        if capped and oclib.is_opencode_free(m, free_policy):
+            return False
+        return not (go_out and m.startswith("opencode-go/"))
 
     def _is_healthy(m: str) -> bool:
-        return _is_uncapped(m) and oclib.ledger_available(ledger, m, now)
+        return (
+            _is_uncapped(m)
+            and not oclib._is_ledger_dead_or_402(ledger, m)
+            and oclib.ledger_available(ledger, m, now)
+        )
 
     def _prefer_healthy(pool: list[str]) -> list[str]:
         healthy = [m for m in pool if _is_healthy(m)]
@@ -794,8 +807,9 @@ def extract_json_object(raw: str) -> dict[str, Any] | None:
     if not raw or not raw.strip():
         return None
     text_blobs: list[str] = []
+    other_blobs: list[str] = []
 
-    # Collect text parts if output is opencode JSONL
+    # Collect text parts first (ignoring reasoning/tool preambles unless no text part carries JSON)
     for line in raw.splitlines():
         s = line.strip()
         if not s.startswith("{"):
@@ -807,16 +821,24 @@ def extract_json_object(raw: str) -> dict[str, Any] | None:
         if isinstance(obj, dict):
             if "winner" in obj and isinstance(obj.get("scores"), dict):
                 return obj
+            outer_type = obj.get("type")
             part = obj.get("part")
             if isinstance(part, dict) and isinstance(part.get("text"), str):
-                text_blobs.append(part["text"])
+                if outer_type in (None, "text") and part.get("type") in (None, "text"):
+                    text_blobs.append(part["text"])
+                else:
+                    other_blobs.append(part["text"])
             elif isinstance(obj.get("text"), str):
-                text_blobs.append(obj["text"])
+                if outer_type in (None, "text"):
+                    text_blobs.append(obj["text"])
+                else:
+                    other_blobs.append(obj["text"])
 
-    if text_blobs:
-        parsed = _try_parse_verdict_text("\n".join(text_blobs))
-        if parsed is not None:
-            return parsed
+    for blobs in (text_blobs, other_blobs):
+        if blobs:
+            parsed = _try_parse_verdict_text("\n".join(blobs))
+            if parsed is not None:
+                return parsed
     return _try_parse_verdict_text(raw)
 
 

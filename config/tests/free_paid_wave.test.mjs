@@ -27,8 +27,11 @@ const {
   detectVaultAccessInText,
   redactDotenvContent,
   scrubToolResultEvent,
+  SecretGuard,
   VAULT_GUARD_TAG,
 } = await import("../plugins/context-engine/secrets.mjs");
+const autoFailoverMod = await import("../plugins/auto-failover/index.js");
+const autoFailoverPlugin = autoFailoverMod.default;
 const contextEngineMod = await import("../plugins/context-engine/index.js");
 const contextEngine = contextEngineMod.default;
 const { _sharedForTest } = contextEngineMod;
@@ -261,6 +264,23 @@ describe("OpenCode v2.6.7 session_part hydration and <= v2.3.2 inline fallback",
       expect(ownedEv.input.code).toContain("https://arxiv.org");
       expect(ownedEv.input.code).not.toContain("[harness tab guard");
 
+      // Navigating OR closing user's selected tab 100 MUST still be held (select must never poison ownIdx!)
+      const userTabNavEv = {
+        tool: "execute",
+        sessionID: "ses_tg",
+        input: { code: 'return await tools.browse.navigate({ tab: 100, url: "https://arxiv.org" });' },
+      };
+      await beforeHook(userTabNavEv);
+      expect(userTabNavEv.input.code).toContain("[harness tab guard");
+
+      const userTabCloseEv = {
+        tool: "execute",
+        sessionID: "ses_tg",
+        input: { code: 'return await tools.browse.tabs({ action: "close", tab: 100 });' },
+      };
+      await beforeHook(userTabCloseEv);
+      expect(userTabCloseEv.input.code).toContain("[harness tab guard");
+
       // Navigating unowned explicit tab 999999 MUST be held
       const unownedEv = {
         tool: "execute",
@@ -473,6 +493,23 @@ describe("secrets.mjs pre-execution vault read block and .env redaction", () => 
     const exEv = { tool: "execute", input: { code: 'return fs.readFileSync("/home/u/.config/opencode/free-models.env", "utf8");' } };
     expect(guardVaultRead(exEv)?.blocked).toBe(true);
     expect(exEv.input.code).toContain(VAULT_GUARD_TAG);
+
+    // Directory grep on ~/.omniroute or unfiltered ~/.config/opencode is blocked; safe include glob is allowed
+    expect(() => guardVaultRead({ tool: "grep", input: { path: "~/.omniroute", pattern: "sk-" } })).toThrow(VAULT_GUARD_TAG);
+    expect(() => guardVaultRead({ tool: "grep", input: { path: "~/.config/opencode", pattern: "API_KEY" } })).toThrow(VAULT_GUARD_TAG);
+    expect(guardVaultRead({ tool: "grep", input: { path: "~/.config/opencode", include: "*.json", pattern: "model" } })).toBeNull();
+
+    // Wildcard vault reads and /proc/*/environ dumps in shell are blocked pre-execution
+    for (const wildcardCmd of [
+      "cat ~/.config/opencode/*env*",
+      "cd ~/.config/opencode && cat *.env",
+      "cat ~/.local/share/opencode/auth*",
+      "strings /proc/self/environ",
+    ]) {
+      const wEv = { tool: "shell", input: { command: wildcardCmd } };
+      expect(guardVaultRead(wEv)?.blocked).toBe(true);
+      expect(wEv.input.command).toContain(VAULT_GUARD_TAG);
+    }
   });
 
   test("redactDotenvContent and scrubToolResultEvent redact project .env values while preserving keys, comments, and non-secrets", () => {
@@ -505,6 +542,31 @@ describe("secrets.mjs pre-execution vault read block and .env redaction", () => 
     const count = scrubToolResultEvent(afterEv, []);
     expect(count).toBe(3);
     expect(afterEv.result.content[0].text).not.toContain("sk_live_9876543210");
+
+    // Combined `cat .env .env.example` and Code Mode `execute` reading nested `apps/web/.env` must ALSO redact!
+    const mixedShellEv = {
+      tool: "shell",
+      input: { command: "cat .env .env.example" },
+      output: rawEnv,
+    };
+    expect(scrubToolResultEvent(mixedShellEv, [])).toBe(3);
+    expect(mixedShellEv.output).not.toContain("sk_live_9876543210");
+
+    const execDotenvEv = {
+      tool: "execute",
+      input: { code: 'return await tools.read({ filePath: "apps/web/.env" });' },
+      output: rawEnv,
+    };
+    expect(scrubToolResultEvent(execDotenvEv, [])).toBe(3);
+    expect(execDotenvEv.output).not.toContain("supersecretpw");
+
+    // SecretGuard discovers nested monorepo `apps/web/.env` secrets up to depth 2
+    const monoDir = mkDir("mono-dotenv", {
+      "apps/web/.env": "NEXTAUTH_SECRET=super-long-nested-monorepo-secret-xyz\n",
+    });
+    const sg = new SecretGuard([]);
+    const discovered = sg.secrets(monoDir).map(([val]) => val);
+    expect(discovered).toContain("super-long-nested-monorepo-secret-xyz");
   });
 });
 
@@ -571,6 +633,9 @@ describe("context-engine <64k context auto-suppression and OPENCODE_LEXICAL_ONLY
     const prevLex = process.env.OPENCODE_LEXICAL_ONLY;
     const prevNoSk = process.env.OPENCODE_NO_SKILL_ROUTER;
     const prevNoPb = process.env.OPENCODE_NO_PLAYBOOKS;
+    const prevKeep = process.env.OPENCODE_PRUNE_KEEP;
+    const prevChunk = process.env.OPENCODE_PRUNE_CHUNK;
+    const prevSilent = process.env.OPENCODE_SILENT_EVERY;
     process.env.OPENCODE_CONFIG_DIR = cfgDir;
     process.env.OPENCODE_LEXICAL_ONLY = "1";
     delete process.env.OPENCODE_NO_SKILL_ROUTER;
@@ -626,6 +691,28 @@ describe("context-engine <64k context auto-suppression and OPENCODE_LEXICAL_ONLY
       const highText = JSON.stringify(highEv.messages);
       expect(highText).toContain("DEMO_SKILL_BODY_CONTENT");
       expect(highText).toContain("PLAYBOOK_FIX_BUG_BODY");
+
+      // 4) Stale pre-migration desktop environment (1/1/6/6/7) is scrubbed automatically when free-models.env is migrated!
+      fs.writeFileSync(
+        path.join(cfgDir, "free-models.env"),
+        "# OPENCODE_NO_SKILL_ROUTER=1\n# OPENCODE_NO_PLAYBOOKS=1\n# OPENCODE_PRUNE_KEEP=10\n",
+      );
+      process.env.OPENCODE_NO_SKILL_ROUTER = "1";
+      process.env.OPENCODE_NO_PLAYBOOKS = "1";
+      process.env.OPENCODE_PRUNE_KEEP = "6";
+      process.env.OPENCODE_PRUNE_CHUNK = "6";
+      process.env.OPENCODE_SILENT_EVERY = "7";
+      _sharedForTest.delete(cfgDir);
+      await contextEngine.setup({
+        session: {
+          hook: (name, fn) => { if (name === "context") contextHook = fn; },
+          switchModel: async () => {},
+        },
+        tool: { hook: () => {} },
+      });
+      expect(process.env.OPENCODE_NO_SKILL_ROUTER).toBeUndefined();
+      expect(process.env.OPENCODE_NO_PLAYBOOKS).toBeUndefined();
+      expect(process.env.OPENCODE_PRUNE_KEEP).toBeUndefined();
     } finally {
       _sharedForTest.delete(cfgDir);
       if (prevCfg === undefined) delete process.env.OPENCODE_CONFIG_DIR;
@@ -636,6 +723,12 @@ describe("context-engine <64k context auto-suppression and OPENCODE_LEXICAL_ONLY
       else process.env.OPENCODE_NO_SKILL_ROUTER = prevNoSk;
       if (prevNoPb === undefined) delete process.env.OPENCODE_NO_PLAYBOOKS;
       else process.env.OPENCODE_NO_PLAYBOOKS = prevNoPb;
+      if (prevKeep === undefined) delete process.env.OPENCODE_PRUNE_KEEP;
+      else process.env.OPENCODE_PRUNE_KEEP = prevKeep;
+      if (prevChunk === undefined) delete process.env.OPENCODE_PRUNE_CHUNK;
+      else process.env.OPENCODE_PRUNE_CHUNK = prevChunk;
+      if (prevSilent === undefined) delete process.env.OPENCODE_SILENT_EVERY;
+      else process.env.OPENCODE_SILENT_EVERY = prevSilent;
     }
   });
 });
@@ -780,6 +873,100 @@ describe("Paid-First Everything routing, monotonic cooldowns, and retired model 
       expect(paidFallback("openai/gpt-6.3-astra", ladders, (m) => m === "openai/gpt-6.3-astra", policy, "build")).toBe(
         "opencode-go/kimi-k3.1-pro",
       );
+
+      // Even when ladders.paid.categories omits opencode-go/* (matching live ladders.json), goModels & goEconomy work!
+      const laddersNoGo = { paid: { categories: { build: ["openai/gpt-6.3-astra"] } } };
+      const policyWithEcon = { ...policy, goEconomy: ["opencode-go/hy4-flash"] };
+      expect(paidFallback("openai/gpt-6.3-astra", laddersNoGo, (m) => m === "openai/gpt-6.3-astra", policyWithEcon, "build")).toBe(
+        "opencode-go/kimi-k3.1-pro",
+      );
+      expect(paidFallback("", laddersNoGo, () => false, policyWithEcon, "quick")).toBe("opencode-go/hy4-flash");
+    } finally {
+      if (prevCfg === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+      else process.env.OPENCODE_CONFIG_DIR = prevCfg;
+    }
+  });
+
+  test("loadZenithConfig merges DEFAULT_EXCLUDED_MODELS with custom excludedModels and paid-first never hijacks explicit manual/swarm free overrides", async () => {
+    const dir = mkDir("paid-first-manual-pin", {
+      "zenith-config.json": {
+        version: 1,
+        routingProfile: "paid-first",
+        providers: ["opencode", "openrouter", "nvidia", "openai", "opencode-go"],
+        localModels: [],
+        nonFreeModels: [],
+        paidModels: ["openai/gpt-6.3-astra"],
+        goModels: ["opencode-go/kimi-k3.1-pro"],
+        paidActions: ["default", "subagent", "chore", "fallback"],
+        // Custom list missing openrouter/nvidia/nemotron-3-ultra-550b-a55b:free & step-5-preview
+        excludedModels: ["groq/allam-2-7b"],
+      },
+      "opencode.json": {
+        model: "openai/gpt-6.3-astra",
+        small_model: "opencode-go/kimi-k3.1-pro",
+      },
+      "ladders.json": {
+        categories: {
+          build: ["nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b", "opencode/muse-ember-1.1-free"],
+        },
+        paid: {
+          categories: {
+            build: ["openai/gpt-6.3-astra"],
+          },
+        },
+      },
+      ".cooldown_state.json": {},
+    });
+
+    const loaded = loadZenithConfig(path.join(dir, "zenith-config.json"));
+    expect(loaded.excludedModels).toContain("groq/allam-2-7b");
+    expect(allowed("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", "default", loaded)).toBe(false);
+    expect(allowed("nvidia/stepfun-ai/step-5-preview", "default", loaded)).toBe(false);
+
+    const prevCfg = process.env.OPENCODE_CONFIG_DIR;
+    process.env.OPENCODE_CONFIG_DIR = dir;
+    try {
+      const hooks = new Map();
+      const switched = [];
+      await autoFailoverPlugin.setup({
+        session: {
+          hook: (name, fn) => hooks.set(name, fn),
+          switchModel: async (x) => switched.push(x),
+          context: async () => [],
+        },
+      });
+      const resolveHook = hooks.get("experimental.model.resolve");
+      expect(typeof resolveHook).toBe("function");
+
+      // 1) User explicitly selects a free model (`-m nvidia/...` or UI picker) while opencode.json default is paid `openai/gpt-6.3-astra`:
+      //    MUST NOT be hijacked to `openai/gpt-6.3-astra`!
+      const manualFreeEv = {
+        sessionID: "ses_manual_free",
+        kind: "primary",
+        agent: "build",
+        step: 1,
+        model: { providerID: "nvidia", id: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+      };
+      await resolveHook(manualFreeEv);
+      expect(switched).toHaveLength(0);
+      expect(manualFreeEv.model).toEqual({ providerID: "nvidia", id: "nvidia/nemotron-3.5-super-vl-120b-a12b" });
+
+      // 2) When opencode.json default itself was temporarily rotated to free `nvidia/...` while paid routes cooled,
+      //    and paid routes are now healthy again, step 1 DOES promote the config-default session back to paid!
+      fs.writeFileSync(
+        path.join(dir, "opencode.json"),
+        JSON.stringify({ model: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b" }),
+      );
+      const recoveredEv = {
+        sessionID: "ses_recovered_default",
+        kind: "primary",
+        agent: "build",
+        step: 1,
+        model: { providerID: "nvidia", id: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+      };
+      await resolveHook(recoveredEv);
+      expect(switched).toHaveLength(1);
+      expect(switched[0].model).toEqual({ providerID: "openai", id: "gpt-6.3-astra" });
     } finally {
       if (prevCfg === undefined) delete process.env.OPENCODE_CONFIG_DIR;
       else process.env.OPENCODE_CONFIG_DIR = prevCfg;

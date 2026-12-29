@@ -107,10 +107,10 @@ export function loadZenithConfig(filename = path.join(configDir(), "zenith-confi
       return {
         strongModels: [],
         weakModels: [],
-        excludedModels: [...DEFAULT_EXCLUDED_MODELS],
         goModels: [],
         goEconomy: [],
         ...cfg,
+        excludedModels: [...new Set([...DEFAULT_EXCLUDED_MODELS, ...(cfg.excludedModels ?? [])])],
         nonFreeModels: [...new Set([...(cfg.nonFreeModels ?? []), ...meteredModels(filename)])],
       };
     }
