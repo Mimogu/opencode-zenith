@@ -247,7 +247,7 @@ if [ -z "$OC_VER" ] || [ "${OC_MAJOR:-0}" -lt 2 ]; then
   fi
 else
   # Zenith is tested on this OpenCode version; older 2.x installs are brought up to it
-  OC_TESTED="2.6.7"
+  OC_TESTED="2.7.0"
   if [ "$OC_VER" != "$OC_TESTED" ] && [ "$(printf '%s\n%s\n' "$OC_VER" "$OC_TESTED" | sort -V | head -n 1)" = "$OC_VER" ]; then
     OC_PATH="$(readlink -f "$(command -v opencode)" 2>/dev/null || command -v opencode)"
     if [[ "$OC_PATH" == /usr/* || "$OC_PATH" == /opt/* ]]; then

@@ -578,7 +578,7 @@ def browse_connected(wait: float = 0.0) -> tuple[bool, str]:
 def not_connected_msg(b: dict, note: str) -> str:
     return (f"NOT READY: {b['name']} was started, but the `browse` tools cannot drive it: {note} "
             "Do not retry or open other browsers: tell the user (the extension's browser must be open with "
-            "the extension on), or use webfetch for a plain page.")
+            "the extension on), or use Code Mode `fetch()` (webfetch permission) for a plain page.")
 
 def describe_ready(b: dict) -> str:
     if b["engine"] == "gecko":
@@ -750,7 +750,7 @@ def main() -> int:
     tools = MCP.get(b["engine"])
     if cmd in ("start", "restart") and tools and not mcp_configured(tools):
         print(f"{b['name']} cannot be driven here: its automation tools (`{tools}` MCP) are not configured, so starting it would only open a window. "
-              "Use a Chrome-family browser with the OpenCode Browse extension (`browse` tools), or webfetch for a plain page.")
+              "Use a Chrome-family browser with the OpenCode Browse extension (`browse` tools), or Code Mode `fetch()` (webfetch permission) for a plain page.")
         return 6
     s = state(b)
     if cmd == "status":

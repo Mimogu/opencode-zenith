@@ -3,7 +3,7 @@
 // `security-reviewer`, `database-reviewer`, `architect`, `docs-lookup`, `comment-sicko`,
 // `thermo-review`, `thermo-quality-review`, and any custom agent with `edit: deny`).
 //
-// Enforces read-only execution across all three OpenCode v2.6.7 tool channels:
+// Enforces read-only execution across all three OpenCode v2.7.0+ tool channels:
 //   1. Direct & Code-Mode-inner (`codemode: true`) file mutation tools (`hashline_edit`, `edit`, `write`, `patch`, `multiedit`, `apply_patch`).
 //   2. Code Mode `execute` scripts invoking mutating `tools[...]` or `fs.*`/`Bun.write` APIs.
 //   3. Shell/bash commands with output redirections (`>`, `>>`, `>|`, `&>`, `<>`), in-place editors
@@ -1267,10 +1267,16 @@ function stripJsComments(code) {
 const EXECUTE_MUTATING_TOOL_RE = /\btools\s*(?:\?\.)?\s*(?:\[\s*["'`](hashline_edit|edit|write|patch|multiedit|apply_patch|create_file|delete_file|notebook_edit)["'`]\s*\]|\.\s*(hashline_edit|edit|write|patch|multiedit|apply_patch|create_file|delete_file|notebook_edit)\b)/;
 const EXECUTE_DESTRUCTURE_TOOL_RE = /\{\s*[^}]*\b(hashline_edit|edit|write|patch|multiedit|apply_patch)\b[^}]*\}\s*=\s*tools\b/;
 const EXECUTE_SHELL_TOOL_RE = /\btools\s*(?:\?\.)?\s*(?:\[\s*["'`](shell|bash)["'`]\s*\]|\.\s*(shell|bash))\s*\(\s*\{([\s\S]*?)\}\s*\)/g;
+const EXECUTE_OPENCODE_API_MUTATION_RE = /\bfetch\s*\(\s*["'`]opencode:\/\/[^"'`]*["'`]\s*,\s*\{[\s\S]{0,400}?\bmethod\s*:\s*["'`](POST|PUT|PATCH|DELETE)["'`]/i;
 
 export function detectExecuteViolation(code) {
   const cleaned = stripJsComments(code);
   if (!cleaned.trim()) return null;
+
+  const apiMutMatch = EXECUTE_OPENCODE_API_MUTATION_RE.exec(cleaned);
+  if (apiMutMatch) {
+    return `Code Mode mutating opencode_api request (${apiMutMatch[1].toUpperCase()} opencode://...)`;
+  }
 
   const toolMatch = EXECUTE_MUTATING_TOOL_RE.exec(cleaned) || EXECUTE_DESTRUCTURE_TOOL_RE.exec(cleaned);
   if (toolMatch) {

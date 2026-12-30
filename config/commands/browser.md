@@ -9,7 +9,7 @@ Inspect or automate web pages safely with minimal overhead and strict approval g
 
 ## Tool Escalation Ladder (Lightest First)
 
-1. **Static Lookup / Docs / JSON**: Use native `websearch` and `webfetch` first — do NOT spin up a browser when a direct fetch answers the question.
+1. **Static Lookup / Docs / JSON**: Use native `websearch` and Code Mode `fetch()` (gated by the `webfetch` permission; standalone `webfetch` on `2.6.x`) first — do NOT spin up a browser when a direct fetch answers the question.
 2. **Interactive Web Apps / Visual Inspection / Signed-In Sessions**:
    - Use Code Mode `browser` / `browse` / `rune` tools directly, or delegate to the `browser` subagent via `task`.
    - Before touching a connected personal browser (`browse`), call `tools.browse.status()` to confirm the connected browser; never switch, stop, or restart browsers without explicit permission.

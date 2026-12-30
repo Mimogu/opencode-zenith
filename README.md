@@ -4,7 +4,7 @@
 
 **A self-healing, cache-locked, memory-powered engineering harness for [OpenCode](https://opencode.ai) — built to get frontier results without burning your quota.**
 
-[![OpenCode](https://img.shields.io/badge/OpenCode-%E2%89%A5%202.6.7-0ea5e9?style=for-the-badge)](https://opencode.ai)
+[![OpenCode](https://img.shields.io/badge/OpenCode-%E2%89%A5%202.7.0-0ea5e9?style=for-the-badge)](https://opencode.ai)
 [![Tests](https://img.shields.io/badge/Tests-733%20Passing%20(Bun%20%2B%20Node%20%2B%20Python)-22c55e?style=for-the-badge)](#-reference-hub-click-to-expand)
 [![Skills](https://img.shields.io/badge/Skills-290%2B%20Vault-8b5cf6?style=for-the-badge)](docs/skills-catalog.md)
 [![Memory](https://img.shields.io/badge/Memory-Obsidian%20Graph-a855f7?style=for-the-badge)](docs/GUIDE.md#1-obsidian-brain-graph-memory-guide)
@@ -27,7 +27,7 @@ Instead of cramming everything into one giant prompt, Zenith wraps OpenCode in *
 flowchart TB
     User["👤 You (OpenCode Desktop / CLI)"] --> L1
 
-    subgraph L1["Layer 1 · OpenCode v2.6.7+ Kernel"]
+    subgraph L1["Layer 1 · OpenCode v2.7.0+ Kernel"]
         Core["Native V2 Hooks · Code Mode MCP · Compaction · Tool Execution"]
     end
 
@@ -78,7 +78,7 @@ flowchart TB
 ## ⚡ 60-Second Quick Start
 
 > [!IMPORTANT]
-> Requires **OpenCode `2.6.7+`**. First-time setup installs dependencies and downloads OpenCode/OmniRoute (10–30 min depending on connection). If interrupted, just re-run `./install.sh` — it resumes cleanly.
+> Requires **OpenCode `2.7.0+`** (compatible with `2.6.7+`; in `v2.7.0`, standalone `webfetch` moved into Code Mode `fetch()` and `opencode_api` gates `fetch("opencode:///api/...")`). First-time setup installs dependencies and downloads OpenCode/OmniRoute (10–30 min depending on connection). If interrupted, just re-run `./install.sh` — it resumes cleanly.
 
 ### 3-Step Install (Linux & Windows)
 
@@ -352,7 +352,7 @@ Browse the full per-skill reference in the **[Complete Skills Catalog](docs/skil
 <summary><b>🌐 Browser Remote Control & Extension Setup</b></summary>
 
 Zenith routes web tasks cleanly (see [config/CONNECTORS.md](config/CONNECTORS.md)):
-- **Discovery / Reading:** Native `websearch` & `webfetch`, plus Exa MCP for batch reads and Context7 (`@docs-lookup`) for library docs.
+- **Discovery / Reading:** Native `websearch` & Code Mode `fetch()` (gated by `webfetch`; standalone `webfetch` on `2.6.x`), plus Exa MCP for batch reads and Context7 (`@docs-lookup`) for library docs.
 - **Interactive / Signed-In Sites:** Drives your real Chromium browser via `browse` MCP with `tab-guard` and `approval-gate` protection.
 
 **One-time extension setup (Chrome, Brave, Edge, Opera, Vivaldi, Arc):**

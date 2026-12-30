@@ -484,7 +484,7 @@ if (-not $oc -or ($oc.Version.Major -lt 2)) {
 if (-not $oc) { Fail 'OpenCode is not on PATH after installing. Open a new window and run install.bat again.' }
 
 # Zenith is tested on this OpenCode version; an older 2.x install is updated (a warning if that fails)
-$OcTested = [version]'2.6.7'
+$OcTested = [version]'2.7.0'
 if ($oc.Version.Major -ge 2 -and $oc.Version -lt $OcTested) {
     Info "Updating OpenCode $($oc.Version) -> latest (Zenith is tested on $OcTested) ..."
     if (Have 'winget') {

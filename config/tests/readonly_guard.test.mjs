@@ -158,6 +158,8 @@ describe("programmatic tool & Code Mode protection for read-only agents", () => 
       `await tools.bash({ command: "sed -i 's/a/b/' victim.txt" });`,
       `fs.writeFileSync("pwn.txt", "x");`,
       `await Bun.write("pwn.txt", "x");`,
+      `await fetch("opencode:///api/session", { method: "POST", body: "{}" });`,
+      `await fetch("opencode:///api/session/s1", { method: "delete" });`,
     ];
 
     for (const code of blockedScripts) {
@@ -171,6 +173,8 @@ describe("programmatic tool & Code Mode protection for read-only agents", () => 
       `// Do not call tools["hashline_edit"] here\nconst out = await tools["hashline_read"]({ file_path: "src/app.js" });\nreturn out;`,
       `const res = await tools.rlm_analyze({ code: "print(1 + 1)" }); return res;`,
       `return await tools["shell"]({ command: "git status && rg 'foo > bar' src/ 2>/dev/null" });`,
+      `return await fetch("opencode:///api/session", { method: "GET" });`,
+      `return await fetch("https://example.com/api", { method: "POST", body: "{}" });`,
     ];
     for (const code of allowedScripts) {
       expect(detectExecuteViolation(code)).toBeNull();

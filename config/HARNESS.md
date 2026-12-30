@@ -8,7 +8,7 @@ Technical reference for working on `~/.config/opencode` itself. Not auto-loaded 
 
 OpenCode Zenith separates responsibilities across three layers:
 
-1. **Layer 1 — OpenCode v2.6.7+ Kernel:** Native V2 hooks (`experimental.step`, `experimental.idle`, `session.execution.failed`, `compaction`), Code Mode MCP, and tool execution.
+1. **Layer 1 — OpenCode v2.7.0+ Kernel:** Native V2 hooks (`experimental.step`, `experimental.idle`, `session.execution.failed`, `compaction`), Code Mode MCP (`fetch()` + `opencode_api`), and tool execution.
 2. **Layer 2 — In-Process Micro-Harness (`plugins/`):** 12 plugins (`context-engine`, `hashline-edit`, `readonly-guard`, `auto-failover`, `verify-claims`, `undo-guard`, `approval-gate`, `tab-guard`, `subagent-dedupe`, `godot-headless.js`, `graphify.js`, `rtk.ts`) handling KV-cache prefix locking, 2-tier body-aware skill routing, procedural guardrails (`lessons.mjs`), tail-recitation progress, adaptive effort + learned parameter sanitization, `<2 ms` post-edit sensing, `LINE#HASH` edits, programmatic read-only agent sandboxing, protocol-agnostic SSE stream watchdogs, and zero-key safe dynamic failover.
 3. **Layer 3 — Out-of-Process Macro-Harness & Sleep-Time Daemons (`scripts/`, `systemd/`):** Fresh-context outer loops (`zenith-loop`), parallel `git worktree` tournaments (`zenith-race`), parallel multi-worker swarms & deep research (`zenith-swarm`, `/swarm`, `/deep-research`), weekly offline GEPA evolution + mutation testing (`zenith-evolve`), 6-hour sleep-time Obsidian memory consolidation (`zenith-dream`), daily model benchmarking (`model_lab.py`), dynamic capability-aware health & latency probing (`sentinel.py`), and on-demand lifecycle management (`opencode-stack-watch.service`).
 
@@ -560,3 +560,10 @@ Measured after the pass: **733 passing tests** (`443` Bun across 35 suites + `35
   - `verify-claims` uses a verdict-first compact JSON rubric so free/reasoning reviewer models never truncate before emitting a verdict.
   - `zenith_swarm.py` enforces `--max-per-provider` concurrency throttling, skips synthesis when zero workers succeed, and protects existing non-empty `research --out` files via `.swarm-<id>` sidecar redirection unless **`--force`** (or `--overwrite`) is passed.
   - `oc-status.py` (`probe_omniroute`) raises the OmniRoute `/v1/models` probe timeout from `2s` to `5.5s` and falls back on timeout only (never on `ECONNREFUSED` or `HTTP 401`/`403`) to authenticated lightweight `/api/health`, `/health`, and one `/v1/models` retry so CPU load or reverse-proxied gateways never trigger false `OmniRoute: UNREACHABLE` reports.
+
+### OpenCode v2.7.0 Upgrade & Compatibility (2026-12-30)
+
+- **Tested baseline bumped `2.6.7` → `2.7.0`** in `install.sh` (`OC_TESTED="2.7.0"`), `windows/install.ps1` (`$OcTested = [version]'2.7.0'`), `windows/README.txt`, `README.md`, and `HARNESS.md`.
+- **Code Mode `fetch()` replaces standalone `webfetch`:** Updated `CONNECTORS.md`, `agents/browser.md`, `commands/browser.md`, `docs/FULL_DIRECTIVE.md`, `bin/browser-ctl`, `plugins/context-engine/browsers.mjs`, and `plugins/context-engine/toolhints.mjs` (matching `execute` fetch/HTTP failures in addition to standalone `webfetch` on `2.6.x`; still gated by the `webfetch` permission).
+- **New `opencode_api` permission guard (`plugins/readonly-guard/index.js`):** Blocks mutating `POST`/`PUT`/`PATCH`/`DELETE` `fetch("opencode:///api/...")` requests inside Code Mode `execute` for read-only agents while keeping `GET` inspections and non-`opencode://` requests allowed (covered in `tests/readonly_guard.test.mjs`).
+- **Windows & Linux `v2.7.0` runtime check:** Previously verified on live Windows 10 Pro (`10.0.19045.0`, OpenCode `v2.7.0`, `127/127` plugins active, `51` commands, `29` agents, `8` core skills) and updated locally on Linux (`opencode-desktop-bin 2.7.0-1`).

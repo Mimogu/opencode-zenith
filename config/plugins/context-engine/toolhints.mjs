@@ -46,14 +46,14 @@ const RULES = [
     // a real 429 from a search call (not search results that merely mention rate limits)
     when: (name, text) => /\bHTTP 429\b|rate[- ]limited \(|Too Many Requests|"(?:status|code)":\s*429\b/i.test(text)
       && (/search/i.test(name) || (name === "execute" && text.length < 3000 && /search|exa/i.test(text))),
-    hint: "Rate limited. Use `webfetch` for known URLs if permitted. Avoid repeating the limited request; native `websearch` may also use Exa. " + browserSheet("exa"),
+    hint: "Rate limited. Read known URLs directly via Code Mode `fetch()` (or `webfetch` on OpenCode 2.6.x) if permitted. Avoid repeating the limited request; native `websearch` may also use Exa. " + browserSheet("exa"),
   },
   {
-    when: (name, text) => /webfetch|fetch/i.test(name) && BOT_WALL.test(text) && /\b(403|429|503)\b|Just a moment|Robot Check|captcha|timed out|Transport error/i.test(text),
+    when: (name, text) => (/webfetch|fetch/i.test(name) || (name === "execute" && /\b(?:fetch|webfetch|HTTP|status)\b/i.test(text))) && BOT_WALL.test(text) && /\b(403|429|503)\b|Just a moment|Robot Check|captcha|timed out|Transport error/i.test(text),
     hint: "The page is unverified. Read the title, price and stock only from a loaded page. " + browserSheet("browser"),
   },
   {
-    when: (name, text) => /webfetch|fetch/i.test(name) && /\b(500|502|503|504)\b|timed out|Transport error|ECONNRESET|ETIMEDOUT/i.test(text),
+    when: (name, text) => (/webfetch|fetch/i.test(name) || (name === "execute" && /\b(?:fetch|webfetch|Transport error|non 2xx status code)\b/i.test(text))) && /\b(500|502|503|504)\b|timed out|Transport error|ECONNRESET|ETIMEDOUT/i.test(text),
     hint: "Retry once. If still inaccessible, report the failure without claiming page contents. " + browserSheet("browser"),
   },
   {

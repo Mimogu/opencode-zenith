@@ -30,7 +30,7 @@ const SHEETS = {
   browser: 'For interactive pages use native `browser` tools only when available. Check the live tool list and `search({ namespace: "browser" })` for Code Mode tools. The `browser` subagent requires authorized delegation. Use `browse` for a connected personal browser and `rune` for Rune UI. Respect explicit choices; never switch without permission.',
   browse: "Discover browse signatures in Code Mode with `search({ namespace: \"browse\" })`; use only returned paths/signatures. Confirm the requested browser is connected, work in a new tab and close only that tab.",
   rune: "Discover rune browser signatures in Code Mode with `search({ namespace: \"rune\", query: \"browser\" })`; use only returned paths/signatures and the tab the user selected.",
-  exa: "Use Exa only for advanced search or batch reads: discover signatures with `search({ namespace: \"exa\" })` (`web_search_exa`, then `web_fetch_exa`). Native websearch/webfetch stay first.",
+  exa: "Use Exa only for advanced search or batch reads: discover signatures with `search({ namespace: \"exa\" })` (`web_search_exa`, then `web_fetch_exa`). Native websearch and Code Mode `fetch()` (or `webfetch` on 2.6.x) stay first.",
 };
 export function browserSheet(server) { return Object.hasOwn(SHEETS, server) ? SHEETS[server] : ""; }
 export const browserServers = () => Object.keys(SHEETS);

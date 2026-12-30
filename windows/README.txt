@@ -43,7 +43,7 @@ How to install
 Upgrading
 ---------
 Run install.bat again from the latest extracted release. Setup backs up
-the existing configuration and checks for OpenCode 2.6.7 or newer.
+the existing configuration and checks for OpenCode 2.7.0 or newer.
 Your keys (free-models.env), zenith-config.json, memory-vault and memory
 database are never overwritten; your own opencode.json providers, models,
 MCP servers and default model are kept. Providers whose keys are set are
