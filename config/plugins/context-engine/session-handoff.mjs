@@ -15,6 +15,34 @@ async function retryOnce(send) {
   }
 }
 
+const creating = new Map();
+
+async function findTarget(session, sessionID) {
+  try {
+    const result = await session.get({ sessionID });
+    if (result?.error) throw result.error;
+    return result && Object.hasOwn(result, "data") ? result.data : result;
+  } catch (error) {
+    if (Number(error?.status ?? error?.statusCode) === 404 || error?.name === "SessionNotFoundError") return null;
+    throw error;
+  }
+}
+
+async function getOrCreate(session, request) {
+  const existing = await findTarget(session, request.id);
+  if (existing) return existing;
+  try {
+    const result = await session.create(request);
+    if (result?.error) throw result.error;
+    return result?.data ?? result;
+  } catch (error) {
+    const status = Number(error?.status ?? error?.statusCode);
+    if (error?.name === "AbortError" || (status >= 400 && status < 500 && ![408,409].includes(status))) throw error;
+    // A lost reply may hide a successful write. Read back; never replay create.
+    return findTarget(session, request.id);
+  }
+}
+
 // The source turn survives reloads; regenerated YAML timestamps do not.
 export class SessionHandoffCoordinator {
   constructor(api) {
@@ -62,15 +90,16 @@ export class SessionHandoffCoordinator {
     if (source?.parentID || source?.location?.directory !== workDir) return null;
     const suffix = label => createHash("sha256").update(label + key).digest("hex").slice(0, 25);
     const sessionID = `ses_${suffix("target")}`;
-    const metadata = { zenithHandoffFrom: sourceSessionID };
-    const created = await retryOnce(() => session.create({
-      id: sessionID, location: { directory: workDir }, metadata,
-      title: `Zenith handoff · ${sourceSessionID.slice(-8)}`,
-      ...(source.agent && { agent: source.agent }),
-      ...(source.model && { model: source.model }),
-      ...(source.permissions && { permissions: source.permissions }),
-    }));
-    const target = created?.data ?? created;
+    if (!creating.has(sessionID)) {
+      creating.set(sessionID, getOrCreate(session, {
+        id: sessionID, location: { directory: workDir }, metadata: { zenithHandoffFrom: sourceSessionID },
+        title: `Zenith handoff · ${sourceSessionID.slice(-8)}`,
+        ...(source.agent && { agent: source.agent }),
+        ...(source.model && { model: source.model }),
+        ...(source.permissions && { permissions: source.permissions }),
+      }).finally(() => creating.delete(sessionID)));
+    }
+    const target = await creating.get(sessionID);
     if (target?.id !== sessionID || target.parentID || target.location?.directory !== workDir ||
         target.metadata?.zenithHandoffFrom !== sourceSessionID) return null;
     // Pin the scrubbed snapshot: latest.yaml and the source file may both change.

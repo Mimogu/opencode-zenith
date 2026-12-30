@@ -5,10 +5,33 @@ import { buildHandoffV2 } from "../plugins/context-engine/handoff.mjs";
 const input = { sourceSessionID:"ses_original", workDir:process.cwd(), turn:"u1",
   handoffPath:"/test/session.yaml", yaml:"timestamp: today\nlast_user_goal: fix tests\n" };
 
+const source = {location:{directory:input.workDir}};
+const getSource = async ({sessionID}) => sessionID === input.sourceSessionID ? source : null;
+
+test("lost create response and reload reuse one session and one link", async () => {
+  let target, creates = 0;
+  const session = {
+    get: async q => {
+      const existing = await getSource(q) ?? target;
+      if (!existing) throw Object.assign(Error("Session not found"), {name:"SessionNotFoundError"});
+      return existing;
+    },
+    create: async x => { creates++; target = x; throw Error("response lost"); },
+    synthetic: async () => {},
+  };
+  const run = () => new SessionHandoffCoordinator({session}).create(input);
+  const [a,b] = await Promise.all([run(), run()]);
+  const again = await run();
+  expect(creates).toBe(1);
+  expect(a.link).toBe(`opencode://session/${target.id}`);
+  expect(b.link).toBe(a.link);
+  expect(again.link).toBe(a.link);
+});
+
 test("same turn survives concurrency, timestamp changes and reload without duplicate IDs", async () => {
   const calls = [];
   const api = {session:{
-    get:async () => ({location:{directory:input.workDir}}),
+    get:async q => await getSource(q) ?? calls.find(x=>x.id===q.sessionID) ?? null,
     create:async x => {calls.push(x);return {data:x}},
     synthetic:async x => calls.push(x)
   }};
@@ -23,7 +46,7 @@ test("same turn survives concurrency, timestamp changes and reload without dupli
   const next = new SessionHandoffCoordinator(api);
   await next.create({...input,yaml:input.yaml.replace("today","tomorrow")});
   await next.onIdle(input.sourceSessionID);
-  expect(calls.slice(3).map(x=>x.id)).toEqual(calls.slice(0,3).map(x=>x.id));
+  expect(calls.slice(3).map(x=>x.id)).toEqual(calls.slice(1,3).map(x=>x.id));
   expect(new Set(calls.map(x=>x.id)).size).toBe(3);
   expect((await c.create({...input,turn:"u2"})).link).not.toBe(a.link);
 });
@@ -34,7 +57,7 @@ test("children, missing APIs and failed writes never advertise a target", async 
     synthetic:async()=>{throw Error("offline")}};
   expect(await new SessionHandoffCoordinator({session}).create(input)).toBeNull();
   expect(count).toBe(0);
-  session.get = async()=>({location:{directory:input.workDir}});
+  session.get = getSource;
   expect(await new SessionHandoffCoordinator({session}).create(input)).toBeNull();
   expect(count).toBe(1);
   expect(await new SessionHandoffCoordinator({}).create(input)).toBeNull();
@@ -44,7 +67,8 @@ test("failed delivery is not cached; concurrent retries share one target and not
   let online = false, attempts = 0;
   const writes = [];
   const c = new SessionHandoffCoordinator({session:{
-    get: async () => {
+    get: async q => {
+      if (q.sessionID !== input.sourceSessionID) return null;
       attempts++;
       if (!online) throw Error("offline");
       return {location:{directory:input.workDir}};
@@ -68,7 +92,7 @@ test("a failed snapshot write retries the same message without recreating the se
   let created = 0;
   const writes = [];
   const c = new SessionHandoffCoordinator({session:{
-    get: async () => ({location:{directory:input.workDir}}),
+    get: getSource,
     create: async x => { created++; return x; },
     synthetic: async x => {
       writes.push(x);
@@ -97,7 +121,7 @@ test("cancellations and explicit refusals never trigger automatic retries", asyn
 test("an API error result cannot advertise an unseeded target", async () => {
   let writes = 0;
   const c = new SessionHandoffCoordinator({session:{
-    get: async () => ({location:{directory:input.workDir}}),
+    get: getSource,
     create: async x => x,
     synthetic: async () => { writes++; return {error:{status:403}}; },
   }});

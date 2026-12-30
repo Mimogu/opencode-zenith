@@ -113,6 +113,18 @@ describe("strong-model.mjs: double-prefix fix, dynamic strong pool, and cached r
 
   test("strongModel picks omniroute-prefixed reviewer-ranking entries without dropping them or requiring omni-code", () => {
     const dir = mkTmp("sm-double-prefix-");
+    // Compare ranking order without importing the user's measured session latencies.
+    const previous = process.env.OPENCODE_DB_PATH;
+    process.env.OPENCODE_DB_PATH = path.join(dir, "empty.db");
+    try {
+      checkReviewerOrder(dir);
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_DB_PATH;
+      else process.env.OPENCODE_DB_PATH = previous;
+    }
+  });
+
+  function checkReviewerOrder(dir) {
     fs.mkdirSync(path.join(dir, "state"), { recursive: true });
     fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify({
       providers: {
@@ -157,7 +169,7 @@ describe("strong-model.mjs: double-prefix fix, dynamic strong pool, and cached r
     // PROXY_COMBO_ROUTE guard remains intact
     expect(isStrong("omniroute/omni-code")).toBe(false);
     expect(isStrong("omniroute/omni-review")).toBe(false);
-  });
+  }
 
   test("strongModel & standbyModels resolve dynamically from ladders.json (paid + build/review >= 80) and zenith-config.json without hardcoded standby", () => {
     const dir = mkTmp("sm-dynamic-");

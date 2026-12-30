@@ -472,7 +472,9 @@ test("context-engine integration: measured tokens (fast-path without RPC), compa
       event: { async *subscribe() { yield await new Promise(resolve => {sendIdle = resolve}); } },
       session: {
         hook: async (name, fn) => { hooks[name] = fn; },
-        get: async () => ({ location: {directory: workDir} }),
+        get: async ({sessionID}) => sessionID === sid
+          ? { location: {directory: workDir} }
+          : created.find(target => target.id === sessionID) ?? null,
         create: async input => { created.push(input); return input; },
         synthetic: async input => notices.push(input),
         context: async () => {
