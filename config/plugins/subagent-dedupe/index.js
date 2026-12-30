@@ -125,8 +125,11 @@ export function routeChild(e, cfg = loadZenithConfig()) {
   const now = Date.now();
   const capped = opencodeFreeCapped({ now, configDir: root, state: cooldown, policy: cfg });
   const goOut = goMeterExhausted(now, path.join(root, "state/subscription.json"));
+  const freeQuick = category === "quick" && cfg.routingProfile === "paid-first" && !cfg.paidActions?.includes("chore");
+  const free = { ...cfg, routingProfile: "free-only", paidActions: [] };
   const eligible = (m) => {
-    const actionOk = allowed(m, "subagent", cfg) || (category === "quick" && allowed(m, "chore", cfg));
+    const actionOk = freeQuick ? allowed(m, "subagent", free)
+      : allowed(m, "subagent", cfg) || (category === "quick" && allowed(m, "chore", cfg));
     if (!actionOk || (capped && isOpencodeFreeModel(m)) ||
         (goOut && m.startsWith("opencode-go/"))) return false;
     const base = m.split("#")[0];
@@ -134,7 +137,7 @@ export function routeChild(e, cfg = loadZenithConfig()) {
     return !isVisionAgent || isVisionModel(m, root);
   };
   const requestedOrPinned = e.input.model || configuredAgentModel(agentName);
-  const paidFirst = cfg.routingProfile === "paid-first";
+  const paidFirst = cfg.routingProfile === "paid-first" && !freeQuick;
   if (!paidFirst && eligible(requestedOrPinned)) return null;
   if (paidFirst && requestedOrPinned && isPaidModel(requestedOrPinned, cfg) && eligible(requestedOrPinned)) {
     return null;
@@ -182,7 +185,6 @@ export function routeChild(e, cfg = loadZenithConfig()) {
 
   const candidates = [...new Set([...(cfg.localModels || []), ...baseChain, ...(cfg.paidModels || [])])];
 
-  const free = { ...cfg, routingProfile: "free-only", paidActions: [] };
   const choice = candidates.find((m) => eligible(m) && allowed(m, "subagent", free)) ?? candidates.find(eligible);
   if (!choice) {
     return isVisionAgent

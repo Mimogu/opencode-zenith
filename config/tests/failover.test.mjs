@@ -133,23 +133,32 @@ test("model unavailable 404 keeps 6h cooldown without recordFailure overwrite an
   const src = (await import("fs")).readFileSync(new URL("../plugins/auto-failover/index.js", import.meta.url), "utf-8");
   expect(src).toMatch(/!isFreeCap && !isMissingKey && !isModelUnavailable/);
   expect(src).toMatch(/in-flight retry stuck on/);
-  expect(src).toMatch(/strongModel\(currentModel,\s*\{\s*avoidCooling:\s*true\s*\}\)/);
+  expect(src).toMatch(/strongModel\(currentModel,\s*\{\s*avoidCooling:\s*true,\s*freeOnly:\s*true\s*\}\)/);
 });
 
 test("standbyModels falls back to declared NVIDIA models when reviewer-ranking has no nvidia rows", async () => {
   const { standbyModels, strongModel } = await import("../plugins/context-engine/strong-model.mjs");
-  const st = standbyModels();
-  expect(st.length).toBeGreaterThan(0);
-  expect(st.every((m) => m.startsWith("nvidia/"))).toBe(true);
-  // when all primary omniroute strong routes are cooling, strongModel picks a standby NVIDIA route
-  const cool = new Set([
-    "omniroute/omni-code",
-    "omniroute/antigravity/claude-sonnet-4-6",
-    "omniroute/antigravity/claude-opus-4-6-thinking",
-    "omniroute/agy/claude-sonnet-4-6",
-  ]);
-  const pick = strongModel("omniroute/omni-code", { avoidCooling: true, cool });
-  expect(pick).toMatch(/^nvidia\//);
+  const fs = await import("node:fs");
+  const dir = fs.mkdtempSync(`${(await import("node:os")).tmpdir()}/standby-`);
+  const standby = "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b";
+  const primary = "omniroute/omni-review";
+  try {
+    fs.mkdirSync(`${dir}/state`);
+    const write = (name, data) => fs.writeFileSync(`${dir}/${name}.json`, JSON.stringify(data));
+    write("zenith-config", { version: 1, routingProfile: "paid-first", providers: ["omniroute", "nvidia"],
+      localModels: [], paidModels: [], paidActions: ["fallback"] });
+    write("opencode", { providers: { omniroute: { models: { "omni-review": {} } },
+      nvidia: { models: { "nvidia/nemotron-3.5-super-vl-120b-a12b": {} } } } });
+    write("state/reviewer-ranking", { ranking: [{ model: primary, score: 0.9 }] });
+    write("ladders", { paid: { categories: { build: ["cloudflare-ai-gateway/anthropic/claude-opus-5.6"] } } });
+    expect(standbyModels(dir)).toEqual([standby]);
+    const opts = { configDir: dir, avoidCooling: true, cool: new Set([primary]) };
+    expect(strongModel("omniroute/omni-code", opts)).toBe(standby);
+    opts.cool.add(standby);
+    expect(strongModel("omniroute/omni-code", opts)).toBeNull();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("explicit safety rejection stops retry and idle recovery even inside HTTP 200", async () => {
@@ -987,6 +996,8 @@ test("smart strong-model retry & capped-free protection: attempt 1 retries Gemin
       },
       paid: { categories: { build: ["google-ai-plan/gemini-4-neon"] } },
     }));
+    // Keep the installed NVIDIA standby pool out of this ladder-only fixture.
+    fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify({ providers: {} }));
     // Active OpenCode Go subscription in state/subscription.json marks opencode/*-free capped
     const now = Date.now();
     fs.writeFileSync(path.join(dir, "state", "subscription.json"), JSON.stringify({

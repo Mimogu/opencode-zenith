@@ -564,7 +564,18 @@ def apply(effective: dict[str, str], ladders: dict, cfg: dict, st: State, now: f
     need_small = bool(desired_quick and "small_model" in cfg and cfg.get("small_model") != desired_quick)
     need_title = bool(desired_quick and isinstance(title_agent, dict) and "model" in title_agent
                       and title_agent.get("model") != desired_quick)
-    need_sync = need_model or need_small or need_title
+    compaction = (cfg.get("agents") or {}).get("compaction") if isinstance(cfg.get("agents"), dict) else None
+    desired_compaction = (
+        oclib.desired_category_lead("explore", rotated, policy, ledger, now_s, action="chore", slow_models=slow_now)
+        if isinstance(compaction, dict) and "model" in compaction else None
+    )
+    need_compaction = bool(desired_compaction and isinstance(compaction, dict)
+                           and compaction.get("model") != desired_compaction)
+    quick_agent = (cfg.get("agents") or {}).get("quick") if isinstance(cfg.get("agents"), dict) else None
+    need_quick = (paid_first and "chore" not in policy.get("paidActions", []) and bool(desired_quick)
+                  and isinstance(cfg.get("agents"), dict)
+                  and (quick_agent is None or isinstance(quick_agent, dict) and quick_agent.get("model") != desired_quick))
+    need_sync = need_model or need_small or need_title or need_compaction or need_quick
     targets_changed = paid_first and desired_targets != st.last_desired_targets
     if effective == st.last_effective and not need_sync and not targets_changed:
         return

@@ -243,14 +243,15 @@ def main() -> int:
     effective_leads: dict[str, str] = {}
     for cat in oclib.CATEGORIES:
         listed = ladders["categories"].get(cat) or []
+        action = "default" if cat == "build" else ("chore" if cat == "quick" else "subagent")
         paid_cands = (
-            oclib.paid_candidates_for_category(cat, ladders, policy, action="default" if cat == "build" else "subagent")
+            oclib.paid_candidates_for_category(cat, ladders, policy, action=action)
             if paid_first else []
         )
         free_chain = [
             m for m in listed
             if not oclib.RETIRED_MODEL_RE.search(m.partition("#")[0])
-            and oclib.route_allowed(m, "fallback", policy)
+            and oclib.route_allowed(m, "chore" if cat == "quick" else "fallback", policy)
         ]
         combined = list(dict.fromkeys([*paid_cands, *free_chain]))
 
@@ -262,7 +263,6 @@ def main() -> int:
             return oclib.ledger_available(ledger, m, now)
 
         healthy = [m for m in combined if _is_usable(m)]
-        action = "default" if cat == "build" else ("chore" if cat == "quick" else "subagent")
         lead = (
             oclib.desired_category_lead(cat, ladders, policy, ledger, now, capped=capped, go_exhausted=go_out, action=action)
             or (healthy[0] if healthy else (combined[0] if combined else "-"))

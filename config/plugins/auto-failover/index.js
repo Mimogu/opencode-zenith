@@ -279,8 +279,14 @@ export function fallbackChain(chain, cfg) {
   return [...free, ...paid];
 }
 
-function chainFor(category) {
-  return fallbackChain(ladders().categories?.[category], loadZenithConfig());
+function freeChorePolicy(agent, policy) {
+  if (policy.routingProfile !== "paid-first" || policy.paidActions?.includes("chore")) return null;
+  if (agent !== "title" && agent !== "compaction" && categoryForAgent(agent, "") !== "quick") return null;
+  return { ...policy, routingProfile: "free-only" };
+}
+
+function chainFor(category, policy = loadZenithConfig()) {
+  return fallbackChain(ladders().categories?.[category], policy);
 }
 
 /** Ranking is not consent, even when the user picked the same provider. */
@@ -486,16 +492,23 @@ export function nextModel(currentModel, agent, isFreeCap = false, activeTokens =
   const configDir = (opts && typeof opts === "object" && opts.configDir) || getDir();
   const category = categoryFor(agent, currentModel);
   const effectiveRequireVision = requireVision || category === "vision";
-  const preferred = chainFor(category);
+  const freePolicy = opts?.freePolicy ?? freeChorePolicy(agent, loadZenithConfig());
+  const preferred = chainFor(category, freePolicy ?? undefined);
+  if (freePolicy && category === "quick") {
+    const small = readOpencodeCfgCached(configDir)?.small_model;
+    const index = preferred.indexOf(small);
+    if (index > 0) preferred.unshift(...preferred.splice(index, 1));
+  }
   const chain = preferred.length ? preferred : chainFor("build");
   const idx = chain.indexOf(currentModel);
-  const candidates = idx >= 0 ? chain.slice(idx + 1) : chain;
+  const candidates = idx >= 0 && !freePolicy ? chain.slice(idx + 1) : chain;
   const state = cooldownState();
   const now = Date.now() / 1000;
   const metaMap = metaOverride || ladders().meta || {};
 
   const isHealthy = (candidate) => {
     if (!candidate || candidate === currentModel) return false;
+    if (freePolicy && !allowed(candidate, "subagent", freePolicy)) return false;
     // When free-tier account quota is reached, skip all other opencode free-tier models
     if (isFreeCap && isOpencodeFreeModel(candidate)) return false;
     const info = state[candidate];
@@ -1874,13 +1887,13 @@ export default {
         const sessionInfoIdle = await getSessionInfo(api, sessionID);
         const activeTokensIdle = computeActiveContextTokens(messages, sessionInfoIdle);
         const ladderDataIdle = ladders();
-        const onPaidIdle = isPaidOrPlanModel(currentModel, policy);
+        const onPaidIdle = !freeChorePolicy(agent, policy) && isPaidOrPlanModel(currentModel, policy);
         const requireVisionIdle = cat === "vision" || (hasImageInput(messages) && !hasVisionTranscript(messages));
 
         const selectIdleCandidate = (wantVision) => {
           let cand = onPaidIdle ? paidFallback(currentModel, ladderDataIdle, isCoolingIdle, policy, cat, activeTokensIdle, { requireVision: wantVision }) : null;
           if (!cand) {
-            cand = isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true }) : null;
+            cand = isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true, freeOnly: true }) : null;
             if (!allowed(cand, "fallback", { ...policy, routingProfile: "free-only" })) cand = null;
             if (cand && isCoolingIdle(cand)) cand = null;
             if (cand && wantVision && !checkVisionModel(cand, getDir())) cand = null;
@@ -2130,16 +2143,19 @@ export default {
           const curCapped = Boolean(cur) && freeCappedNow && isOpencodeFreeModel(cur);
           const curGoOut = Boolean(cur) && goOutResolve && cur.startsWith("opencode-go/");
           const curVisionMismatch = ev.agent === "vision" && Boolean(cur) && !checkVisionModel(cur, getDir());
-          const paidFirstResolve = cfgResolve.routingProfile === "paid-first";
-          const curDisallowed = Boolean(cur) && ev.kind !== "primary" &&
-            !allowed(cur, isCompaction ? (paidFirstResolve ? "chore" : "background") : "subagent", cfgResolve);
+          const freePolicy = freeChorePolicy(isCompaction ? "compaction" : ev.agent, cfgResolve);
+          const freeChore = Boolean(freePolicy);
+          const paidFirstResolve = cfgResolve.routingProfile === "paid-first" && !freeChore;
+          const curDisallowed = Boolean(cur) && (freePolicy
+            ? !allowed(cur, "subagent", freePolicy)
+            : ev.kind !== "primary" && !allowed(cur, isCompaction ? (paidFirstResolve ? "chore" : "background") : "subagent", cfgResolve));
 
           const isCoolingResolve = (m) =>
             Number(stResolve[m]?.cooldown_until || 0) > nowSecResolve ||
             (goOutResolve && String(m).startsWith("opencode-go/")) ||
             (freeCappedNow && isOpencodeFreeModel(m));
 
-          if (isCompaction) {
+          if (isCompaction && !freeChore) {
             if (curUnconfigured || curCooling || curCapped || curGoOut || curDisallowed || (paidFirstResolve && cur && isFreeModel(cur, cfgResolve))) {
               let compNext = paidFirstResolve
                 ? paidFallback(cur, ladders(), isCoolingResolve, cfgResolve, "explore")
@@ -2163,7 +2179,7 @@ export default {
           }
 
           if (curUnconfigured || curCooling || curCapped || curGoOut || curVisionMismatch || curDisallowed) {
-            const targetAgent = ev.agent || "build";
+            const targetAgent = isCompaction ? "compaction" : ev.agent || "build";
             const catResolve = categoryFor(targetAgent, cur);
             let requireVisionResolve = targetAgent === "vision" || catResolve === "vision";
             if (!requireVisionResolve && ev.sessionID && typeof api.session?.context === "function") {
@@ -2172,23 +2188,24 @@ export default {
                 requireVisionResolve = hasImageInput(ctxMsgs) && !hasVisionTranscript(ctxMsgs);
               } catch {}
             }
-            const tryPaidFirst = paidFirstResolve || (Boolean(cur) && isPaidOrPlanModel(cur, cfgResolve));
+            const tryPaidFirst = !freeChore && (paidFirstResolve || (Boolean(cur) && isPaidOrPlanModel(cur, cfgResolve)));
             let resolved = tryPaidFirst
               ? paidFallback(cur, ladders(), isCoolingResolve, cfgResolve, catResolve, 0, { requireVision: requireVisionResolve })
               : null;
             if (!resolved) {
-              resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: requireVisionResolve });
+              resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: requireVisionResolve, freePolicy });
             }
             if (!resolved && requireVisionResolve) {
               resolved = tryPaidFirst
                 ? paidFallback(cur, ladders(), isCoolingResolve, cfgResolve, catResolve, 0, { requireVision: false })
                 : null;
               if (!resolved) {
-                resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: false });
+                resolved = nextModel(cur, targetAgent, freeCappedNow, 0, ladders().meta || {}, { requireVision: false, freePolicy });
               }
             }
+            if (!resolved && freeChore && curDisallowed) resolved = "zenith-blocked/no-authorized-free-model";
             if (resolved && resolved !== cur) {
-              if (ev.sessionID && cur && isPaidOrPlanModel(cur, cfgResolve) && isFreeModel(resolved, cfgResolve) && !paidReturn.has(ev.sessionID)) {
+              if (!freeChore && ev.sessionID && cur && isPaidOrPlanModel(cur, cfgResolve) && isFreeModel(resolved, cfgResolve) && !paidReturn.has(ev.sessionID)) {
                 capMap(paidReturn, ev.sessionID, { preferred: cur, at: Date.now() });
               }
               if (sameProvider(cur, resolved)) {
@@ -2205,7 +2222,7 @@ export default {
             }
           }
 
-          if (!cur) return;
+          if (!cur || freeChore) return;
           const isFirstStep = ev.step !== undefined
             ? !(ev.step > 1)
             : (!seenSteps.has(ev.sessionID) || freshStep.has(ev.sessionID));
@@ -2380,7 +2397,8 @@ export default {
           }
 
           const policy = loadZenithConfig();
-          const onPaid = isPaidOrPlanModel(currentModel, policy);
+          const freePolicy = freeChorePolicy(event.agent, policy);
+          const onPaid = !freePolicy && isPaidOrPlanModel(currentModel, policy);
           const onStrong = isStrong(currentModel, policy, getDir());
           const isTransientBlip = isStall || status === 408 || status === 502 || status === 503 || status === 504 || status === 524 ||
             /timed?\s*out|etimedout|econnreset|epipe|socket hang up|fetch failed|network error|unexpected end|premature close|stream.*(?:reset|aborted|closed)|UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT/i.test(errText) ||
@@ -2501,7 +2519,7 @@ export default {
               if (cand) log(`paid model ${currentModel} failed: next paid ladder route ${cand}`);
             }
             if (!cand) {
-              cand = isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true }) : null;
+              cand = isStrong(currentModel, policy, getDir()) ? strongModel(currentModel, { avoidCooling: true, freeOnly: true }) : null;
               if (!allowed(cand, "fallback", { ...policy, routingProfile: "free-only" })) cand = null;
               if (cand && isCooling(cand)) cand = null;
               if (cand && wantVision && !checkVisionModel(cand, getDir())) cand = null;
@@ -2514,7 +2532,7 @@ export default {
               if (cand) log(`strong model ${currentModel} failed: next strong route ${cand}`);
             }
             if (!cand && onStrong) {
-              const chain = chainFor(cat);
+              const chain = chainFor(cat, freePolicy ?? policy);
               const usable = chain.filter((m) => m !== currentModel && !isStrong(m, policy, getDir()) && !isCooling(m)
                 && !((isFreeCap || skipFreePool) && isOpencodeFreeModel(m)));
               cand = pickWindowAwareCandidate(usable, { activeTokens, meta: ladderData.meta, requireVision: wantVision });
@@ -2550,7 +2568,7 @@ export default {
             log(`${event.sessionID} paid ladder exhausted; using free ${next} until a paid model recovers`);
           }
           if (!next) {
-            const chain = chainFor(categoryFor(event.agent, currentModel));
+            const chain = chainFor(categoryFor(event.agent, currentModel), freePolicy ?? policy);
             const soon = soonestReset(chain, (m) => m === currentModel ||
               (isFreeCap && m.startsWith("opencode/") && /-free$/.test(m)) ||
               (skipFreePool && isOpencodeFreeModel(m)));
@@ -2630,7 +2648,7 @@ export default {
             if (ret && !isPinned(ev.sessionID)) {
               const cur = parseModel(last.model);
               const cfg = loadZenithConfig();
-              if (isPaidModel(cur, cfg)) {
+              if (freeChorePolicy(last.agent, cfg) || isPaidModel(cur, cfg)) {
                 paidReturn.delete(ev.sessionID);
               } else if (cur && isFreeModel(cur, cfg)) {
                 const st = cooldownState();

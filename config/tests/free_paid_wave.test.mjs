@@ -772,6 +772,54 @@ describe("Paid-First Everything routing, monotonic cooldowns, and retired model 
     expect(allowed("opencode-go/kimi-k3.1-pro", "background", paidFirstCfg)).toBe(false);
   });
 
+  test("paid-first without chore keeps quick work and compaction free", async () => {
+    const free = "nvidia/fast";
+    const paid = "openai/gpt-6.3-astra";
+    const policy = { version: 1, routingProfile: "paid-first", providers: ["openai", "nvidia"],
+      localModels: [], paidModels: [paid], paidActions: ["default", "subagent", "fallback"] };
+    const dir = mkDir("free-chores", {
+      "zenith-config.json": policy,
+      "opencode.json": { model: paid, small_model: free },
+      "ladders.json": { categories: { quick: ["nvidia/other", free, paid], explore: [free, paid] } },
+    });
+    const prev = process.env.OPENCODE_CONFIG_DIR;
+    process.env.OPENCODE_CONFIG_DIR = dir;
+    try {
+      const hooks = new Map(), switched = [];
+      await autoFailoverPlugin.setup({ session: {
+        hook: (n, fn) => hooks.set(n, fn), switchModel: async (x) => switched.push(x), context: async () => [],
+      } });
+      for (const agent of ["compaction", "quick"]) {
+        const ev = { sessionID: `free-${agent}`, agent, kind: agent === "quick" ? "primary" : agent,
+          step: 1, model: { providerID: "nvidia", id: "fast" } };
+        await hooks.get("experimental.model.resolve")(ev);
+        expect(ev.model).toEqual({ providerID: "nvidia", id: "fast" });
+        expect(switched).toHaveLength(0);
+      }
+      const child = { tool: "subagent", input: { agent: "local", model: free } };
+      expect(routeChild(child, policy)).toBeNull();
+      expect(child.input.model).toBe(free);
+      const local = { tool: "subagent", input: { agent: "local", model: "local/test" } };
+      expect(routeChild(local, { ...policy, localModels: ["local/test"] })).toBeNull();
+      expect(local.input.model).toBe("local/test");
+      await hooks.get("experimental.model.resolve")({ sessionID: "quick-inherited", kind: "primary", agent: "quick",
+        model: { providerID: "openai", id: "gpt-6.3-astra" } });
+      expect(switched.map(x => x.model)).toEqual([{ providerID: "nvidia", id: "fast" }]);
+      fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify({ model: paid, small_model: "nvidia/other" }));
+      await hooks.get("experimental.model.resolve")({ sessionID: "quick-rotated", kind: "primary", agent: "quick",
+        model: { providerID: "openai", id: "gpt-6.3-astra" } });
+      expect(switched.at(-1).model).toEqual({ providerID: "nvidia", id: "other" });
+      fs.writeFileSync(path.join(dir, ".cooldown_state.json"), JSON.stringify({
+        "nvidia/other": { cooldown_until: Date.now() / 1000 + 300 },
+      }));
+      expect(autoFailoverMod.nextModel(free, "quick")).toBeNull();
+      expect(autoFailoverMod.nextModel(free, "compaction")).toBeNull();
+    } finally {
+      if (prev === undefined) delete process.env.OPENCODE_CONFIG_DIR;
+      else process.env.OPENCODE_CONFIG_DIR = prev;
+    }
+  });
+
   test("routeChild leads subagents with healthy paid models under paid-first and fails over to free when paid routes cool", () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const dir = mkDir("paid-first-child", {

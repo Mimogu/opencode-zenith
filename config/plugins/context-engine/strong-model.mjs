@@ -7,7 +7,7 @@ import os from "os";
 import { createRequire } from "module";
 import path from "path";
 import { fileURLToPath } from "url";
-import { isModelListed, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { allowed, isFreeModel, isModelListed, loadZenithConfig } from "../../lib/zenith-config.mjs";
 
 const require = createRequire(import.meta.url);
 const DEFAULT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -188,13 +188,13 @@ const LADDER_STRONG_MIN = 0.8;
 /** Measured/verified standby models only (reviewer-ranking >= 0.7 or ladders build/review >= 80).
  *  Unmeasured cold-start declarations are intentionally excluded so isStrong() never skips
  *  verification on uncalibrated free models. */
-function verifiedStandbyModels(configDir) {
+function verifiedStandbyModels(configDir, eligible = () => true) {
   const { byProv, all } = allDeclaredByProvider(configDir);
   const zcfg = readZenithCfg(configDir);
   const nvidiaDeclared = byProv.get("nvidia") || new Set();
   const out = [];
   const add = (m) => {
-    if (!m || out.includes(m) || PROXY_COMBO_ROUTE.test(m)) return;
+    if (!m || out.includes(m) || PROXY_COMBO_ROUTE.test(m) || !eligible(m)) return;
     if (isBlockedByPolicy(m, zcfg)) return;
     if (WEAK_TIER_NAME.test(m) || STANDBY_WEAK_NAME.test(m)) return;
     out.push(m);
@@ -229,8 +229,8 @@ function verifiedStandbyModels(configDir) {
   return out;
 }
 
-export function standbyModels(configDir) {
-  const verified = verifiedStandbyModels(configDir);
+export function standbyModels(configDir, eligible = () => true) {
+  const verified = verifiedStandbyModels(configDir, eligible);
   if (verified.length) return verified;
 
   const { byProv, all } = allDeclaredByProvider(configDir);
@@ -238,7 +238,7 @@ export function standbyModels(configDir) {
   const nvidiaDeclared = byProv.get("nvidia") || new Set();
   const out = [];
   const add = (m) => {
-    if (!m || out.includes(m) || PROXY_COMBO_ROUTE.test(m)) return;
+    if (!m || out.includes(m) || PROXY_COMBO_ROUTE.test(m) || !eligible(m)) return;
     if (isBlockedByPolicy(m, zcfg)) return;
     if (WEAK_TIER_NAME.test(m) || STANDBY_WEAK_NAME.test(m)) return;
     out.push(m);
@@ -358,16 +358,19 @@ function fallbackOmnirouteStrong(omniDeclared, opencodeCfg, configDir, zcfg) {
 }
 
 /** "provider/model" of the best usable model that is not `current`, or null. */
-export function strongModel(current = "", { avoidCooling = false, cool, configDir } = {}) {
+export function strongModel(current = "", { avoidCooling = false, cool, configDir, freeOnly = false } = {}) {
   const coolSet = cool ?? cooling(configDir);
   const { byProv, all, cfg: opencodeCfg } = allDeclaredByProvider(configDir);
   const omniDeclared = byProv.get("omniroute") || new Set();
   const zcfg = readZenithCfg(configDir);
 
+  // Unconfigured checkouts can rank free candidates, never paid catalog entries.
+  const policy = freeOnly ? { ...zcfg, routingProfile: "free-only" } : zcfg;
+  const eligible = (m) => zcfg.version === 1 ? allowed(m, "fallback", policy) : isFreeModel(m, zcfg);
   const primary = [];
   const addPrimary = (m) => {
     if (!m || m === current || primary.includes(m)) return;
-    if (isBlockedByPolicy(m, zcfg)) return;
+    if (isBlockedByPolicy(m, zcfg) || !eligible(m)) return;
     if (PROXY_COMBO_ROUTE.test(m) && !omniDeclared.has(m)) return;
     primary.push(m);
   };
@@ -416,7 +419,7 @@ export function strongModel(current = "", { avoidCooling = false, cool, configDi
   const best = primary.map((m, i) => ({ m, i, s: sec(m), c: coolSet.has(m) ? 1 : 0 }))
     .sort((a, b) => a.c - b.c || a.s - b.s || a.i - b.i)[0];
   if (!best || best.c) {
-    const standby = standbyModels(configDir).filter((m) => m !== current && !coolSet.has(m))
+    const standby = standbyModels(configDir, eligible).filter((m) => m !== current && !coolSet.has(m))
       .map((m, i) => ({ m, i, s: speed.get(m) ?? 25 })).sort((a, b) => a.s - b.s || a.i - b.i)[0];
     if (standby) return standby.m;
   }

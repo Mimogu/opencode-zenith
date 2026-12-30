@@ -206,6 +206,10 @@ Or inside OpenCode chat: `/deep-research "Compare SQLite WAL vs rollback journal
 
 **A provider key grants access, not spending permission.** Keep keys on your own machine. For automatic paid fallback, authorize the provider, list the model in `paidModels`, include `fallback` in `paidActions`, and select a profile that permits it. Manual model selection is separate.
 
+**Paid main model, free routine work:** In your existing `zenith-config.json`, use `"routingProfile": "paid-first"` and `"paidActions": ["default", "subagent", "fallback"]`. Omitting `chore` keeps the small model, titles, quick tasks and compaction on free routes. Specialist agents can still use paid models. Add `chore` back to opt into paid routine work.
+
+No model IDs need to be pinned for these tasks. Zenith selects quick work and titles from the `quick` ranking and compaction from `explore`. The sentinel updates the selected models as rankings, availability and cooldowns change. The IDs in `opencode.json` show current selections, not permanent defaults. See [routing details](config/HARNESS.md#failover-and-failback).
+
 Zenith treats positive input or output prices in `ladders.json` as evidence that a route is paid. It cannot see every gateway's billing rules. Without price data, NVIDIA, Explabs and OmniRoute routes can still be classified as free. For a strict spending limit, use provider-side caps and disable unverified providers or list their metered routes in `nonFreeModels`.
 
 Retry and recovery share a limit of three automatic switch attempts per user turn within a running plugin instance. Explicit content rejections stop rather than moving the request to another provider. Helpers check cooldowns and shared OpenCode quota limits before using a configured model.

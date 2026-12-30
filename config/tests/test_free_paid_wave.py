@@ -229,6 +229,35 @@ class OclibPaidFirstMonotonicAndSentinelTest(unittest.TestCase):
         ledger2 = oclib.load_ledger()
         self.assertGreaterEqual(ledger2["explabs/gpt-6-luna"]["cooldown_until"], until_6h)
 
+    def test_free_chores_rotate_independently_of_paid_primary(self):
+        import sentinel
+
+        paid, a, b = "openai/primary", "nvidia/fast-a", "nvidia/fast-b"
+        policy = {"version": 1, "routingProfile": "paid-first", "providers": ["openai", "nvidia"],
+                  "localModels": [], "paidModels": [paid], "paidActions": ["default", "subagent", "fallback"]}
+        (self.root / "zenith-config.json").write_text(json.dumps(policy), encoding="utf-8")
+        cfg = {"model": paid, "small_model": a, "agents": {
+            "title": {"model": a}, "compaction": {"model": a}}}
+        path = self.root / "opencode.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        state = sentinel.State()
+        for quick, explore in [(a, b), (b, b), (b, a), (a, a)]:
+            ladders = {"categories": {cat: [a, b] for cat in oclib.CATEGORIES}}
+            effective: dict[str, str] = {cat: a for cat in oclib.CATEGORIES}
+            effective.update(quick=quick, explore=explore)
+            sentinel.apply(effective, ladders, cfg, state)
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(cfg["model"], paid)
+            self.assertEqual(cfg["small_model"], quick)
+            self.assertEqual(cfg["agents"]["quick"]["model"], quick)
+            self.assertEqual(cfg["agents"]["title"]["model"], quick)
+            self.assertEqual(cfg["agents"]["compaction"]["model"], explore)
+        oclib.sync_config_models({"categories": {"quick": [paid], "explore": [paid]}})
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(cfg["model"], paid)
+        for name in ("title", "quick", "compaction"):
+            self.assertEqual(cfg["agents"][name]["model"], "zenith-blocked/no-authorized-free-model")
+
     def test_paid_first_leads_root_small_model_and_subagents_then_fails_over_to_fast_free(self):
         now = time.time()
         policy = {

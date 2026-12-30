@@ -1113,7 +1113,7 @@ def desired_category_lead(
         m for m in chain
         if is_free(m, policy) and (route_allowed(m, free_action, policy) or route_allowed(m, "fallback", policy))
     ]
-    return _pick_usable_free(
+    choice = _pick_usable_free(
         free_eligible,
         ledger,
         now,
@@ -1122,6 +1122,9 @@ def desired_category_lead(
         slow_models=slow_models,
         prefer_fast=(category == "quick"),
     )
+    if not choice and action == "chore" and policy.get("routingProfile") == "paid-first" and "chore" not in policy.get("paidActions", []):
+        return "zenith-blocked/no-authorized-free-model"
+    return choice
 
 
 def sync_agents(ladders: dict | None = None, *, slow_models: set[str] | None = None) -> int:
@@ -1254,26 +1257,11 @@ def sync_config_models(ladders: dict | None = None, *, slow_models: set[str] | N
             if choice:
                 cfg["model"] = choice
 
-        quick_choice: str | None = None
-        if paid_first:
-            quick_choice = _pick_usable_paid(
-                paid_candidates_for_category("quick", ladders, policy, action="chore"),
-                ledger,
-                now,
-                go_out,
-            )
-        if not quick_choice:
-            quick_chain = ladders["categories"].get("quick", [])
-            quick_eligible = [m for m in quick_chain if is_free(m, policy) and route_allowed(m, "background", policy)]
-            quick_choice = _pick_usable_free(
-                quick_eligible,
-                ledger,
-                now,
-                capped,
-                policy,
-                slow_models=slow,
-                prefer_fast=True,
-            )
+        def chore(category: str) -> str | None:
+            return desired_category_lead(category, ladders, policy, ledger, now, action="chore",
+                                         capped=capped, go_exhausted=go_out, slow_models=slow)
+
+        quick_choice = chore("quick")
         if quick_choice:
             if "small_model" in cfg:
                 cfg["small_model"] = quick_choice
@@ -1281,22 +1269,15 @@ def sync_config_models(ladders: dict | None = None, *, slow_models: set[str] | N
             title_agent = agents.get("title") if isinstance(agents, dict) else None
             if isinstance(title_agent, dict) and "model" in title_agent:
                 title_agent["model"] = quick_choice
+            if isinstance(agents, dict) and paid_first and "chore" not in policy.get("paidActions", []):
+                quick_agent = agents.setdefault("quick", {})
+                if isinstance(quick_agent, dict):
+                    quick_agent["model"] = quick_choice
 
         agents = cfg.get("agents")
         comp_agent = agents.get("compaction") if isinstance(agents, dict) else None
         if isinstance(comp_agent, dict) and "model" in comp_agent:
-            comp_choice: str | None = None
-            if paid_first:
-                comp_choice = _pick_usable_paid(
-                    paid_candidates_for_category("explore", ladders, policy, action="chore"),
-                    ledger,
-                    now,
-                    go_out,
-                )
-            if not comp_choice:
-                explore_chain = ladders["categories"].get("explore", [])
-                explore_eligible = [m for m in explore_chain if is_free(m, policy) and route_allowed(m, "background", policy)]
-                comp_choice = _pick_usable_free(explore_eligible, ledger, now, capped, policy, slow_models=slow)
+            comp_choice = chore("explore")
             if comp_choice:
                 comp_agent["model"] = comp_choice
 
