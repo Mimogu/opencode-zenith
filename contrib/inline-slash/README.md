@@ -1,7 +1,7 @@
 # Inline slash suggestions (optional Linux desktop patch)
 
-This patch targets OpenCode Desktop `v2.6.7` (applies cleanly to `v2.7.0`;
-UI rebuild pending live GitHub fetch of `anomalyco/rune`). It opens command suggestions
+This patch targets OpenCode Desktop `v2.7.0` (verified on `v2.6.7` and
+`v2.7.0`). It opens command suggestions
 after whitespace, filters at the caret, and inserts inline picks without
 running desktop actions or replacing the rest of the draft. Zenith's standard
 installer does not change your desktop binary.
