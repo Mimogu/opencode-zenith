@@ -22,10 +22,35 @@ export function begin(ev) {
   return Date.now();
 }
 
-export function tryClaim(sessionID, source, startedAt) {
+const DEFAULT_SAME_SOURCE_DEDUP_MS = Object.freeze({
+  "auto-failover": 3_000,
+});
+
+export function tryClaim(sessionID, source, startedAt, opts = null) {
+  const now = Date.now();
   const prev = G.get(sessionID);
-  if (prev && prev.at >= startedAt && prev.source !== source) return { ok: false, by: prev.source };
-  G.set(sessionID, { at: Date.now(), source });
+  const claimKey = opts && typeof opts === "object" && opts.claimKey != null ? String(opts.claimKey) : null;
+  const dedupWindowMs = opts && typeof opts === "object" && Number.isFinite(Number(opts.dedupWindowMs))
+    ? Math.max(0, Number(opts.dedupWindowMs))
+    : (DEFAULT_SAME_SOURCE_DEDUP_MS[source] || 0);
+
+  if (prev) {
+    // Same idle / same start window: block duplicate nudges from both peer checkers and the same source.
+    if (prev.at >= startedAt) {
+      return { ok: false, by: prev.source };
+    }
+    // Same source claiming the exact same error/turn key: always deduplicate.
+    if (prev.source === source && claimKey && prev.claimKey && prev.claimKey === claimKey) {
+      return { ok: false, by: prev.source };
+    }
+    // Rapid same-source duplicate within dedupWindowMs (unless explicitly distinguished by a different claimKey).
+    const hasDistinctClaimKey = Boolean(claimKey && prev.claimKey && claimKey !== prev.claimKey);
+    if (prev.source === source && dedupWindowMs > 0 && !hasDistinctClaimKey && (now - prev.at) < dedupWindowMs) {
+      return { ok: false, by: prev.source };
+    }
+  }
+
+  G.set(sessionID, { at: now, source, claimKey });
   if (G.size > 1000) G.delete(G.keys().next().value);
   return { ok: true };
 }

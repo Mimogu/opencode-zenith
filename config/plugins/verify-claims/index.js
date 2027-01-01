@@ -230,23 +230,65 @@ function loadActivePolicy() {
 const PROXY_COMBO_RE = /^omniroute\//i;
 const WEAK_PAID_TIER_RE = /\b(?:flash|lite|mini|nano|haiku|small|tiny|micro)\b/i;
 
+export function isPaidFrontierModel(model, cfg = loadActivePolicy()) {
+  if (!model || typeof model !== "string") return false;
+  const id = model.split("#")[0].trim();
+  if (!id || PROXY_COMBO_RE.test(id)) return false;
+  if (Array.isArray(cfg?.weakModels) && isModelListed(id, cfg.weakModels)) return false;
+  if (Array.isArray(cfg?.excludedModels) && isModelListed(id, cfg.excludedModels)) return false;
+  if (isFreeModel(id, cfg)) return false;
+  if (isPaidModel(id, cfg)) return !WEAK_PAID_TIER_RE.test(id);
+  return false;
+}
+
+/** True when a multi-turn session completed the current turn exclusively on paid frontier model(s),
+ *  indicating a stale hours-old `__zenithDowngradedSessions` flag came from an earlier turn. */
+export function isRecoveredPaidTurn(messages, turn, cfg = loadActivePolicy()) {
+  if (!Array.isArray(messages) || !Array.isArray(turn) || !turn.length) return false;
+  const userTurns = messages.filter((m) => m?.type === "user" && !m.compacted).length;
+  if (userTurns < 2) return false;
+  const assistants = turn.filter((m) => m?.type === "assistant" && m.model);
+  if (!assistants.length) return false;
+  return assistants.every((a) => isPaidFrontierModel(`${a.model.providerID}/${a.model.id}`, cfg));
+}
+
+/** Guard escalation target so a paid frontier strong model NEVER switches downward to a free model,
+ *  an `omniroute/*` proxy route, or a weak/flash paid tier. */
+export function canEscalateTo(cur, target, cfg = loadActivePolicy()) {
+  if (!target || typeof target !== "string") return false;
+  const curId = String(cur || "").split("#")[0].trim();
+  const targetId = target.split("#")[0].trim();
+  if (!targetId || targetId === curId) return false;
+  if (isPaidFrontierModel(curId, cfg)) {
+    return isPaidFrontierModel(targetId, cfg);
+  }
+  return true;
+}
+
 /** Run independent verify-claims on ALL free models (including 120B NIM standby routes),
  *  proxy/combo routes (`omniroute/*`), weak/flash paid economy models, and any session that
  *  suffered a mid-session downgrade. Only non-downgraded paid frontier models (or explicit
  *  user-configured `strongModels` entries) skip LLM review automatically. */
-export function shouldSkipReview(model, sessionIDOrCfg = null, maybeCfg = undefined) {
+export function shouldSkipReview(model, sessionIDOrCfg = null, maybeCfg = undefined, contextOpts = undefined) {
   if (!model || typeof model !== "string") return false;
   let sessionID = null;
   let cfg = maybeCfg;
+  let opts = contextOpts;
   if (typeof sessionIDOrCfg === "string") {
     sessionID = sessionIDOrCfg;
+    if (maybeCfg && typeof maybeCfg === "object" && ("turn" in maybeCfg || "messages" in maybeCfg)) {
+      opts = maybeCfg;
+      cfg = maybeCfg.cfg;
+    }
   } else if (sessionIDOrCfg && typeof sessionIDOrCfg === "object") {
     cfg = sessionIDOrCfg;
   }
   const id = model.split("#")[0];
   if (PROXY_COMBO_RE.test(id)) return false;
-  if (sessionID && globalThis.__zenithDowngradedSessions?.has(sessionID)) return false;
   const activeCfg = cfg ?? loadActivePolicy();
+  if (sessionID && globalThis.__zenithDowngradedSessions?.has(sessionID)) {
+    if (!opts || !isRecoveredPaidTurn(opts.messages, opts.turn, activeCfg)) return false;
+  }
   if (Array.isArray(activeCfg?.weakModels) && isModelListed(id, activeCfg.weakModels)) return false;
   if (Array.isArray(activeCfg?.strongModels) && isModelListed(id, activeCfg.strongModels)) return true;
   if (isFreeModel(id, activeCfg)) return false;
@@ -412,7 +454,7 @@ export function check(messages, { stat = (p) => fs.statSync(p), slackMs = 3000, 
   // "what did you change?" is answered from earlier turns: judge against the whole session then
   const userText = String(turn[0]?.text || "");
   if (CANCEL_REQUEST.test(userText)) return null;
-  if (shouldSkipReview(currentModel(turn), sessionID)) return null;
+  if (shouldSkipReview(currentModel(turn), sessionID, undefined, { messages, turn })) return null;
   // A question asked nothing to be changed, and "Fixed: the minimum makespan is 10" names no action:
   // only a status word. 2026-11-24 that reply to a scheduling puzzle was sent back and the agent wrote
   // a pointless answer file to "comply". Claims with a change verb, a path or "I …" are still checked.
@@ -969,11 +1011,11 @@ export function transcript(turn) {
   return clip(out.join("\n\n"), 60000);
 }
 
-export function needsReview(turn, { sessionID = null } = {}) {
+export function needsReview(turn, { sessionID = null, messages = null } = {}) {
   if (!Array.isArray(turn)) return false;
   const req = turn.find((m) => m?.type === "user")?.text || "";
   if (CANCEL_REQUEST.test(req)) return false;
-  if (shouldSkipReview(currentModel(turn), sessionID)) return false;
+  if (shouldSkipReview(currentModel(turn), sessionID, undefined, { messages: messages ?? turn, turn })) return false;
   const last = turn.filter((m) => m?.type === "assistant").at(-1);
   if (!last || SKIP_AGENTS.has(last.agent)) return false;
   const text = (Array.isArray(last.content) ? last.content : []).filter((p) => p?.type === "text").map((p) => p.text).join("\n");
@@ -1345,14 +1387,17 @@ export default {
             return;
           }
           const cur = currentModel(messages);
-          if (shouldSkipReview(cur, ev.sessionID)) {
+          const turn = messages.slice(userIdx);
+          if (shouldSkipReview(cur, ev.sessionID, undefined, { messages, turn })) {
+            if (ev.sessionID && globalThis.__zenithDowngradedSessions?.has(ev.sessionID) && isRecoveredPaidTurn(messages, turn)) {
+              globalThis.__zenithDowngradedSessions.delete(ev.sessionID);
+            }
             if (escalated.has(key)) await switchBack(ev.sessionID, "turn done");
             await settled(ev.sessionID, startedAt, "none");
             log(`${ev.sessionID} ok: review skipped for strong/paid model (${cur})`);
             return;
           }
           const r = check(messages, { sessionID: ev.sessionID });
-          const turn = messages.slice(userIdx);
           const bump = () => { rounds.set(key, n + 1); if (rounds.size > 500) rounds.delete(rounds.keys().next().value); };
           const restore = async () => { if (escalated.has(key)) await switchBack(ev.sessionID, "turn done"); };
           // an older turn of this session is still escalated (the context hook missed it): switch back now
@@ -1369,9 +1414,11 @@ export default {
             }
             if (n + 1 >= ESCALATE_AT && !escalated.has(key) && !isPinned(ev.sessionID)) {
               const cur = currentModel(messages);
+              const activeCfg = loadActivePolicy();
+              const curIsPaidFrontier = isPaidFrontierModel(cur, activeCfg);
               let strong = strongModel(cur, { avoidCooling: true });
               const dir = getDir();
-              if (!allowed(strong, "fallback")) {
+              if (!curIsPaidFrontier && !allowed(strong, "fallback", activeCfg)) {
                 let data = null;
                 try { data = JSON.parse(fs.readFileSync(path.join(dir, "ladders.json"), "utf-8")); } catch {}
                 let coolingSet = new Set();
@@ -1381,7 +1428,11 @@ export default {
                 } catch {}
                 strong = ladderEscalation(cur, data, (m) => coolingSet.has(m));
               }
-              if (strong && allowed(strong, "fallback")) {
+              if (strong && !canEscalateTo(cur, strong, activeCfg)) {
+                log(`${ev.sessionID} blocked downward escalation ${cur} -> ${strong}`);
+                strong = null;
+              }
+              if (strong && allowed(strong, "fallback", activeCfg)) {
                 try {
                   await api.session.switchModel({ sessionID: ev.sessionID, model: toModel(strong) });
                   capEsc(escalated, key, cur);
@@ -1431,7 +1482,7 @@ export default {
               }
             }
           }
-          if (process.env.OPENCODE_NO_OUTCOME_REVIEW === "1" || (!needsReview(turn, { sessionID: ev.sessionID }) && !audits.length) || finals.has(key)) {
+          if (process.env.OPENCODE_NO_OUTCOME_REVIEW === "1" || (!needsReview(turn, { sessionID: ev.sessionID, messages }) && !audits.length) || finals.has(key)) {
             log(`${ev.sessionID} ok${n ? ` after ${n} round(s)` : ""}: ${findClaims((turn.filter((m) => m?.type === "assistant").at(-1)?.content || []).filter((p) => p?.type === "text").map((p) => p.text).join("\n")).length} claim(s) backed by evidence${finals.has(key) ? " (honest report sent)" : ", no done-claim review needed"}`);
             await restore();
             await settled(ev.sessionID, startedAt, n ? "ok" : "none");

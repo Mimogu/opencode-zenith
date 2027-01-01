@@ -214,15 +214,22 @@ const QUESTION =
   "Transcribe all visible text exactly, grouped by area. Then describe the layout and anything " +
   "notable: UI elements with @(x,y), dialogs, errors, chart/table values, colours only if they matter.";
 
+export const DEFAULT_FAILURE_TTL_MS = 120_000;
+
 export class Vision {
-  constructor({ seeBin, cachePath, scratch, log, selectModel, configPath, nonFreeModels } = {}) {
+  constructor({ seeBin, cachePath, scratch, log, selectModel, isExplicitModel, configPath, nonFreeModels, failureTtlMs = 0 } = {}) {
     this.selectModel = selectModel;
+    this.isExplicitModel = isExplicitModel;
     this.configPath = configPath;
     this.nonFreeModels = nonFreeModels;
     this.seeBin = seeBin;
     this.cachePath = cachePath;
     this.scratch = scratch || path.join(os.tmpdir(), "opencode-vision");
     this.log = log || (() => {});
+    // Default 0 preserves immediate-retry semantics for direct Vision() callers/tests;
+    // context-engine/index.js passes DEFAULT_FAILURE_TTL_MS (120s) to stop per-step failure storms.
+    this.failureTtlMs = Number.isFinite(Number(failureTtlMs)) ? Math.max(0, Number(failureTtlMs)) : 0;
+    this.failedAt = new Map();
     this.pending = new Map();
     try { this.cache = cachePath ? JSON.parse(fs.readFileSync(cachePath, "utf-8")) : {}; } catch { this.cache = {}; }
   }
@@ -263,13 +270,24 @@ export class Vision {
   read(hash, b64, mediaType) {
     if (this.cache[hash] !== undefined) return Promise.resolve(this.cache[hash]);
     if (this.pending.has(hash)) return this.pending.get(hash);
+    if (this.failureTtlMs > 0 && this.failedAt.has(hash)) {
+      if (Date.now() - this.failedAt.get(hash) < this.failureTtlMs) return Promise.resolve("");
+      this.failedAt.delete(hash);
+    }
     const model = this.selectModel?.();
     if (this.selectModel && !model) return Promise.resolve("");
-    const explicitModel = model && model !== "auto" ? model : "";
+    const pinModel = this.isExplicitModel ? Boolean(this.isExplicitModel()) : true;
+    const explicitModel = model && model !== "auto" && pinModel ? model : "";
     if (explicitModel && this.isBlocked(explicitModel)) {
       this.log(`vision blocked non-free model ${fullVisionId(explicitModel)} (zenith-config nonFreeModels)`);
       return Promise.resolve("");
     }
+    const recordFailure = () => {
+      if (this.failureTtlMs > 0) {
+        this.failedAt.set(hash, Date.now());
+        if (this.failedAt.size > 300) this.failedAt.delete(this.failedAt.keys().next().value);
+      }
+    };
     const p = new Promise((resolve) => {
       const ext = (mediaType.split("/")[1] || "png").replace("jpeg", "jpg").replace(/[^a-z0-9]/g, "");
       fs.mkdirSync(this.scratch, { recursive: true });
@@ -290,11 +308,23 @@ export class Vision {
         fs.rm(file, () => {});
         const text = code === 0 ? out.trim() : "";
         this.log(`vision ${hash.slice(0, 10)} ${Math.round(performance.now() - t0)}ms ${code === 0 ? `${text.length} chars ${err.trim().split("\n").pop()}` : `failed: ${err.trim().slice(-160)}`}`);
-        if (code === 0) { this.cache[hash] = text; this.save(); }
+        if (code === 0 && text) {
+          this.failedAt.delete(hash);
+          this.cache[hash] = text;
+          this.save();
+        } else {
+          recordFailure();
+        }
         this.pending.delete(hash);
-        resolve(text); // failures are not cached: retried on the next message
+        resolve(text);
       });
-      child.on("error", (e) => { clearTimeout(kill); this.pending.delete(hash); this.log(`vision spawn: ${e.message}`); resolve(""); });
+      child.on("error", (e) => {
+        clearTimeout(kill);
+        recordFailure();
+        this.pending.delete(hash);
+        this.log(`vision spawn: ${e.message}`);
+        resolve("");
+      });
     });
     this.pending.set(hash, p);
     return p;

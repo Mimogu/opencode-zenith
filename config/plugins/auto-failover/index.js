@@ -169,7 +169,42 @@ const DEFAULT_CONTEXT = 200000;
 const KNOWN_1M_ID = /(?:^|\/)(?:omni-(?!image\b)[\w.-]+|gemini-[\w.-]+|nemotron-3\.5-(?!lightning\b)[\w.-]+)/i;
 const KNOWN_262K_ID = /(?:^|\/)nemotron-3\.5-lightning[\w.-]*/i;
 const WAIT_FOR_RESET_S = 900; // wait this long for a resting model instead of stopping the request
+export const MODEL_UNAVAILABLE_COOLDOWN_S = 6 * 3600; // 6h unified cooldown for 404 / model unavailable
+export const MAX_RETRY_AFTER_S = 24 * 3600; // 24h cap for provider-reported retryAfterMs / reset_seconds
 const MAX = 300;
+
+// Shared recovery coordination across multi-folder plugin instances in the same server process,
+// scoped by resolved configDir so isolated test temp dirs never leak into one another.
+const FAILOVER_SHARED = (globalThis.__zenithFailoverState ??= new Map());
+
+function getSharedFailoverState(configDir = getDir()) {
+  const key = path.resolve(String(configDir || SELF_DIR));
+  let st = FAILOVER_SHARED.get(key);
+  if (!st) {
+    st = {
+      handledIdleErrors: new Set(),
+      inFlightRecoveries: new Map(),
+      switchBudgetTurns: new Map(),
+      recentSwitch: new Map(),
+      paidReturn: new Map(),
+      sameModelRetries: new Map(),
+      sessionModels: new Map(),
+      pendingCliffPayload: new Map(),
+      pendingVisionGuard: new Map(),
+      goPausedUntil: 0,
+    };
+    FAILOVER_SHARED.set(key, st);
+  }
+  return st;
+}
+
+export function _resetFailoverStateForTest(configDir = null) {
+  if (configDir) {
+    FAILOVER_SHARED.delete(path.resolve(String(configDir)));
+    return;
+  }
+  FAILOVER_SHARED.clear();
+}
 
 export function modelContextWindow(model, meta = null, configDir = getDir()) {
   const str = parseModel(model);
@@ -220,6 +255,20 @@ export function recordDowngradeIfNeeded(sessionID, fromModel, toModel, policy = 
   }
   capSet(globalThis.__zenithDowngradedSessions, sessionID, MAX);
   return true;
+}
+
+export function clearDowngradeIfRecovered(sessionID, targetModel, policy = loadZenithConfig()) {
+  if (!sessionID || !targetModel) return false;
+  if (!(globalThis.__zenithDowngradedSessions instanceof Set) || !globalThis.__zenithDowngradedSessions.has(sessionID)) {
+    return false;
+  }
+  const str = parseModel(targetModel);
+  if (!str) return false;
+  if (isPaidOrPlanModel(str, policy) && !isFreeModel(str, policy)) {
+    globalThis.__zenithDowngradedSessions.delete(sessionID);
+    return true;
+  }
+  return false;
 }
 
 function capMap(map, key, val, max = MAX) {
@@ -578,9 +627,24 @@ export function nextModel(currentModel, agent, isFreeCap = false, activeTokens =
   return null; // every candidate is cooling: the caller waits for the soonest reset or gives up
 }
 
-function contentRejected(type, text) {
-  return /content[-_ ]?policy|safety|content[-_ ]?filter/i.test(type) ||
-    /content safety|safety screening|content[-_ ]policy|policy violation|content_filter/i.test(text);
+const EMBEDDED_5XX_RE = /(?:\[5\d\d\]|\b(?:http|status(?:\s*code)?)\s*[:=]?\s*5\d\d\b|"(?:status|statusCode|http_status|code)"\s*:\s*"?5\d\d"?\b)/i;
+const SERVICE_UNAVAILABLE_RE = /\b(?:temporarily unavailable|service unavailable|currently unavailable|screening\s+(?:is\s+)?(?:temporarily\s+)?unavailable|service\s+is\s+(?:temporarily\s+)?unavailable|internal\s+server\s+error|bad\s+gateway|gateway\s+timeout)\b/i;
+
+function isInfraUnavailable(type, text, status = 0) {
+  const code = Number(status) || 0;
+  if (code >= 500) return true;
+  const t = String(type || "");
+  if (/^provider\.(?:internal|unavailable|timeout|transport|gateway|overloaded|server)/i.test(t)) return true;
+  const s = String(text || "");
+  return EMBEDDED_5XX_RE.test(s) || SERVICE_UNAVAILABLE_RE.test(s);
+}
+
+export function contentRejected(type, text, status = 0) {
+  // 5xx / service-unavailability outages (e.g. NVIDIA 503 "content safety screening is temporarily unavailable",
+  // even when wrapped in an outer HTTP 200 by OmniRoute) are infrastructure failures, never content-policy rejections.
+  if (isInfraUnavailable(type, text, status)) return false;
+  return /content[-_ ]?policy|safety|content[-_ ]?filter/i.test(String(type || "")) ||
+    /content safety|safety screening|content[-_ ]policy|policy violation|content_filter/i.test(String(text || ""));
 }
 
 function userTurnID(messages) {
@@ -590,8 +654,7 @@ function userTurnID(messages) {
 }
 
 // Provider attempt counters restart across models and synthetic continuations.
-export function createSwitchBudget() {
-  const turns = new Map();
+export function createSwitchBudget(turns = new Map()) {
   return (sessionID, messages, from, to) => {
     const id = userTurnID(messages);
     let turn = turns.get(sessionID);
@@ -761,7 +824,7 @@ with oclib._locked(ledger):
         ent_until = float(entry.get("cooldown_until", 0) or 0)
         cur_fail = int(cur.get("failures", 0) or 0)
         ent_fail = int(entry.get("failures", 1) or 1)
-        if cur and cur.get("status") == "cooling_down" and cur_until >= ent_until and cur_fail >= ent_fail:
+        if cur and cur.get("status") == "cooling_down" and (cur_until > ent_until or (cur_until >= ent_until and cur_fail >= ent_fail)):
             continue
         merged = dict(cur)
         merged["failures"] = max(cur_fail, ent_fail)
@@ -781,6 +844,8 @@ export function writeCooldownFallback(models, why, seconds) {
   const st = cooldownState();
   const now = Date.now() / 1000;
   const updatedAt = new Date(now * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const hasExplicitSeconds = seconds !== null && seconds !== undefined && Number.isFinite(Number(seconds)) && Number(seconds) > 0;
+  const explicitSeconds = hasExplicitSeconds ? Math.ceil(Number(seconds)) : 0;
   const updates = {};
   for (const m of models) {
     if (!m) continue;
@@ -789,17 +854,18 @@ export function writeCooldownFallback(models, why, seconds) {
     const prevBackoff = Math.max(Number(rawPrev.backoff) || 60, 60);
     const stale = prevUntil > 0 && (now - prevUntil) > Math.max(prevBackoff * 2, 1800);
     const failures = (stale ? 0 : (Number(rawPrev.failures) || 0)) + 1;
-    let backoff = failures === 1 ? 60 : Math.min((stale ? 60 : prevBackoff) * 2, 900);
-    if (Number.isFinite(seconds) && seconds > 0) {
-      backoff = Math.max(backoff, Math.ceil(seconds));
-    }
+    const backoff = hasExplicitSeconds
+      ? explicitSeconds
+      : (failures === 1 ? 60 : Math.min((stale ? 60 : prevBackoff) * 2, 900));
     const computedUntil = now + backoff;
-    const nextUntil = prevUntil > now ? Math.max(prevUntil, computedUntil) : computedUntil;
-    const effectiveBackoff = prevUntil > now ? Math.max(prevBackoff, backoff) : backoff;
+    // Do not overwrite a longer active cooldown (or its last_error) with a shorter transient error.
+    if (prevUntil > now && computedUntil <= prevUntil) {
+      continue;
+    }
     const entry = {
       failures,
-      backoff: effectiveBackoff,
-      cooldown_until: nextUntil,
+      backoff,
+      cooldown_until: computedUntil,
       status: "cooling_down",
       last_error: String(why || "Request failed").slice(0, 160),
       updated_at: updatedAt,
@@ -807,6 +873,7 @@ export function writeCooldownFallback(models, why, seconds) {
     st[m] = entry;
     updates[m] = entry;
   }
+  if (!Object.keys(updates).length) return updates;
   let tmp = "";
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -870,9 +937,78 @@ function allKnownModels(extra = []) {
 }
 
 function resetSeconds(msg) {
-  const m = String(msg).match(/reset(?:s)? (?:after|in) (?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?/i);
+  const m = String(msg).match(/(?:reset(?:s)?|retry|try again) (?:after|in) (?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?/i);
   if (!m || !(m[1] || m[2] || m[3])) return null;
   return (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
+}
+
+/** Extract provider-stated cooldown/retry duration in seconds from error fields, headers, or JSON/text body,
+ *  clamped to [1, MAX_RETRY_AFTER_S] (24h). Returns null when none is present. */
+export function extractRetryAfterSeconds(error, errText = "") {
+  const clamp = (sec) => {
+    const n = Number(sec);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    return Math.min(MAX_RETRY_AFTER_S, Math.max(1, Math.ceil(n)));
+  };
+
+  if (error && typeof error === "object") {
+    const ms = Number(error.retryAfterMs ?? error.retry_after_ms ?? 0);
+    if (Number.isFinite(ms) && ms > 0) return clamp(ms / 1000);
+
+    const directSec = Number(error.reset_seconds ?? error.resetSeconds ?? error.retry_after ?? error.retryAfter ?? 0);
+    if (Number.isFinite(directSec) && directSec > 0) return clamp(directSec);
+
+    const headers = error.response?.headers || error.headers;
+    if (headers) {
+      let rawHeader = null;
+      if (typeof headers.get === "function") {
+        rawHeader = headers.get("retry-after") || headers.get("Retry-After");
+      } else if (typeof headers === "object") {
+        rawHeader = headers["retry-after"] ?? headers["Retry-After"];
+      }
+      if (rawHeader != null && String(rawHeader).trim()) {
+        const num = Number(rawHeader);
+        if (Number.isFinite(num) && num > 0) return clamp(num);
+        const dt = Date.parse(String(rawHeader));
+        if (Number.isFinite(dt) && dt > Date.now()) return clamp((dt - Date.now()) / 1000);
+      }
+    }
+  }
+
+  const text = String(errText || error?.message || "");
+  if (!text) return null;
+
+  const msMatch = text.match(/(?:"(?:retryAfterMs|retry_after_ms)"\s*:\s*"?(\d+(?:\.\d+)?)"?|\b(?:retryAfterMs|retry_after_ms)\s*[:=]\s*(\d+(?:\.\d+)?))\b/i);
+  if (msMatch) {
+    const ms = Number(msMatch[1] || msMatch[2]);
+    if (Number.isFinite(ms) && ms > 0) return clamp(ms / 1000);
+  }
+
+  const secMatch = text.match(/(?:"(?:reset_seconds|resetSeconds|retry_after|retryAfter)"\s*:\s*"?(\d+(?:\.\d+)?)"?|\b(?:reset_seconds|resetSeconds|retry_after|retryAfter)\s*[:=]\s*(\d+(?:\.\d+)?))\b/i);
+  if (secMatch) {
+    const sec = Number(secMatch[1] || secMatch[2]);
+    if (Number.isFinite(sec) && sec > 0) return clamp(sec);
+  }
+
+  const parsedTextReset = resetSeconds(text);
+  if (parsedTextReset && parsedTextReset > 0) return clamp(parsedTextReset);
+
+  return null;
+}
+
+function errorsRoughlyMatch(a, b) {
+  if (!a || !b) return true;
+  if (a === b) return true;
+  const aStatus = Number(a.status) || 0;
+  const bStatus = Number(b.status) || 0;
+  if (aStatus && bStatus && aStatus !== bStatus) return false;
+  const aType = String(a.type || "").trim();
+  const bType = String(b.type || "").trim();
+  if (aType && bType && aType !== bType) return false;
+  const aMsg = String(a.message || "").trim();
+  const bMsg = String(b.message || "").trim();
+  if (aMsg && bMsg && aMsg !== bMsg && !aMsg.includes(bMsg) && !bMsg.includes(aMsg)) return false;
+  return true;
 }
 
 export const EXPLABS_ACCOUNT = /free_limit_reached|card_required|free_tier_requires_payment|verify with a payment method|insufficient[_ ](credits|balance)/i;
@@ -1757,23 +1893,93 @@ export default {
     }
 
     const controller = new AbortController();
-    const reserveSwitch = createSwitchBudget();
-    let goPausedUntil = 0;
-    const paidReturn = new Map(); // sessionID -> { preferred, at }
-    const recentSwitch = new Map(); // sessionID -> { from, to, at, turn, stuckCount }
-    const sameModelRetries = new Map(); // `${sessionID}:${model}` -> { count, paramCount, at }
-    const sessionModels = new Map(); // sessionID -> last resolved "provider/model"
+    const shared = getSharedFailoverState(getDir());
+    const reserveSwitch = createSwitchBudget(shared.switchBudgetTurns);
+    const paidReturn = shared.paidReturn; // sessionID -> { preferred, at }
+    const recentSwitch = shared.recentSwitch; // sessionID -> { from, to, at, turn, stuckCount }
+    const sameModelRetries = shared.sameModelRetries; // `${sessionID}:${model}` -> { count, paramCount, at }
+    const sessionModels = shared.sessionModels; // sessionID -> last resolved "provider/model"
     const freshStep = new Set(); // sessionID currently on first step of turn
     const seenSteps = new Set(); // sessionIDs that have observed experimental.step
-    const handledIdleErrors = new Set(); // `${sessionID}:${errorKey}` deduplication across execution.failed + idle
-    const pendingCliffPayload = new Map(); // sessionID -> { targetModel, targetWindow, targetSafeBudget, prevModel, stage, action, messages, at }
-    const pendingVisionGuard = new Map(); // sessionID -> { model, at }
+    const handledIdleErrors = shared.handledIdleErrors; // `${sessionID}:${errorKey}` shared across instances
+    const pendingCliffPayload = shared.pendingCliffPayload; // sessionID -> { targetModel, ... }
+    const pendingVisionGuard = shared.pendingVisionGuard; // sessionID -> { model, at }
 
-    const recoverFailedSession = async (sessionID, errObj = null, preloadedMessages = null) => {
+    const recoverFailedSession = async (sessionID, errObj = null, preloadedMessages = null, eventMeta = null) => {
       if (process.env.OPENCODE_NO_FAILOVER === "1" || !sessionID) return false;
+      const recoveryStartedAt = Date.now();
+      // Acquire per-session in-flight recovery lock synchronously BEFORE any await so concurrent
+      // folder instances receiving the same session.execution.failed event never race.
+      const activeLock = shared.inFlightRecoveries.get(sessionID);
+      if (activeLock && recoveryStartedAt - activeLock.startedAt < 60_000) {
+        log(`${sessionID} skipping duplicate concurrent recovery (already in flight)`);
+        return false;
+      }
+      const lockToken = { startedAt: recoveryStartedAt };
+      capMap(shared.inFlightRecoveries, sessionID, lockToken);
       try {
         const messages = preloadedMessages ?? (await api.session.context?.({ sessionID }) || []);
-        const last = (messages || []).filter((m) => m?.type === "assistant").at(-1);
+        const meaningfulMsgs = (Array.isArray(messages) ? messages : []).filter(
+          (m) => m && m.type !== "idle" && m.type !== "model-switched"
+        );
+        let lastAssistantIdx = -1;
+        for (let i = meaningfulMsgs.length - 1; i >= 0; i--) {
+          if (meaningfulMsgs[i]?.type === "assistant" || meaningfulMsgs[i]?.role === "assistant") {
+            lastAssistantIdx = i;
+            break;
+          }
+        }
+        const last = lastAssistantIdx >= 0 ? meaningfulMsgs[lastAssistantIdx] : null;
+        const trailingMsgs = lastAssistantIdx >= 0 ? meaningfulMsgs.slice(lastAssistantIdx + 1) : [];
+        const hasTrailingNonSyntheticUser = trailingMsgs.some(
+          (m) => (m?.type === "user" || m?.role === "user") && !m.synthetic && m.metadata?.source !== "auto-failover"
+        );
+        const hasTrailingFailoverContinuation = trailingMsgs.some(
+          (m) => m?.metadata?.source === "auto-failover" || (m?.synthetic && /Seamless continuation/i.test(String(m?.text || "")))
+        );
+        const evMsgId = eventMeta?.messageID || errObj?.messageID || null;
+        const evModel = parseModel(eventMeta?.model || errObj?.model);
+
+        if (errObj && last) {
+          // Stale-event guard 1: conversation tail already completed cleanly without error.
+          if (trailingMsgs.length === 0 && last.finish !== "error" && !last.error) {
+            log(`${sessionID} ignoring stale execution.failed: latest assistant message ${last.id || ""} already completed (${last.finish || "ok"})`);
+            return false;
+          }
+          // Stale-event guard 2: event references an older message ID no longer at the tail.
+          if (evMsgId && last.id && evMsgId !== last.id && !hasTrailingNonSyntheticUser) {
+            log(`${sessionID} ignoring stale execution.failed for message ${evMsgId} (latest is ${last.id})`);
+            return false;
+          }
+          // Stale-event guard 3: session already moved to a newer model than the failing event's model.
+          const lastModel = parseModel(last.model);
+          if (evModel && lastModel && evModel !== lastModel && !hasTrailingNonSyntheticUser) {
+            log(`${sessionID} ignoring stale execution.failed for ${evModel} (latest assistant is on ${lastModel})`);
+            return false;
+          }
+          // Stale-event guard 4: failed assistant step already has a trailing auto-failover continuation.
+          if (last.finish === "error" && hasTrailingFailoverContinuation && !hasTrailingNonSyntheticUser) {
+            const sameAsLastErr = errorsRoughlyMatch(errObj, last.error);
+            const lastAlreadyHandled = Boolean(last.id && handledIdleErrors.has(`${sessionID}:${last.id}`));
+            if (sameAsLastErr || lastAlreadyHandled) {
+              log(`${sessionID} ignoring stale execution.failed: ${last.id || "last error"} already recovered with continuation`);
+              return false;
+            }
+          }
+          // Stale-event guard 5: event error no longer matches the latest assistant message's error.
+          if (trailingMsgs.length === 0 && last.error && !errorsRoughlyMatch(errObj, last.error)) {
+            log(`${sessionID} ignoring stale execution.failed: event error does not match latest assistant error`);
+            return false;
+          }
+        }
+        const curTurn = userTurnID(messages);
+        const prevSw = recentSwitch.get(sessionID);
+        if (evModel && prevSw && prevSw.from === evModel && recoveryStartedAt - prevSw.at < 15_000 &&
+            (curTurn == null || prevSw.turn == null || curTurn === prevSw.turn)) {
+          log(`${sessionID} ignoring stale execution.failed for already-switched model ${evModel}`);
+          return false;
+        }
+
         const error = errObj || last?.error;
         if (!error) return false;
 
@@ -1782,10 +1988,10 @@ export default {
         const errMsg = error.message || "";
         const errBody = typeof error.response?.body === "string" ? error.response.body : "";
         const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
-        if (contentRejected(errType, errText)) return false;
+        if (contentRejected(errType, errText, status)) return false;
 
-        let resolvedIdleModel = parseModel(last?.model);
-        let idleAgent = last?.agent || "build";
+        let resolvedIdleModel = (!hasTrailingNonSyntheticUser && trailingMsgs.length === 0 ? parseModel(last?.model) : "") || evModel;
+        let idleAgent = (!hasTrailingNonSyntheticUser ? last?.agent : "") || "build";
         if (!resolvedIdleModel) {
           const info = await getSessionInfo(api, sessionID);
           resolvedIdleModel = parseModel(info?.model);
@@ -1801,13 +2007,14 @@ export default {
             if (recordUnsupportedParam(resolvedIdleModel, p, getDir()).newlyLearned) anyNew = true;
           }
           if (anyNew) {
-            const errorIdentity = last?.id || last?.time?.created || `${resolvedIdleModel}:param:${idleBadParams.join(",")}`;
+            const errorIdentity = (!hasTrailingNonSyntheticUser && trailingMsgs.length === 0 && (last?.id || last?.time?.created))
+              || `${resolvedIdleModel}:param:${idleBadParams.join(",")}`;
             const errKey = `${sessionID}:${errorIdentity}`;
             if (handledIdleErrors.has(errKey)) return false;
             capSet(handledIdleErrors, errKey);
             log(`learned unsupported parameter(s) '${idleBadParams.join(", ")}' for ${resolvedIdleModel} (recovery); retrying same model`);
             if (api.session.synthetic) {
-              const claim = tryClaim(sessionID, "auto-failover", Date.now());
+              const claim = tryClaim(sessionID, "auto-failover", recoveryStartedAt, { claimKey: errKey });
               if (claim.ok) {
                 await api.session.synthetic({
                   sessionID,
@@ -1825,12 +2032,13 @@ export default {
         const isLimit = isPaymentRequiredIdle || errType === "provider.chatgpt-limit" || errType === "provider.quota" ||
           errType === "provider.rate-limit" || errType === "provider.free-limit" ||
           errType === "provider.go-active" || status === 429 || CHATGPT_LIMIT.test(errText) ||
-          /FreeLimitGoActiveError|OpenCode Go is active|rate limit|quota|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits/i.test(errText) ||
+          /FreeLimitGoActiveError|OpenCode Go is active|rate limit|quota|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|model_cooldown|cooling down/i.test(errText) ||
           EXPLABS_ACCOUNT.test(errText);
         const isNoRoute = errType === "provider.no-route" || status === 404 || MODEL_UNAVAILABLE.test(errText) ||
           /no compatible targets for chat/i.test(errText);
         const isConnRefusedIdle = /connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport";
-        const isServerFail = status >= 500 || status === 403 || errType === "provider.invalid-output" ||
+        const isServerFail = status >= 500 || status === 403 || errType === "provider.internal" || errType === "provider.invalid-output" ||
+          EMBEDDED_5XX_RE.test(errText) || SERVICE_UNAVAILABLE_RE.test(errText) ||
           (status === 401 && MISSING_KEY.test(errText)) ||
           /combo.*timeout|upstream.*stream.*failed|all targets were skipped/i.test(errText);
         if (!isLimit && !isNoRoute && !isConnRefusedIdle && !isServerFail) return false;
@@ -1842,15 +2050,19 @@ export default {
         if (!currentModel && unavailableModel) currentModel = unavailableModel;
         if (!currentModel) return false;
 
-        const errorIdentity = last?.id || last?.time?.created || `${currentModel}:${errType}:${errMsg.slice(0, 100)}`;
+        const tailAnchor = trailingMsgs.length > 0 ? `after:${meaningfulMsgs.at(-1)?.id || meaningfulMsgs.length}:` : "";
+        const errorIdentity = (!hasTrailingNonSyntheticUser && trailingMsgs.length === 0 && (last?.id || last?.time?.created))
+          || evMsgId
+          || `${tailAnchor}${currentModel}:${errType}:${errMsg.slice(0, 100)}`;
         const errKey = `${sessionID}:${errorIdentity}`;
         if (handledIdleErrors.has(errKey)) return false;
         capSet(handledIdleErrors, errKey);
 
         if (currentModel.startsWith("opencode-go/") || unavailableModel.startsWith("opencode-go/") || agent === "balanced") {
-          goPausedUntil = Date.now() + 180000;
+          shared.goPausedUntil = Date.now() + 180000;
         }
-        const acct = isLimit ? accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType, error.retryAfterMs || 0) : null;
+        const retryAfterS = extractRetryAfterSeconds(error, errText);
+        const acct = isLimit ? accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType, error.retryAfterMs || (retryAfterS ? retryAfterS * 1000 : 0)) : null;
         if (acct) {
           coolAll(acct.models, "account limit", acct.seconds);
           log(`${acct.what} reached (recovery); cooling ${acct.models.length} route(s) for ${Math.round(acct.seconds / 60)} min`);
@@ -1863,13 +2075,16 @@ export default {
           log(`HTTP 402 on ${currentModel} (recovery); cooling ${toCool.length} route(s) for 360 min`);
         } else if (isNoRoute) {
           const targetToCool = unavailableModel || currentModel;
-          coolAll([targetToCool], "model unavailable", 1800);
-          log(`model unavailable (recovery): ${targetToCool}; cooling 30 min`);
+          coolAll([targetToCool], "model unavailable", MODEL_UNAVAILABLE_COOLDOWN_S);
+          log(`model unavailable (recovery): ${targetToCool}; cooling ${Math.round(MODEL_UNAVAILABLE_COOLDOWN_S / 60)} min`);
         } else if (isConnRefusedIdle && currentModel.startsWith("omniroute/")) {
           const omniModels = allKnownModels([currentModel]).filter((m) => m.startsWith("omniroute/"));
           if (omniModels.length) coolAll(omniModels, "gateway unreachable", 30);
           wakeOmniRoute();
           log(`gateway unreachable (recovery): cooling ${omniModels.length} omniroute route(s) for 30 s`);
+        } else if (isLimit && retryAfterS) {
+          coolAll([currentModel], `provider rate-limit/cooldown (recovery, ${retryAfterS}s)`, retryAfterS);
+          log(`${currentModel} rate-limit/cooldown (recovery): honoring provider retryAfter ${retryAfterS}s (${Math.round(retryAfterS / 60)} min)`);
         } else {
           recordFailure(currentModel, `provider failure (recovery): ${errType || status || "limit"}`);
         }
@@ -1956,15 +2171,16 @@ export default {
           }
         }
 
-        recordDowngradeIfNeeded(sessionID, currentModel, next, policy, ladderDataIdle.meta, getDir());
+        const downgradedIdle = recordDowngradeIfNeeded(sessionID, currentModel, next, policy, ladderDataIdle.meta, getDir());
+        if (!downgradedIdle) clearDowngradeIfRecovered(sessionID, next, policy, getDir());
         const reasonLabel = isNoRoute ? (errType || "provider.no-route")
           : isConnRefusedIdle ? (errType || "provider.transport")
           : (errType || "limit");
         log(`recovery failing over ${currentModel} -> ${next} (${reasonLabel})`);
-        capMap(recentSwitch, sessionID, { from: currentModel, to: next, at: Date.now(), turn: userTurnID(messages) });
+        capMap(recentSwitch, sessionID, { from: currentModel, to: next, at: Date.now(), turn: curTurn });
         await api.session.switchModel({ sessionID, model: toModelObj(next) });
         if (api.session.synthetic) {
-          const claim = tryClaim(sessionID, "auto-failover", Date.now());
+          const claim = tryClaim(sessionID, "auto-failover", recoveryStartedAt, { claimKey: errKey });
           if (claim.ok) {
             await api.session.synthetic({
               sessionID,
@@ -1977,6 +2193,10 @@ export default {
       } catch (err) {
         log(`recovery failover error: ${err.message}`);
         return false;
+      } finally {
+        if (shared.inFlightRecoveries.get(sessionID) === lockToken) {
+          shared.inFlightRecoveries.delete(sessionID);
+        }
       }
     };
 
@@ -2213,7 +2433,10 @@ export default {
               } else if (ev.sessionID && typeof api.session.switchModel === "function") {
                 await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(resolved) });
               }
-              if (ev.sessionID) capMap(sessionModels, ev.sessionID, resolved);
+              if (ev.sessionID) {
+                capMap(sessionModels, ev.sessionID, resolved);
+                clearDowngradeIfRecovered(ev.sessionID, resolved, cfgResolve, getDir());
+              }
               if (requireVisionResolve && ev.sessionID && !checkVisionModel(resolved, getDir())) {
                 capMap(pendingVisionGuard, ev.sessionID, { model: resolved, at: Date.now() });
               }
@@ -2223,6 +2446,9 @@ export default {
           }
 
           if (!cur || freeChore) return;
+          if (ev.sessionID && ev.kind === "primary" && isPaidOrPlanModel(cur, cfgResolve)) {
+            clearDowngradeIfRecovered(ev.sessionID, cur, cfgResolve, getDir());
+          }
           const isFirstStep = ev.step !== undefined
             ? !(ev.step > 1)
             : (!seenSteps.has(ev.sessionID) || freshStep.has(ev.sessionID));
@@ -2246,6 +2472,7 @@ export default {
             });
             if (targetPaid && targetPaid !== cur) {
               paidReturn.delete(ev.sessionID);
+              clearDowngradeIfRecovered(ev.sessionID, targetPaid, cfgResolve, getDir());
               if (sameProvider(cur, targetPaid)) {
                 ev.model = toModelObj(targetPaid);
                 if (ev.sessionID) capMap(sessionModels, ev.sessionID, targetPaid);
@@ -2265,6 +2492,7 @@ export default {
             const cfg = cfgResolve;
             if (isPaidModel(cur, cfg)) {
               paidReturn.delete(ev.sessionID);
+              clearDowngradeIfRecovered(ev.sessionID, cur, cfg, getDir());
             } else if (isFreeModel(cur, cfg)) {
               const st = stResolve;
               const goOut = goOutResolve;
@@ -2275,6 +2503,7 @@ export default {
                 : paidFallback("", ladders(), isCooling, cfg, categoryFor(ev.agent, cur));
               if (target) {
                 paidReturn.delete(ev.sessionID);
+                clearDowngradeIfRecovered(ev.sessionID, target, cfg, getDir());
                 if (sameProvider(cur, target)) {
                   ev.model = toModelObj(target);
                   log(`${ev.sessionID} paid failback: ${cur} -> ${target}`);
@@ -2287,7 +2516,7 @@ export default {
             }
           }
           if (ev.agent === "balanced" && ev.kind === "primary") {
-            const target = balancedTarget(ev, cur, cfgResolve, stResolve, goPausedUntil, isPinned);
+            const target = balancedTarget(ev, cur, cfgResolve, stResolve, shared.goPausedUntil, isPinned);
             if (target) {
               if (!sameProvider(cur, target)) {
                 if (!ev.sessionID || typeof api.session.switchModel !== "function") return;
@@ -2336,13 +2565,13 @@ export default {
           const errMsg = event.error?.message || "";
           const errBody = typeof event.error?.response?.body === "string" ? event.error.response.body : "";
           const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
-          if (contentRejected(errType, errText)) {
+          if (contentRejected(errType, errText, status)) {
             if (event.decision) event.decision.retry = false;
             log(`${event.sessionID} content rejected; stopping without retry`);
             return;
           }
           if (currentModel.startsWith("opencode-go/") || event.agent === "balanced") {
-            goPausedUntil = nowMs + 180000;
+            shared.goPausedUntil = nowMs + 180000;
           }
 
           const isFreeCap = freeAccountCapped(currentModel, errType, errText);
@@ -2364,12 +2593,14 @@ export default {
             /\b(?:payment[_ ]required|card[_ ]required|free_tier_requires_payment|billing[_ ]not[_ ]enabled|credit[_ ]balance[_ ]is[_ ]too[_ ]low)\b/i.test(errText);
           const isQuota = isPaymentRequired || status === 429 || errType === "provider.rate-limit" || errType === "provider.quota" ||
             errType === "provider.chatgpt-limit" ||
-            /rate limit|quota|too many|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|out of credits|credentials for model .+ are cooling down/i.test(errText) ||
+            /rate limit|quota|too many|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|out of credits|model_cooldown|cooling down|credentials for model .+ are cooling down/i.test(errText) ||
             (currentModel.startsWith("explabs/") && EXPLABS_ACCOUNT.test(errText));
           const isBlocked = status === 403 || isPaymentRequired || (currentModel.startsWith("opencode-go/") && [401, 402].includes(status)) ||
             /abusive traffic|not available.*network|forbidden/i.test(errText);
           const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped|no compatible targets for chat/i.test(errText);
-          const isInternal = status >= 500 || errType === "provider.invalid-output" || /internal|failed with http/i.test(errText) || isComboIssue;
+          const isInternal = status >= 500 || errType === "provider.internal" || errType === "provider.invalid-output" ||
+            EMBEDDED_5XX_RE.test(errText) || SERVICE_UNAVAILABLE_RE.test(errText) ||
+            /internal|failed with http/i.test(errText) || isComboIssue;
           const isStall = /sse read timed out|stream idle timeout|chunk timeout|idle timeout/i.test(errText);
           const isConnRefused = /connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport";
           const isLocalOmniRefused = isConnRefused && currentModel.startsWith("omniroute/") && /connectionrefused|unable to connect|econnrefused/i.test(errText);
@@ -2461,7 +2692,7 @@ export default {
             wakeOmniRoute();
           }
           if (isModelUnavailable && attempt >= 1) {
-            coolAll([currentModel], "model unavailable", 21600);
+            coolAll([currentModel], "model unavailable", MODEL_UNAVAILABLE_COOLDOWN_S);
           }
           const transientStrongStream = status === 200 && onStrong && !isQuota && !isBlocked && !isInternal && !isStall && !isContextOverflow && !isTooLargeForModel && !isConnRefused;
           const shouldFailover = isFreeCap || (isMissingKey && attempt >= 1) || (isModelUnavailable && attempt >= 1) ||
@@ -2470,7 +2701,8 @@ export default {
                               isConnRefused || isThoughtSignature));
           if (!shouldFailover) return;
 
-          const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType, event.error?.retryAfterMs || 0);
+          const retryAfterS = extractRetryAfterSeconds(event.error, errText);
+          const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType, event.error?.retryAfterMs || (retryAfterS ? retryAfterS * 1000 : 0));
           if (acct) {
             coolAll(acct.models, "account limit", acct.seconds);
             log(`${acct.what} is out for every model (${acct.models.length} routes) for ${Math.round(acct.seconds / 60)} min; skipping them all`);
@@ -2482,7 +2714,12 @@ export default {
             coolAll(toCool, "HTTP 402 payment/quota required", 6 * 3600);
             log(`HTTP 402 on ${currentModel}; cooling ${toCool.length} route(s) for 360 min`);
           } else if (!isFreeCap && !isMissingKey && !isModelUnavailable) {
-            recordFailure(currentModel, `provider failure: status ${Number(status) || 0}`);
+            if (isQuota && retryAfterS) {
+              coolAll([currentModel], `provider rate-limit/cooldown (${retryAfterS}s)`, retryAfterS);
+              log(`${currentModel} rate-limit/cooldown: honoring provider retryAfter ${retryAfterS}s (${Math.round(retryAfterS / 60)} min)`);
+            } else {
+              recordFailure(currentModel, `provider failure: status ${Number(status) || 0}`);
+            }
           }
           const cat = categoryFor(event.agent, currentModel);
           const stNow = cooldownState();
@@ -2617,7 +2854,8 @@ export default {
             }
           }
 
-          recordDowngradeIfNeeded(event.sessionID, currentModel, next, policy, ladderData.meta, getDir());
+          const downgradedRetry = recordDowngradeIfNeeded(event.sessionID, currentModel, next, policy, ladderData.meta, getDir());
+          if (!downgradedRetry) clearDowngradeIfRecovered(event.sessionID, next, policy, getDir());
           log(`failing over ${currentModel} -> ${next} (attempt ${attempt}, status ${status})`);
           sameModelRetries.delete(retryKey);
           capMap(recentSwitch, event.sessionID, { from: currentModel, to: next, at: Date.now(), turn, stuckCount: 0 });
@@ -2644,10 +2882,13 @@ export default {
           if (!last) return;
 
           if (last.finish !== "error" || !last.error) {
+            const cur = parseModel(last.model);
+            const cfg = loadZenithConfig();
+            if (cur && isPaidOrPlanModel(cur, cfg)) {
+              clearDowngradeIfRecovered(ev.sessionID, cur, cfg, getDir());
+            }
             const ret = paidReturn.get(ev.sessionID);
             if (ret && !isPinned(ev.sessionID)) {
-              const cur = parseModel(last.model);
-              const cfg = loadZenithConfig();
               if (freeChorePolicy(last.agent, cfg) || isPaidModel(cur, cfg)) {
                 paidReturn.delete(ev.sessionID);
               } else if (cur && isFreeModel(cur, cfg)) {
@@ -2660,6 +2901,7 @@ export default {
                   : paidFallback("", ladders(), isCooling, cfg, categoryFor(last.agent || "build", cur));
                 if (target && target !== cur) {
                   paidReturn.delete(ev.sessionID);
+                  clearDowngradeIfRecovered(ev.sessionID, target, cfg, getDir());
                   log(`${ev.sessionID} idle paid failback: ${cur} -> ${target}`);
                   await api.session.switchModel({ sessionID: ev.sessionID, model: toModelObj(target) });
                 }
@@ -2684,7 +2926,11 @@ export default {
             if (ev?.type && ev.type !== "session.execution.failed") continue;
             const sid = ev?.data?.sessionID || ev?.sessionID || ev?.properties?.sessionID;
             const errObj = ev?.data?.error || ev?.error || ev?.properties?.error;
-            if (sid) await recoverFailedSession(sid, errObj);
+            const eventMeta = {
+              messageID: ev?.data?.messageID || ev?.data?.messageId || ev?.messageID || ev?.properties?.messageID || null,
+              model: ev?.data?.model || ev?.model || ev?.properties?.model || null,
+            };
+            if (sid) await recoverFailedSession(sid, errObj, null, eventMeta);
           }
         } catch (err) {
           if (!controller.signal.aborted) log(`execution.failed listener error: ${err?.message || err}`);

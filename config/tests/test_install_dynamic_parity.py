@@ -393,7 +393,8 @@ class DeployBundleDynamicResolutionTest(unittest.TestCase):
                 'NVIDIA_API_KEY="nvapi-real-123" # inline comment\n'
                 "export OPENROUTER_API_KEY='sk-or-real-456' # note\n"
                 'BAD_PLACEHOLDER="sk-your-placeholder"\n'
-                'SPECIAL_VAL="a&b|c!d"\n',
+                'SPECIAL_VAL="a&b|c!d"\n'
+                'QUOTE_BREAKOUT="a\\"b&calc"\n',
                 encoding="utf-8",
             )
             res = subprocess.run(
@@ -409,6 +410,7 @@ class DeployBundleDynamicResolutionTest(unittest.TestCase):
             self.assertIn("SPECIAL_VAL=a&b|c!d", lines)
             self.assertFalse(any(line.startswith("OPENAI_API_KEY=") for line in lines))
             self.assertFalse(any(line.startswith("BAD_PLACEHOLDER=") for line in lines))
+            self.assertFalse(any(line.startswith("QUOTE_BREAKOUT=") for line in lines))
 
 
 class LinuxInstallWrapperParityTest(unittest.TestCase):

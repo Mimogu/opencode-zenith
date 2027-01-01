@@ -1574,7 +1574,7 @@ def _cli(argv: list[str]) -> int:
         if env_file.is_file():
             with contextlib.suppress(OSError):
                 for k, v in parse_env_keys(env_file.read_text(encoding="utf-8", errors="replace")).items():
-                    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k) and not any(ch in v for ch in ("\r", "\n", "\x00")):
+                    if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k) and not any(ch in v for ch in ("\r", "\n", "\x00", '"')):
                         print(f"{k}={v}")
         return 0
 

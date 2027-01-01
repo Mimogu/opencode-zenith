@@ -38,6 +38,24 @@ test("the same checker may send again on a later idle", async () => {
   expect(tryClaim("s3", "verify-claims", begin()).ok).toBe(true);
 });
 
+test("same-source duplicate claims on the same idle or rapid auto-failover bursts are refused", async () => {
+  const idleEv = { sessionID: "s_same_idle", background: [] };
+  const t = begin(idleEv);
+  expect(tryClaim("s_same_idle", "verify-claims", t).ok).toBe(true);
+  expect(tryClaim("s_same_idle", "verify-claims", begin(idleEv))).toEqual({ ok: false, by: "verify-claims" });
+
+  // Rapid auto-failover duplicates from racing instances are blocked even with fresh Date.now()
+  expect(tryClaim("s_af_race", "auto-failover", Date.now()).ok).toBe(true);
+  await new Promise((r) => setTimeout(r, 15));
+  expect(tryClaim("s_af_race", "auto-failover", Date.now())).toEqual({ ok: false, by: "auto-failover" });
+
+  // Distinct claimKeys allow a legitimate second failover in the same session, while duplicate claimKeys are blocked
+  expect(tryClaim("s_af_key", "auto-failover", Date.now(), { claimKey: "err-1" }).ok).toBe(true);
+  await new Promise((r) => setTimeout(r, 10));
+  expect(tryClaim("s_af_key", "auto-failover", Date.now(), { claimKey: "err-1" })).toEqual({ ok: false, by: "auto-failover" });
+  expect(tryClaim("s_af_key", "auto-failover", Date.now(), { claimKey: "err-2" }).ok).toBe(true);
+});
+
 test("sequential idle hooks sharing the same idle event object block double nudges even across async gaps", async () => {
   const idleEv1 = { sessionID: "ses_seq_ev", background: [] };
   const t1 = begin(idleEv1);

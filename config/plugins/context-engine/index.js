@@ -63,7 +63,7 @@ import {
 } from "./handoff.mjs";
 import { SessionHandoffCoordinator } from "./session-handoff.mjs";
 import { appsIn } from "./apps.mjs";
-import { Vision } from "./vision.mjs";
+import { Vision, DEFAULT_FAILURE_TTL_MS } from "./vision.mjs";
 import { Browsers, browserSheet, browserServers } from "./browsers.mjs";
 import { notifyReview } from "./notify.mjs";
 import { snapshot as cacheSnapshot, diffSnapshots as cacheDiff, record as cacheRecord, takePrevious as cacheTakePrev, observeRequest } from "./cache-diagnostics.mjs";
@@ -251,10 +251,13 @@ async function learnChat(prompt, configDir = resolveConfigDir()) {
   throw new Error(last || "no model");
 }
 
+const VISION_RANKING_MAX_AGE_SEC = 7 * 86400;
 function pickRankedVisionModel(rankingPath, cfg) {
   try {
     if (!fs.existsSync(rankingPath)) return "";
     const rk = JSON.parse(fs.readFileSync(rankingPath, "utf-8").replace(/^\uFEFF/, ""));
+    const at = Number(rk?.at || 0);
+    if (!Number.isFinite(at) || at <= 0 || Date.now() / 1000 - at > VISION_RANKING_MAX_AGE_SEC) return "";
     const models = rk?.models;
     if (!models || typeof models !== "object") return "";
     const rows = [];
@@ -449,6 +452,14 @@ function getSharedResources(configDir, { doRecall, doSkills, doPlaybooks }) {
         }
         return "auto";
       },
+      // Only hard-pin `--model <id>` in bin/see when cfg.visionModel is explicitly configured by
+      // the user; otherwise let bin/see run in auto mode so it walks its full ranked -> gateway ->
+      // direct fallback chain and triggers background stale-ranking recalibration.
+      isExplicitModel: () => {
+        const cfg = fs.existsSync(zenithCfgPath) ? loadZenithConfig(zenithCfgPath) : loadZenithConfig();
+        return typeof cfg.visionModel === "string" && Boolean(cfg.visionModel.trim());
+      },
+      failureTtlMs: DEFAULT_FAILURE_TTL_MS,
       configPath: fs.existsSync(zenithCfgPath) ? zenithCfgPath : undefined,
       seeBin: resolveConfigFile(configDir, "bin/see"),
       cachePath: path.join(stateDir, "vision-cache.json"),
@@ -519,6 +530,8 @@ function getSharedResources(configDir, { doRecall, doSkills, doPlaybooks }) {
       stepNotices: new Map(),         // Map<sessionID, string[]> queued mid-turn notices
       sentStepNoticeKeys: new Set(),  // `${sessionID}:${noticeKey}` deduplication
       lockedToolNotices: new Map(),   // Map<sessionID, Map<toolResultId, string>> fallback tail locks
+      lockedLinkAnnotations: new Map(), // Map<sessionID, Map<toolResultId, string>> prompt-cache-safe linkcheck locks
+      sentLinkToolIds: new Map(),     // Map<sessionID, Set<toolResultId>> tool results already sent to provider
       sessionRecalledTitles: new Map(),
       sessionDirs: new Map(),
       mediaSeen: new Map(),
@@ -610,6 +623,98 @@ function appendToLatestToolResult(messages, toolNoticeMap, queuedTexts) {
   return out;
 }
 
+const LINK_NOTE_MARKER = "\n\n[harness link check";
+
+function applyCacheAwareLinkNotes(messages, links, lockedMap, sentIds) {
+  if (!Array.isArray(messages)) return { messages, notes: 0 };
+  let out = messages;
+  const newlyAnnotated = new Set();
+
+  // 1. Re-apply locked linkcheck annotations on historical tool results so TTL expiration never mutates the cached prefix.
+  if (lockedMap && lockedMap.size > 0) {
+    for (let i = 0; i < out.length; i++) {
+      const m = out[i];
+      if (!Array.isArray(m?.content)) continue;
+      let copy = null;
+      for (let j = 0; j < m.content.length; j++) {
+        const part = m.content[j];
+        if (part?.type !== "tool-result" || !part.id || !lockedMap.has(part.id)) continue;
+        const locked = lockedMap.get(part.id);
+        const rt = resultText(part);
+        if (!rt || rt.text.includes("[harness link check")) continue;
+        copy ??= structuredClone(m);
+        resultText(copy.content[j]).set(`${rt.text}${locked}`);
+      }
+      if (copy) {
+        if (out === messages) out = messages.slice();
+        out[i] = copy;
+      }
+    }
+  }
+
+  // 2. Annotate ONLY tool results not already sent in an earlier cached request (never retroactively mutate sent prefix).
+  const candidate = links.annotate(out);
+  let notes = 0;
+  if (candidate.notes) {
+    let next = out;
+    for (let i = 0; i < out.length; i++) {
+      if (candidate.messages[i] === out[i]) continue;
+      const origMsg = out[i];
+      const candMsg = candidate.messages[i];
+      if (!Array.isArray(origMsg?.content) || !Array.isArray(candMsg?.content)) continue;
+      let copy = null;
+      for (let j = 0; j < origMsg.content.length; j++) {
+        const origPart = origMsg.content[j];
+        const candPart = candMsg.content[j];
+        if (origPart?.type !== "tool-result" || candPart?.type !== "tool-result") continue;
+        const origRt = resultText(origPart);
+        const candRt = resultText(candPart);
+        if (!origRt || !candRt || origRt.text === candRt.text) continue;
+        // Skip retroactive mutation of an already-sent tool result
+        if (origPart.id && sentIds.has(origPart.id)) continue;
+        const idx = candRt.text.indexOf(LINK_NOTE_MARKER);
+        const suffix = idx >= 0 ? candRt.text.slice(idx) : candRt.text.slice(origRt.text.length);
+        copy ??= structuredClone(origMsg);
+        resultText(copy.content[j]).set(candRt.text);
+        notes += 1;
+        if (origPart.id && lockedMap) {
+          lockedMap.set(origPart.id, suffix);
+          if (lockedMap.size > 80) lockedMap.delete(lockedMap.keys().next().value);
+          newlyAnnotated.add(origPart.id);
+        }
+      }
+      if (copy) {
+        if (next === out) next = out.slice();
+        next[i] = copy;
+      }
+    }
+    out = next;
+  }
+
+  // 3. Record all current tool-result IDs as sent so future turns cannot retroactively mutate them.
+  for (const m of out) {
+    if (!Array.isArray(m?.content)) continue;
+    for (const part of m.content) {
+      if (part?.type === "tool-result" && part.id && !sentIds.has(part.id)) {
+        sentIds.add(part.id);
+        if (sentIds.size > 500) sentIds.delete(sentIds.values().next().value);
+      }
+    }
+  }
+
+  return { messages: out, notes, newlyAnnotated: newlyAnnotated.size };
+}
+
+function turnSliceEnd(messages, envMap, turnId) {
+  const start = messages.findIndex((m, k) => m?.role === "user" && (m.id || String(k)) === turnId);
+  if (start < 0) return -1;
+  for (let i = start + 1; i < messages.length; i++) {
+    const m = messages[i];
+    if (m?.role === "user" && envMap.has(m.id || String(i))) return i;
+  }
+  return messages.length;
+}
+
 function sanitizeMigratedLegacyEnv(configDir) {
   if (
     process.env.OPENCODE_NO_SKILL_ROUTER !== "1" ||
@@ -686,6 +791,8 @@ export default {
       stepNotices,
       sentStepNoticeKeys,
       lockedToolNotices,
+      lockedLinkAnnotations,
+      sentLinkToolIds,
       sessionRecalledTitles,
       sessionDirs,
       mediaSeen,
@@ -1076,6 +1183,8 @@ export default {
             if (COMPACTION.test(text) && ev.sessionID) {
               turnEnvelopes.delete(ev.sessionID);
               lockedToolNotices.delete(ev.sessionID);
+              lockedLinkAnnotations.delete(ev.sessionID);
+              sentLinkToolIds.delete(ev.sessionID);
             }
             d = sessionDecision.get(ev.sessionID) || { blocks: [] };
             decisions.set(key, d);
@@ -1259,8 +1368,26 @@ export default {
             try {
               links.learn(ev.messages);
               await links.probe(ev.messages);
-              const r = links.annotate(ev.messages);
-              if (r.notes) { ev.messages = r.messages; log(`${ev.sessionID} linkcheck: flagged links in ${r.notes} tool result(s)`); }
+              if (cfg.cacheAwarePruning !== false && budget.hasCache && ev.sessionID) {
+                let lMap = lockedLinkAnnotations.get(ev.sessionID);
+                if (!lMap) {
+                  lMap = new Map();
+                  lockedLinkAnnotations.set(ev.sessionID, lMap);
+                  if (lockedLinkAnnotations.size > 300) lockedLinkAnnotations.delete(lockedLinkAnnotations.keys().next().value);
+                }
+                let sIds = sentLinkToolIds.get(ev.sessionID);
+                if (!sIds) {
+                  sIds = new Set();
+                  sentLinkToolIds.set(ev.sessionID, sIds);
+                  if (sentLinkToolIds.size > 300) sentLinkToolIds.delete(sentLinkToolIds.keys().next().value);
+                }
+                const r = applyCacheAwareLinkNotes(ev.messages, links, lMap, sIds);
+                ev.messages = r.messages;
+                if (r.notes) log(`${ev.sessionID} linkcheck: flagged links in ${r.notes} tool result(s)`);
+              } else {
+                const r = links.annotate(ev.messages);
+                if (r.notes) { ev.messages = r.messages; log(`${ev.sessionID} linkcheck: flagged links in ${r.notes} tool result(s)`); }
+              }
             } catch (e) { log(`linkcheck: ${e.message}`); }
           }
           if (doHints && Array.isArray(ev.messages)) {
@@ -1281,11 +1408,15 @@ export default {
           }
           if (doProgress && Array.isArray(ev.messages) && !isSubagentSession) {
             try {
-              // Apply across all known turns so earlier turns' progress notes never disappear on Turn K+1
+              // Apply per-turn strictly within each turn's slice so earlier turns' progress notes stay
+              // byte-identical on Turn K+1 without leaking step counts across user turn boundaries.
               for (const turnId of envMap.keys()) {
-                const p = addProgressNotes(ev.messages, turnId);
+                const end = turnSliceEnd(ev.messages, envMap, turnId);
+                if (end < 0) continue;
+                const slice = end < ev.messages.length ? ev.messages.slice(0, end) : ev.messages;
+                const p = addProgressNotes(slice, turnId);
                 if (p.notes) {
-                  ev.messages = p.messages;
+                  ev.messages = end < ev.messages.length ? [...p.messages, ...ev.messages.slice(end)] : p.messages;
                   if (turnId === id) log(`${ev.sessionID} progress: ${p.notes} note(s) in this turn`);
                 }
               }
@@ -1296,9 +1427,12 @@ export default {
           if (process.env.OPENCODE_NO_TAIL_RECITE !== "1" && Array.isArray(ev.messages) && !isSubagentSession) {
             try {
               for (const turnId of envMap.keys()) {
-                const tr = addTailRecitation(ev.messages, turnId);
+                const end = turnSliceEnd(ev.messages, envMap, turnId);
+                if (end < 0) continue;
+                const slice = end < ev.messages.length ? ev.messages.slice(0, end) : ev.messages;
+                const tr = addTailRecitation(slice, turnId);
                 if (tr.recitations) {
-                  ev.messages = tr.messages;
+                  ev.messages = end < ev.messages.length ? [...tr.messages, ...ev.messages.slice(end)] : tr.messages;
                   if (turnId === id) log(`${ev.sessionID} tail-recitation: ${tr.recitations} <active-objectives> block(s)`);
                 }
               }
@@ -1470,6 +1604,8 @@ export default {
             if (compactionCounts.size > 300) compactionCounts.delete(compactionCounts.keys().next().value);
             turnEnvelopes.delete(ev.sessionID);
             lockedToolNotices.delete(ev.sessionID);
+            lockedLinkAnnotations.delete(ev.sessionID);
+            sentLinkToolIds.delete(ev.sessionID);
           }
           writeCheckpoint(ev);
 

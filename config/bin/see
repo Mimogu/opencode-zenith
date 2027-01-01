@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -89,6 +90,10 @@ MODELS_DEV = CFG / "state/models-dev.json"
 VISION_AGENT = CFG / "agents/vision.md"
 MAX_EDGE = 1568  # larger images are downscaled server-side anyway; do it here so coords stay exact
 STALE_DAYS = 7
+GATEWAY_MODELS_TIMEOUT = 5
+GATEWAY_FALLBACK_ASK_TIMEOUT = 20
+_NETWORK_ERRORS = (OSError, urllib.error.URLError, http.client.HTTPException, ValueError, KeyError, RuntimeError)
+_TRANSPORT_ERRORS = (OSError, urllib.error.URLError, http.client.HTTPException)
 NOT_CHAT = re.compile(
     r"embed|rerank|whisper|tts|speech|image-gen|imagen|dall|flux|video|guard|moderation|omni-image|-image\b|flash-image",
     re.IGNORECASE,
@@ -419,7 +424,7 @@ def ask(model: str, key: str, b64: str, prompt: str, timeout: int,
 
 def gateway_models(key: str) -> list[str]:
     req = urllib.request.Request(_gateway_url() + "/models", headers={"Authorization": "Bearer " + key})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with urllib.request.urlopen(req, timeout=GATEWAY_MODELS_TIMEOUT) as r:
         return [m["id"] for m in json.load(r).get("data", [])]
 
 
@@ -466,7 +471,7 @@ def model_order(key: str) -> list[str]:
             fallback = ["auto/best-vision"] if vision_allowed("auto/best-vision", calibrate=False, policy=pol) else []
             try:
                 gateway_list = [m for m, v in candidates(key, calibrate=False) if v == "vision"][:6] or fallback
-            except (OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError):
+            except _NETWORK_ERRORS:
                 gateway_list = fallback
 
     direct_list = direct_vision_models(policy=pol)
@@ -599,7 +604,7 @@ def calibrate(key: str, budget: int, quiet: bool = False) -> None:
         t = time.time()
         try:
             score = grade(ask(m, key, b64, prompt, 60, max_tokens=600), truth)
-        except (OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as e:
+        except _NETWORK_ERRORS as e:
             score = 0.0
             if not quiet:
                 print(f"  {m}: error {str(e)[:80]}")
@@ -679,18 +684,31 @@ def to_original(text: str, scale: float, ox: int, oy: int) -> str:
 def first_answer(a: argparse.Namespace, key: str, b64: str, prompt: str) -> tuple[str, str, float]:
     errors = []
     requested = (a.model or "").strip() if isinstance(getattr(a, "model", None), str) else ""
-    models = model_order(key) if (not requested or requested.lower() == "auto") else [requested]
+    is_auto = not requested or requested.lower() == "auto"
+    models = model_order(key) if is_auto else [requested]
     if not models:
         errors.append("no permitted vision model (zenith-config routing policy excludes all candidates or no API keys configured)")
+    provs = direct_providers()
+    has_direct = any(_parse_direct_spec(m, provs) is not None for m in models)
+    gateway_unreachable = False
     for m in models:
         if not vision_allowed(m, calibrate=False):
             errors.append(f"{m}: {_block_reason(m, calibrate=False)}")
             continue
+        is_gateway = _parse_direct_spec(m, provs) is None
+        if is_gateway and gateway_unreachable:
+            errors.append(f"{m}: skipped (OmniRoute gateway unreachable)")
+            continue
+        call_timeout = min(a.timeout, GATEWAY_FALLBACK_ASK_TIMEOUT) if (is_gateway and is_auto and has_direct) else a.timeout
         t = time.time()
         try:
-            return ask(m, key, b64, prompt, a.timeout), m, time.time() - t
-        except (OSError, urllib.error.URLError, ValueError, KeyError, RuntimeError) as e:
+            return ask(m, key, b64, prompt, call_timeout), m, time.time() - t
+        except _NETWORK_ERRORS as e:
             errors.append(f"{m}: {str(e)[:120]}")
+            # Transport/timeout failure (not an HTTP 4xx/5xx from an upstream model) means the
+            # OmniRoute gateway socket itself is unresponsive/down: jump straight to direct providers.
+            if is_gateway and isinstance(e, _TRANSPORT_ERRORS) and not isinstance(e, urllib.error.HTTPError):
+                gateway_unreachable = True
     sys.exit("see: every vision model failed:\n  " + "\n  ".join(errors))
 
 

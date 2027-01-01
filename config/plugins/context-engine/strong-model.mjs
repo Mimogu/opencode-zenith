@@ -7,7 +7,7 @@ import os from "os";
 import { createRequire } from "module";
 import path from "path";
 import { fileURLToPath } from "url";
-import { allowed, isFreeModel, isModelListed, loadZenithConfig } from "../../lib/zenith-config.mjs";
+import { allowed, isFreeModel, isModelListed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 
 const require = createRequire(import.meta.url);
 const DEFAULT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -79,6 +79,19 @@ function isBlockedByPolicy(model, cfg) {
   if (Array.isArray(cfg?.weakModels) && isModelListed(id, cfg.weakModels)) return true;
   if (Array.isArray(cfg?.excludedModels) && isModelListed(id, cfg.excludedModels)) return true;
   return false;
+}
+
+/** True for non-proxy paid frontier/strong models (e.g. openai/gpt-6.3-astra, anthropic/claude-opus-5.5),
+ *  excluding free models, omniroute/* proxy routes, weak/flash/mini/haiku tiers, and policy-blocked IDs. */
+export function isPaidFrontierStrong(model, cfg = loadZenithConfig()) {
+  if (!model || typeof model !== "string") return false;
+  const id = model.split("#")[0].trim();
+  if (!id || PROXY_COMBO_ROUTE.test(id)) return false;
+  if (isBlockedByPolicy(id, cfg)) return false;
+  if (isFreeModel(id, cfg)) return false;
+  if (!isPaidModel(id, cfg)) return false;
+  if (WEAK_TIER_NAME.test(id)) return false;
+  return true;
 }
 
 function paidRankedModels(configDir) {
@@ -367,10 +380,15 @@ export function strongModel(current = "", { avoidCooling = false, cool, configDi
   // Unconfigured checkouts can rank free candidates, never paid catalog entries.
   const policy = freeOnly ? { ...zcfg, routingProfile: "free-only" } : zcfg;
   const eligible = (m) => zcfg.version === 1 ? allowed(m, "fallback", policy) : isFreeModel(m, zcfg);
+  // Never downgrade an already-strong paid frontier model to a free or omniroute/* proxy route
+  // unless `freeOnly: true` is explicitly requested (e.g. auto-failover from a rate-limited paid model).
+  const curId = String(current || "").split("#")[0].trim();
+  const curIsPaidStrong = !freeOnly && isPaidFrontierStrong(curId, zcfg);
   const primary = [];
   const addPrimary = (m) => {
-    if (!m || m === current || primary.includes(m)) return;
+    if (!m || m === current || m === curId || primary.includes(m)) return;
     if (isBlockedByPolicy(m, zcfg) || !eligible(m)) return;
+    if (curIsPaidStrong && !isPaidFrontierStrong(m, zcfg)) return;
     if (PROXY_COMBO_ROUTE.test(m) && !omniDeclared.has(m)) return;
     primary.push(m);
   };
@@ -392,9 +410,13 @@ export function strongModel(current = "", { avoidCooling = false, cool, configDi
     }
   } catch {}
 
-  // 3. Paid leaderboard models from ladders.json (`paid.categories`)
+  // 3. Paid leaderboard models from ladders.json (`paid.categories`) and configured paidModels
   for (const m of paidRankedModels(configDir)) {
     if (!WEAK_TIER_NAME.test(m)) addPrimary(m);
+  }
+  for (const raw of zcfg?.paidModels || []) {
+    const m = String(raw).split("#")[0].trim();
+    if (m && !WEAK_TIER_NAME.test(m) && !PROXY_COMBO_ROUTE.test(m)) addPrimary(m);
   }
 
   // 4. Top-scored healthy omniroute models in ladders.json (build/review >= 80)
@@ -408,19 +430,27 @@ export function strongModel(current = "", { avoidCooling = false, cool, configDi
   }
 
   // 6. Cold-start dynamic fallback: best declared OmniRoute combo if primary pool is still empty
-  if (!primary.length) {
+  if (!primary.length && !curIsPaidStrong) {
     for (const m of fallbackOmnirouteStrong(omniDeclared, opencodeCfg, configDir, zcfg)) {
       addPrimary(m);
     }
   }
 
+  // Tier-aware ranking: paid frontier strong models (0) > other direct non-free models (1) > free/omniroute routes (2).
+  const tier = (m) => {
+    if (isPaidFrontierStrong(m, zcfg)) return 0;
+    if (!PROXY_COMBO_ROUTE.test(m) && !isFreeModel(m, zcfg)) return 1;
+    return 2;
+  };
   const speed = stepSpeeds();
   const sec = (m) => speed.get(m) ?? (/thinking/.test(m) ? 40 : 25);
-  const best = primary.map((m, i) => ({ m, i, s: sec(m), c: coolSet.has(m) ? 1 : 0 }))
-    .sort((a, b) => a.c - b.c || a.s - b.s || a.i - b.i)[0];
+  const best = primary.map((m, i) => ({ m, i, t: tier(m), s: sec(m), c: coolSet.has(m) ? 1 : 0 }))
+    .sort((a, b) => a.c - b.c || a.t - b.t || a.s - b.s || a.i - b.i)[0];
   if (!best || best.c) {
-    const standby = standbyModels(configDir, eligible).filter((m) => m !== current && !coolSet.has(m))
-      .map((m, i) => ({ m, i, s: speed.get(m) ?? 25 })).sort((a, b) => a.s - b.s || a.i - b.i)[0];
+    const standby = standbyModels(configDir, eligible)
+      .filter((m) => m !== current && m !== curId && !coolSet.has(m) && (!curIsPaidStrong || isPaidFrontierStrong(m, zcfg)))
+      .map((m, i) => ({ m, i, t: tier(m), s: speed.get(m) ?? 25 }))
+      .sort((a, b) => a.t - b.t || a.s - b.s || a.i - b.i)[0];
     if (standby) return standby.m;
   }
   if (avoidCooling && best?.c) return null;
