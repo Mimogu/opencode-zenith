@@ -35,6 +35,10 @@ export const PAID_OR_PLAN_PROVIDERS = new Set([
 
 export const PAID_PROVIDER_SUFFIX_RE = /-(?:plan|pro|sub|subscription|copilot|enterprise)$/i;
 
+// Multi-model gateway providers: never record or apply learned unsupported params under
+// the bare gateway provider key, or one model's restriction pollutes every unrelated model.
+export const GATEWAY_PROVIDERS = new Set(["omniroute", "openrouter", "litellm", "vercel"]);
+
 const KNOWN_1M_ID = /(?:^|\/)(?:omni-(?!image\b)[\w.-]+|gemini-[\w.-]+|nemotron-3\.5-(?!lightning\b)[\w.-]+)/i;
 const KNOWN_262K_ID = /(?:^|\/)nemotron-3\.5-lightning[\w.-]*/i;
 
@@ -343,7 +347,8 @@ export function providerCapabilities(model, configDir) {
     }
   };
   if (unsupportedFile && typeof unsupportedFile === "object") {
-    if (provider) addList(unsupportedFile[provider]);
+    const isGw = Boolean(provider && GATEWAY_PROVIDERS.has(provider.toLowerCase()));
+    if (provider && !isGw) addList(unsupportedFile[provider]);
     if (fullKey) addList(unsupportedFile[fullKey]);
     if (id && id !== fullKey) addList(unsupportedFile[id]);
   }
@@ -491,12 +496,17 @@ export function recordUnsupportedParam(model, param, configDir) {
     data = {};
   }
 
-  const prevProviderList = provider && Array.isArray(data[provider]) ? data[provider] : [];
+  const isGatewayProvider = Boolean(provider && GATEWAY_PROVIDERS.has(provider.toLowerCase()));
+  const prevProviderList = !isGatewayProvider && provider && Array.isArray(data[provider]) ? data[provider] : [];
   const prevModelList = fullKey && Array.isArray(data[fullKey]) ? data[fullKey] : [];
   const alreadyKnownForModel = prevProviderList.includes(cleanParam) || prevModelList.includes(cleanParam);
 
+  const keysToRecord = isGatewayProvider && fullKey && fullKey !== provider
+    ? [fullKey]
+    : [provider, fullKey];
+
   let changed = false;
-  for (const key of [provider, fullKey]) {
+  for (const key of keysToRecord) {
     if (!key) continue;
     const list = Array.isArray(data[key]) ? [...data[key]] : [];
     if (!list.includes(cleanParam)) {

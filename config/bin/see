@@ -91,7 +91,10 @@ VISION_AGENT = CFG / "agents/vision.md"
 MAX_EDGE = 1568  # larger images are downscaled server-side anyway; do it here so coords stay exact
 STALE_DAYS = 7
 GATEWAY_MODELS_TIMEOUT = 5
-GATEWAY_FALLBACK_ASK_TIMEOUT = 20
+GATEWAY_FALLBACK_ASK_TIMEOUT = 15
+AUTO_TOTAL_BUDGET = 45
+PREFERRED_GATEWAY_VISION_COMBOS = ("omni-vision", "auto/vision", "auto/best-vision")
+EXCLUDED_AUTO_VISION_RE = re.compile(r"^(?:omniroute/)?dva/", re.IGNORECASE)
 _NETWORK_ERRORS = (OSError, urllib.error.URLError, http.client.HTTPException, ValueError, KeyError, RuntimeError)
 _TRANSPORT_ERRORS = (OSError, urllib.error.URLError, http.client.HTTPException)
 NOT_CHAT = re.compile(
@@ -390,7 +393,7 @@ def resolve_endpoint(model: str, gateway_key: str = "") -> tuple[str, str, str]:
     return _gateway_url() + "/chat/completions", gateway_key, _gateway_id(model)
 
 
-def ask(model: str, key: str, b64: str, prompt: str, timeout: int,
+def ask(model: str, key: str, b64: str, prompt: str, timeout: float,
         max_tokens: int = 1200, calibrate: bool = False) -> str:
     if not vision_allowed(model, calibrate=calibrate):
         raise RuntimeError(f"refusing vision model {_full_id(model)} ({_block_reason(model, calibrate=calibrate)})")
@@ -437,12 +440,28 @@ def load_ranking() -> dict:
         return {"models": {}, "at": 0}
 
 
-def ranked(rk: dict, min_score: float = 0.0) -> list[tuple[str, float, float]]:
+def _is_excluded_auto_vision(model: str) -> bool:
+    """Exclude broken devin-cli-agentic (`dva/*`) routes from calibration and auto-selection
+    unless explicitly requested via `--model`."""
+    return bool(EXCLUDED_AUTO_VISION_RE.match(str(model or "").split("#")[0].strip()))
+
+
+def ranked(rk: dict, min_score: float = 0.0, max_age_days: float | None = STALE_DAYS) -> list[tuple[str, float, float]]:
     rows = []
+    now = time.time()
+    max_age_s = max_age_days * 86400 if max_age_days is not None else None
     for m, info in rk.get("models", {}).items():
+        if _is_excluded_auto_vision(m):
+            continue
         runs = info.get("runs", [])[-3:]
         if not runs:
             continue
+        if max_age_s is not None:
+            last_at = max((r.get("at", 0) or 0 for r in runs), default=0)
+            # Filter real Unix timestamps older than max_age_days so probing broken models
+            # cannot keep months-old stale winners alive (tiny synthetic fixture timestamps < 1e9 kept).
+            if last_at >= 1_000_000_000 and (now - last_at) > max_age_s:
+                continue
         score = sum(r["score"] for r in runs) / len(runs)
         lat = sum(r["latency"] for r in runs) / len(runs)
         if score >= min_score:
@@ -451,12 +470,60 @@ def ranked(rk: dict, min_score: float = 0.0) -> list[tuple[str, float, float]]:
     return [(m, s, -nl) for s, nl, m in rows]
 
 
+def declared_gateway_vision_combos(policy: dict | None = None) -> list[str]:
+    """Return declared OmniRoute vision combos (`omni-vision`, `auto/vision`, etc.) from
+    opencode.json / ladders.json, filtered by policy and exclusions."""
+    pol = policy if policy is not None else oclib.routing_policy()
+    cfg = _load_opencode_config()
+    omni_models = ((cfg.get("providers") or {}).get("omniroute") or {}).get("models")
+    if not isinstance(omni_models, dict):
+        omni_models = {}
+    ladders = _load_json_file(CFG / "ladders.json")
+    vis_cat = (ladders.get("categories") or {}).get("vision") or []
+
+    declared: set[str] = set()
+    for mid, mcfg in omni_models.items():
+        if not isinstance(mid, str) or not mid.strip():
+            continue
+        if mid in PREFERRED_GATEWAY_VISION_COMBOS or (
+            isinstance(mcfg, dict) and _is_vision_capable(mid, mcfg)
+        ):
+            declared.add(mid)
+    for raw in vis_cat:
+        if isinstance(raw, str) and raw.startswith("omniroute/"):
+            gid = _gateway_id(raw)
+            if gid:
+                declared.add(gid)
+
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(mid: str) -> None:
+        if not mid or mid in seen or _is_excluded_auto_vision(mid):
+            return
+        if not vision_allowed(mid, calibrate=False, policy=pol):
+            return
+        seen.add(mid)
+        out.append(mid)
+
+    for pref in PREFERRED_GATEWAY_VISION_COMBOS:
+        if pref in declared:
+            add(pref)
+    for mid in sorted(declared):
+        if mid not in seen and re.search(r"(?:^|[/:_-])vision\b|gemini-[234]", mid, re.IGNORECASE):
+            add(mid)
+    return out
+
+
 def model_order(key: str) -> list[str]:
     rk = load_ranking()
     pol = oclib.routing_policy()
     gateway_list: list[str] = []
     if key:
-        good = [m for m, _s, _ in ranked(rk, 0.7) if vision_allowed(m, calibrate=False, policy=pol)]
+        good = [
+            m for m, _s, _ in ranked(rk, 0.7)
+            if not _is_excluded_auto_vision(m) and vision_allowed(m, calibrate=False, policy=pol)
+        ]
         if (not rk.get("models") or time.time() - rk.get("at", 0) > STALE_DAYS * 86400) and pol:
             # refresh in the background; this call goes ahead with what is known
             subprocess.Popen(
@@ -467,11 +534,20 @@ def model_order(key: str) -> list[str]:
         if good:
             gateway_list = good
         else:
-            # never measured yet: models.dev says these accept images
-            fallback = ["auto/best-vision"] if vision_allowed("auto/best-vision", calibrate=False, policy=pol) else []
+            # Ranked winners are empty or stale: prefer declared gateway vision combos
+            # (`omni-vision`, `auto/vision`, etc.) ahead of unscored candidates and slow direct routes.
+            declared = declared_gateway_vision_combos(policy=pol)
+            fallback = list(declared)
+            if not fallback and vision_allowed("auto/best-vision", calibrate=False, policy=pol):
+                fallback = ["auto/best-vision"]
             try:
-                gateway_list = [m for m, v in candidates(key, calibrate=False) if v == "vision"][:6] or fallback
+                cands = [m for m, v in candidates(key, calibrate=False) if v == "vision"][:6]
             except _NETWORK_ERRORS:
+                cands = []
+            for m in (*declared, *cands):
+                if m not in gateway_list:
+                    gateway_list.append(m)
+            if not gateway_list:
                 gateway_list = fallback
 
     direct_list = direct_vision_models(policy=pol)
@@ -527,7 +603,13 @@ def candidates(key: str, calibrate: bool = True) -> list[tuple[str, str]]:
     out = []
     for g in gateway_models(key):
         gw_id = f"omniroute/{g}" if _parse_direct_spec(g, provs) else g
-        if NOT_CHAT.search(g) or g.startswith("no-think/") or not vision_allowed(gw_id, calibrate=calibrate, policy=pol):
+        if (
+            NOT_CHAT.search(g)
+            or g.startswith("no-think/")
+            or _is_excluded_auto_vision(g)
+            or _is_excluded_auto_vision(gw_id)
+            or not vision_allowed(gw_id, calibrate=calibrate, policy=pol)
+        ):
             continue
         b = norm(g)
         v = md.get(b)
@@ -538,6 +620,8 @@ def candidates(key: str, calibrate: bool = True) -> list[tuple[str, str]]:
             continue  # models.dev says text-only
         if g.startswith("auto/") and not re.search(r"vision|multimodal", g):
             continue  # routers: only the ones that promise vision
+        if v is None and re.search(r"(?:^|[/:_-])vision\b", g, re.IGNORECASE):
+            v = True
         out.append((gw_id, "vision" if v else "unknown"))
     return out
 
@@ -689,9 +773,16 @@ def first_answer(a: argparse.Namespace, key: str, b64: str, prompt: str) -> tupl
     if not models:
         errors.append("no permitted vision model (zenith-config routing policy excludes all candidates or no API keys configured)")
     provs = direct_providers()
-    has_direct = any(_parse_direct_spec(m, provs) is not None for m in models)
     gateway_unreachable = False
-    for m in models:
+    t_start = time.monotonic()
+    total_budget = (min(float(a.timeout), float(AUTO_TOTAL_BUDGET)) if a.timeout >= 3 else 2.5) if is_auto else None
+    for idx, m in enumerate(models):
+        remaining = float(a.timeout)
+        if total_budget is not None:
+            remaining = total_budget - (time.monotonic() - t_start)
+            if remaining <= 0.25:
+                errors.append(f"total wall-clock budget ({total_budget:g}s) exhausted")
+                break
         if not vision_allowed(m, calibrate=False):
             errors.append(f"{m}: {_block_reason(m, calibrate=False)}")
             continue
@@ -699,7 +790,14 @@ def first_answer(a: argparse.Namespace, key: str, b64: str, prompt: str) -> tupl
         if is_gateway and gateway_unreachable:
             errors.append(f"{m}: skipped (OmniRoute gateway unreachable)")
             continue
-        call_timeout = min(a.timeout, GATEWAY_FALLBACK_ASK_TIMEOUT) if (is_gateway and is_auto and has_direct) else a.timeout
+        has_more = idx < len(models) - 1
+        if is_auto and total_budget is not None:
+            per_attempt = min(float(a.timeout), float(GATEWAY_FALLBACK_ASK_TIMEOUT)) if (has_more and a.timeout >= 3) else float(a.timeout)
+            if has_more and total_budget >= 3 and per_attempt >= total_budget:
+                per_attempt = max(1.0, total_budget / 2.0)
+            call_timeout = min(per_attempt, max(0.5, remaining))
+        else:
+            call_timeout = float(a.timeout)
         t = time.time()
         try:
             return ask(m, key, b64, prompt, call_timeout), m, time.time() - t

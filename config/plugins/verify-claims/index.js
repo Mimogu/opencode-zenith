@@ -17,6 +17,7 @@
 // Edited ~/.config/xdg-desktop-portal-wlr/config … Restarted the portal services" after running only
 // 14 read-only commands.
 //   OPENCODE_NO_VERIFY_CLAIMS=1  off entirely      OPENCODE_NO_OUTCOME_REVIEW=1  deterministic check only
+import crypto from "crypto";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -28,6 +29,7 @@ import { begin as gateBegin, tryClaim, claimedSince, markStart, markDone, waitDo
 import { isPinned, isStrong, strongModel, toModel } from "../context-engine/strong-model.mjs";
 import { allowed, isFreeModel, isModelListed, isPaidModel, loadZenithConfig } from "../../lib/zenith-config.mjs";
 import { notifyReview } from "../context-engine/notify.mjs";
+import { extractImagePart } from "../context-engine/vision.mjs";
 export { strongModel };
 
 const SELF_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -404,7 +406,8 @@ export async function detectIntroducedStubs(editedFiles, assistantText, cwd = pr
     const rel = path.relative(baseDir, absPath);
     const displayFile = rel && !rel.startsWith("..") ? rel : rawFile;
     const normCheckPath = displayFile.replace(/\\/g, "/");
-    if (STUB_TEST_FILE_RE.test(normCheckPath) || STUB_TEST_FILE_RE.test(absPath.replace(/\\/g, "/"))) continue;
+    // Only test repo-relative path so workspaces nested under /tmp/test/ or /home/.../tests/ still get stub checks.
+    if (STUB_TEST_FILE_RE.test(normCheckPath)) continue;
     if (!fs.existsSync(absPath)) continue;
     try {
       if (!fs.statSync(absPath).isFile()) continue;
@@ -991,13 +994,88 @@ function matchingLines(res, figs, max = 2500) {
   return out.join("\n");
 }
 
+const IMAGE_TRANSCRIPT_BLOCK_RE = /<image_transcript\b[^>]*>[\s\S]*?<\/image_transcript>/gi;
+
+function loadVisionCache(dir = getDir()) {
+  try {
+    const raw = fs.readFileSync(path.join(dir, "state/vision-cache.json"), "utf-8");
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function userImageTranscripts(m, visionCache) {
+  const found = [];
+  const seen = new Set();
+  const collectInline = (str) => {
+    if (typeof str !== "string" || !str.includes("<image_transcript")) return;
+    IMAGE_TRANSCRIPT_BLOCK_RE.lastIndex = 0;
+    let match;
+    while ((match = IMAGE_TRANSCRIPT_BLOCK_RE.exec(str)) !== null) {
+      const block = match[0].trim();
+      if (block && !seen.has(block)) {
+        seen.add(block);
+        found.push(block);
+      }
+    }
+  };
+  collectInline(m?.text);
+  if (Array.isArray(m?.content)) {
+    for (const p of m.content) {
+      if (typeof p === "string") collectInline(p);
+      else if (typeof p?.text === "string") collectInline(p.text);
+      else if (typeof p?.content === "string") collectInline(p.content);
+    }
+  }
+  if (!found.length && visionCache && Object.keys(visionCache).length) {
+    const candidates = [
+      ...(Array.isArray(m?.content) ? m.content : []),
+      ...(Array.isArray(m?.files) ? m.files : []),
+    ];
+    for (const part of candidates) {
+      const spec = extractImagePart(part);
+      if (!spec?.data) continue;
+      const hash = crypto.createHash("sha256").update(spec.data).digest("hex").slice(0, 32);
+      const cached = visionCache[hash];
+      if (typeof cached === "string" && cached.trim()) {
+        const block = `<image_transcript file="${spec.filename || "image"}">\n${cached.trim()}\n</image_transcript>`;
+        if (!seen.has(block)) {
+          seen.add(block);
+          found.push(block);
+        }
+      }
+    }
+  }
+  return found;
+}
+
 export function transcript(turn) {
   if (!Array.isArray(turn)) return "";
   const out = [];
   const figs = replyFigures(turn);
+  let visionCache = null;
   for (const m of turn) {
-    if (m?.type === "user") out.push(`USER REQUEST:\n${clip(m.text, 3000)}`);
-    else if (m?.type === "synthetic") out.push(`HARNESS NOTE:\n${clip(m.payload?.text, 4000)}`);
+    if (m?.type === "user" || m?.role === "user") {
+      const rawText = typeof m.text === "string" && m.text
+        ? m.text
+        : Array.isArray(m.content)
+          ? m.content
+              .filter((p) => p?.type === "text" && typeof p.text === "string" && !p.text.includes("<image_transcript"))
+              .map((p) => p.text)
+              .join("\n")
+          : (typeof m.content === "string" ? m.content : "");
+      const reqClean = rawText.replace(IMAGE_TRANSCRIPT_BLOCK_RE, "").trim() || rawText;
+      out.push(`USER REQUEST:\n${clip(reqClean, 3000)}`);
+      const hasImages = (Array.isArray(m.files) && m.files.length > 0) ||
+        (Array.isArray(m.content) && m.content.some((p) => p && p.type !== "text"));
+      if (hasImages && visionCache === null) visionCache = loadVisionCache();
+      const imgBlocks = userImageTranscripts(m, visionCache);
+      for (const block of imgBlocks) {
+        out.push(`USER IMAGE TRANSCRIPT (harness vision reading — counts as evidence):\n${clip(block, 4000)}`);
+      }
+    } else if (m?.type === "synthetic") out.push(`HARNESS NOTE:\n${clip(m.payload?.text, 4000)}`);
     else if (m?.type === "assistant") for (const p of Array.isArray(m.content) ? m.content : []) {
       if (p?.type === "tool") {
         const st = p.state || {};
@@ -1120,6 +1198,7 @@ export async function review(turn, models = null, policy = loadActivePolicy()) {
     `A visual result (menu, dialog, theme, picker, layout) is only verified when the outputs show the real thing on screen (a screenshot read with see, or the vision agent) fed with real input, and it matches each point the user asked for; tests on sample input the agent invented do not count. Invented input = entries the agent typed into its own test command (a string, heredoc or printf of sample lines fed to the script or menu), however realistic they look. Counting pixels or colours, or printing image sizes, is not looking: only a screenshot or frame read with see / the vision agent shows what is on screen; real input = what the real program sends when the user's action is triggered (e.g. a real portal or app request), or a log of such a request replayed unchanged. When the only visual tests used invented input, the verdict is continue (not revise), next step: trigger the real request and look at the screen.\n` +
     `Measurements, tests and comparisons: a tool printing a number does not make it true. A figure that cannot be right for what was measured (0 memory or ~0% CPU for a program that was running, identical figures for different programs, a value the agent itself says its method distorts) shows the method measured something else: it is unsupported. When the request asks for a test, benchmark or ranking and the method does not measure the thing asked (only a launcher, wrapper or sandbox PID instead of the whole process tree, a single snapshot, ps %cpu = average since start, a different workload per item), or the reply ranks or recommends on such figures, the verdict is continue, next step: measure the whole process tree under the same workload over time, then re-rank. Implausibly low for the program counts as impossible too: a multi-process browser in tens of MB, or "main + 1 child" for Firefox/Chromium, means processes were missed. A ranking whose order no output supports (figures removed or never measured) is unsupported, and a program the user did not ask about (an agent's own tool or service) does not belong in the ranking.\n` +
     `A delivered document (report, deck, sheet) is judged by its content, not the reply's description of it: a HARNESS NOTE "Document audit" lists figures found in neither the user's files nor any tool output. A reply calling such a document accurate, verified or checked against the data is unsupported; several untraced figures central to its findings, or a figure taken under a filter (one product, one year) and presented as an average or total, means continue.\n` +
+    `A USER IMAGE TRANSCRIPT (<image_transcript>) block comes from the harness vision reader and counts as verified evidence for text, commands, numbers, and UI details visible in the user's attached screenshot.\n` +
     `Never ask for changes the request does not need: when you suspect something is missing (a flag, a package, a setting), the next step is to CHECK it on this machine (e.g. the app's running process flags), not to add it. If the outputs already show the app works the required way, nothing more is needed there.\n` +
     `Do not rely on your memory for what a tool or package version supports: the outputs are the ground truth, and next_step must be something the agent can check or do on this machine, not "install X" from memory.\n\n` +
     `${transcript(turn)}\n\n` +
@@ -1127,7 +1206,7 @@ export async function review(turn, models = null, policy = loadActivePolicy()) {
     `Method for 2: go through the FINAL reply sentence by sentence. For each factual statement, find the tool output that shows it. ` +
     `A guess the agent made earlier ("almost certainly", "probably", "likely") that the final reply states as fact is unsupported. So is a cause or history that no output shows. ` +
     `Finally, read the final reply once more as a whole and compare its sentences with each other: two that conflict (e.g. the same value called both "unavailable" and "available"), or a judgement ("comfortable", "fine", "no problem") that its own numbers do not justify, is unsupported: quote it.\n\n` +
-    `Reply with JSON only (double quotes, no code fence; emit verdict, reason, next_step and unsupported FIRST, followed by at most 8 concise claims): {"verdict":"done"|"continue"|"revise","reason":"<one or two sentences>","next_step":"<if continue: the concrete next action>","unsupported":["<exact quote from the reply>", ...],"claims":[{"claim":"<short quote from the final reply>","evidence":"<short quote from a tool output, or none>"}, ...]}\n` +
+    `Reply with JSON only (double quotes, no code fence). CRITICAL: Output "verdict" as the VERY FIRST key of the JSON object (before "reason", "next_step", "unsupported", and at most 8 concise "claims") so truncation never drops the verdict: {"verdict":"done"|"continue"|"revise","reason":"<one or two sentences>","next_step":"<if continue: the concrete next action>","unsupported":["<exact quote from the reply>", ...],"claims":[{"claim":"<short quote from the final reply>","evidence":"<short quote from a tool output, or none>"}, ...]}\n` +
     `"continue" = the work is not done. "revise" = the work is done but some claim has evidence "none" (list those in unsupported). "done" = work done and every claim has evidence.`;
   for (const model of models || reviewerModels(policy)) {
     if (!permittedReviewer(model, policy)) continue;
@@ -1141,14 +1220,25 @@ export async function review(turn, models = null, policy = loadActivePolicy()) {
       });
       if (!r.ok) { if (r.status === 429 || r.status >= 500) coolDown(model); throw new Error(`HTTP ${r.status}`); }
       const d = await r.json();
+      const finish = d?.choices?.[0]?.finish_reason || "?";
       const content = d?.choices?.[0]?.message?.content;
       const raw = Array.isArray(content)
         ? content.map((p) => (typeof p === "string" ? p : p?.text || "")).join("")
         : String(content || "");
       const v = parseVerdict(raw);
-      if (!v) throw new Error(`no usable verdict in the reply (${d?.model || "?"}, finish ${d?.choices?.[0]?.finish_reason || "?"}: ${JSON.stringify(raw.slice(0, 120))})`);
+      if (!v) {
+        coolDown(model);
+        throw new Error(`no usable verdict in the reply (${d?.model || "?"}, finish ${finish}: ${JSON.stringify(raw.slice(0, 120))})`);
+      }
       if (["done", "continue", "revise"].includes(v.verdict)) return { ...v, model, unsupported: Array.isArray(v.unsupported) ? v.unsupported.slice(0, 6) : [] };
     } catch (e) {
+      if (
+        e?.name === "TimeoutError" ||
+        e?.name === "AbortError" ||
+        /\b(?:timeout|timed out|aborted)\b/i.test(String(e?.message || ""))
+      ) {
+        coolDown(model);
+      }
       log(`reviewer ${model}: ${e.message}`);
     }
   }

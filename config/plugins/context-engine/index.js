@@ -92,13 +92,15 @@ function resolveMemoryDb(configDir) {
   return path.join(os.homedir(), ".local/share/opencode/upgraded_memory/l2_memory.db");
 }
 
-function resolveOpencodeDb(configDir) {
+export function resolveOpencodeDb(configDir) {
   if (process.env.OPENCODE_DB_PATH) return process.env.OPENCODE_DB_PATH;
+  const xdgData = process.env.XDG_DATA_HOME;
+  if (xdgData) return path.join(xdgData, "opencode", "opencode.db");
   const liveCfg = path.resolve(path.join(os.homedir(), ".config", "opencode"));
   if (process.env.OPENCODE_CONFIG_DIR && path.resolve(configDir) !== liveCfg) {
     return path.join(configDir, "state", "opencode.db");
   }
-  return path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local/share"), "opencode/opencode.db");
+  return path.join(os.homedir(), ".local", "share", "opencode", "opencode.db");
 }
 
 function resolveConfigFile(configDir, rel) {

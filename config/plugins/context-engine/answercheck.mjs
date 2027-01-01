@@ -230,8 +230,16 @@ const NO_ACCESS = /\bI(?:'m| am)? (?:can(?:not|'t| not)|do(?:n't| not) have|unab
 // chip bar to get the Shorts chip's UID for a proper click." Waiting for the user is a real stop.
 const ANNOUNCE = /^(?:(?:ok(?:ay)?|alright|now|next|so|first|then)[,!.:]?\s+)*(?:let me|let's|i(?:'ll| will| am going to|'m going to| need to)|i'm now|time to|going to)\b/i;
 const WAITS = /\blet me know\b|\bwait(ing)? for (you|your)\b|\b(your|the user's) (approval|answer|reply|choice|confirmation|go-ahead)\b|\bonce you\b|\bif you (want|like|'d like)\b|\bshall i\b|\bshould i\b|\?\s*$/i;
+// Plain-text fake tool calls and XKiro/OmniRoute server-side tool-exec leaks emitted with finish_reason="stop"
+const FAKE_TOOL_CALL = /\[Assistant tool call\]\s*:|<system>\s*The system is invoked with tool recipient\b|(?:⚠\uFE0F?\s*)?Could not execute tool\(s\)\s*:|<tool_call>\s*\{[\s\S]{0,600}?\}\s*<\/tool_call>/i;
 export function unfinishedIssues(answer) {
   const prose = String(answer || "").replace(/```[\s\S]*?```/g, " ").trim();
+  const unquoted = prose.replace(/`[^`\n]*`/g, " ");
+  const fakeMatch = unquoted.match(FAKE_TOOL_CALL);
+  if (fakeMatch) {
+    const snippet = fakeMatch[0].replace(/\s+/g, " ").trim().slice(0, 120);
+    return [`Your reply emitted plain-text tool-call or tool-error text ("${snippet}") instead of invoking a real structured tool call, so no tool actually ran and the turn stopped prematurely. Call the real tool now, inspect its output, and finish the user's request.`];
+  }
   const sentences = prose.split(/(?<=[.!?:])\s+|\n+/).map((x) => x.replace(/^[-*>#\s]+/, "").trim()).filter(Boolean);
   const last = sentences.at(-1) || "";
   if (!ANNOUNCE.test(last) || WAITS.test(last) || WAITS.test(sentences.slice(-2).join(" "))) return [];

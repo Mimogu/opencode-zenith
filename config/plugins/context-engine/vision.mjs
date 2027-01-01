@@ -288,21 +288,38 @@ export class Vision {
         if (this.failedAt.size > 300) this.failedAt.delete(this.failedAt.keys().next().value);
       }
     };
+    let settled = false;
     const p = new Promise((resolve) => {
+      const finish = (text) => {
+        if (settled) return;
+        settled = true;
+        this.pending.delete(hash);
+        resolve(text);
+      };
       const ext = (mediaType.split("/")[1] || "png").replace("jpeg", "jpg").replace(/[^a-z0-9]/g, "");
-      fs.mkdirSync(this.scratch, { recursive: true });
       const file = path.join(this.scratch, `${hash}.${ext}`);
-      fs.writeFileSync(file, Buffer.from(b64, "base64"));
       const t0 = performance.now();
-      const args = [file, QUESTION, "--timeout", "45"];
-      if (explicitModel) args.push("--model", gatewayVisionId(explicitModel));
-      const { cmd: spawnCmd, args: spawnArgs } = resolveSeeSpawn(this.seeBin, args);
-      const child = spawn(spawnCmd, spawnArgs, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      let child;
+      try {
+        fs.mkdirSync(this.scratch, { recursive: true });
+        fs.writeFileSync(file, Buffer.from(b64, "base64"));
+        const args = [file, QUESTION, "--timeout", "45"];
+        if (explicitModel) args.push("--model", gatewayVisionId(explicitModel));
+        const { cmd: spawnCmd, args: spawnArgs } = resolveSeeSpawn(this.seeBin, args);
+        child = spawn(spawnCmd, spawnArgs, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      } catch (e) {
+        try { fs.rmSync(file, { force: true }); } catch {}
+        recordFailure();
+        this.log(`vision ${hash.slice(0, 10)} scratch/spawn error: ${e?.message || e}`);
+        finish("");
+        return;
+      }
       let out = "";
       let err = "";
       child.stdout.on("data", (d) => (out += d));
       child.stderr.on("data", (d) => (err += d));
-      const kill = setTimeout(() => child.kill("SIGKILL"), 100000);
+      // 55s safety cap cleanly exceeds bin/see's 45s auto wall-clock budget so clean errors are logged.
+      const kill = setTimeout(() => child.kill("SIGKILL"), 55_000);
       child.on("close", (code) => {
         clearTimeout(kill);
         fs.rm(file, () => {});
@@ -315,18 +332,17 @@ export class Vision {
         } else {
           recordFailure();
         }
-        this.pending.delete(hash);
-        resolve(text);
+        finish(text);
       });
       child.on("error", (e) => {
         clearTimeout(kill);
+        fs.rm(file, () => {});
         recordFailure();
-        this.pending.delete(hash);
         this.log(`vision spawn: ${e.message}`);
-        resolve("");
+        finish("");
       });
     });
-    this.pending.set(hash, p);
+    if (!settled) this.pending.set(hash, p);
     return p;
   }
 

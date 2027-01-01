@@ -17,13 +17,25 @@ async function retryOnce(send) {
 
 const creating = new Map();
 
+export function isNotFoundError(error) {
+  if (!error || typeof error !== "object") return false;
+  if (Number(error.status ?? error.statusCode ?? error.cause?.status ?? error.cause?.statusCode) === 404) return true;
+  const tag = error._tag ?? error.cause?._tag;
+  const name = error.name ?? error.cause?.name;
+  return (
+    name === "SessionNotFoundError" ||
+    tag === "SessionNotFoundError" ||
+    tag === "NotFoundError"
+  );
+}
+
 async function findTarget(session, sessionID) {
   try {
     const result = await session.get({ sessionID });
     if (result?.error) throw result.error;
     return result && Object.hasOwn(result, "data") ? result.data : result;
   } catch (error) {
-    if (Number(error?.status ?? error?.statusCode) === 404 || error?.name === "SessionNotFoundError") return null;
+    if (isNotFoundError(error)) return null;
     throw error;
   }
 }

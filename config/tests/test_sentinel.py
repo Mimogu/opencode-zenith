@@ -143,7 +143,7 @@ class SentinelTest(unittest.TestCase):
         eff = sentinel.tick(sentinel.State(), now=1000)
         self.assertEqual(eff["build"], F1, "everything slow: the head, never none")
 
-    def test_recovers_only_after_a_successful_probe(self):
+    def test_recovers_only_after_two_consecutive_healthy_probes(self):
         self.env.ledger[F1] = {"cooldown_until": 5000}
         sentinel.tick(self.st, now=1000)
         self.env.probe_results[F1] = "fail"
@@ -151,9 +151,56 @@ class SentinelTest(unittest.TestCase):
         self.assertEqual(self.env.probed, [F1])
         self.assertEqual(eff["build"], F2)
         self.env.probe_results[F1] = "ok"
-        eff = sentinel.tick(self.st, now=6000 + sentinel.PROBE_INTERVAL + 1)
-        self.assertEqual(eff["build"], F1, "back to the head once it probes healthy (affinity window expired)")
+        t1 = 6000 + sentinel.PROBE_INTERVAL + 1
+        eff = sentinel.tick(self.st, now=t1)
+        self.assertEqual(eff["build"], F2, "single healthy probe must not flip lead back while F2 is healthy")
+        self.assertEqual(self.st.probe_passes.get(F1), 1)
+        t2 = t1 + sentinel.PROBE_INTERVAL + 1
+        eff = sentinel.tick(self.st, now=t2)
+        self.assertEqual(eff["build"], F1, "back to head after 2 consecutive healthy probes")
         self.assertEqual(self.env.config["model"], F1)
+
+    def test_hysteresis_resets_on_flapping_probe_or_new_ledger_failure(self):
+        self.env.ledger[F1] = {"cooldown_until": 5000}
+        sentinel.tick(self.st, now=1000)  # demotes F1, switches build to F2
+        # Probe 1 passes (1/2) -> stays on F2
+        self.env.probe_results[F1] = "ok"
+        t1 = 6000
+        eff = sentinel.tick(self.st, now=t1)
+        self.assertEqual(eff["build"], F2)
+        # Probe 2 fails -> resets streak to 0, stays on F2
+        self.env.probe_results[F1] = "fail"
+        t2 = t1 + sentinel.PROBE_INTERVAL + 1
+        eff = sentinel.tick(self.st, now=t2)
+        self.assertEqual(eff["build"], F2)
+        self.assertNotIn(F1, self.st.probe_passes)
+        # Probe 3 passes (1/2 again) -> still stays on F2
+        self.env.probe_results[F1] = "ok"
+        t3 = t2 + sentinel.PROBE_INTERVAL + 1
+        eff = sentinel.tick(self.st, now=t3)
+        self.assertEqual(eff["build"], F2)
+        # Real-session failure re-adds F1 to ledger before probe 4 -> resets streak to 0
+        self.env.ledger[F1] = {"cooldown_until": t3 + 100}
+        t4 = t3 + 200
+        sentinel.tick(self.st, now=t4)
+        self.assertNotIn(F1, self.st.probe_passes)
+        # Needs 2 fresh consecutive healthy probes after the re-failure
+        t5 = t3 + sentinel.PROBE_INTERVAL + 1
+        eff = sentinel.tick(self.st, now=t5)
+        self.assertEqual(eff["build"], F2, "1/2 after re-failure holds F2")
+        t6 = t5 + sentinel.PROBE_INTERVAL + 1
+        eff = sentinel.tick(self.st, now=t6)
+        self.assertEqual(eff["build"], F1, "2/2 consecutive healthy probes promotes F1")
+
+    def test_sticky_affinity_holds_healthy_lead_until_window_expires(self):
+        st = sentinel.State()
+        chain = [F1, F2]
+        # Inside AFFINITY_S (1200s): holds healthy F2 even when F1 is usable
+        self.assertEqual(sentinel.pick(chain, st, {}, now=2000, current=F2, since=1000), F2)
+        # After AFFINITY_S expires: promotes F1
+        self.assertEqual(sentinel.pick(chain, st, {}, now=2000 + sentinel.AFFINITY_S, current=F2, since=2000), F1)
+        # If current F2 fails inside affinity window: immediately switches to F1
+        self.assertEqual(sentinel.pick(chain, st, {F2: {"cooldown_until": 5000}}, now=2000, current=F2, since=1000), F1)
 
     def test_pick_affinity_holds_briefly_then_releases(self):
         st = sentinel.State()
@@ -169,23 +216,54 @@ class SentinelTest(unittest.TestCase):
         sentinel.tick(self.st, now=1060)
         self.assertEqual(self.env.probed, [F1])
 
-    def test_free_cap_routes_every_category_past_opencode_free(self):
+    def test_free_cap_routes_every_category_past_opencode_free_without_wasted_probes(self):
         self.env.cap = True
         self.env.probe_results = {F1: "capped", F2: "capped"}
         eff = sentinel.tick(self.st, now=1000)
         for cat, m in eff.items():
             self.assertFalse(sentinel.is_opencode_free(m), (cat, m))
-        self.assertEqual(len(self.env.probed), 1, "one probe answers for the whole account-wide cap")
+        self.assertEqual(self.env.probed, [], "active free-tier cap must not waste probes on opencode/*-free")
         self.assertEqual(self.env.config["model"], GW)
 
-    def test_capped_probes_are_throttled_account_wide(self):
+    def test_capped_probes_skip_when_active_and_backoff_exponentially_when_still_capped(self):
+        # While free_limit_since is active, zero probes are dispatched
         self.env.cap = True
         self.env.probe_results = {F1: "capped", F2: "capped"}
         for minute in range(10):
             sentinel.tick(self.st, now=1000 + 60 * minute)
-        self.assertEqual(len(self.env.probed), 1, self.env.probed)
-        sentinel.tick(self.st, now=1000 + sentinel.PROBE_INTERVAL + 1)
+        self.assertEqual(self.env.probed, [], self.env.probed)
+
+        # Once active log marker ages out, one account-wide recovery probe runs;
+        # a "capped" answer triggers exponential backoff (CAP_PROBE_INTERVAL -> 2x -> CAP_PROBE_MAX_S).
+        self.env.cap = False
+        t1 = 1000 + sentinel.PROBE_INTERVAL + 1
+        sentinel.tick(self.st, now=t1)
+        self.assertEqual(len(self.env.probed), 1)
+        self.assertEqual(self.st.cap_probe_backoff, sentinel.CAP_PROBE_INTERVAL)
+
+        # Still throttled after PROBE_INTERVAL (15 min) — no 15-min probe spam
+        sentinel.tick(self.st, now=t1 + sentinel.PROBE_INTERVAL + 1)
+        self.assertEqual(len(self.env.probed), 1)
+
+        # Second recovery probe allowed after CAP_PROBE_INTERVAL (1 h), doubles backoff to 2 h
+        t2 = t1 + sentinel.CAP_PROBE_INTERVAL + 1
+        sentinel.tick(self.st, now=t2)
         self.assertEqual(len(self.env.probed), 2)
+        self.assertEqual(self.st.cap_probe_backoff, sentinel.CAP_PROBE_INTERVAL * 2)
+
+        # Still skipped after 1 h (needs 2 h now)
+        sentinel.tick(self.st, now=t2 + sentinel.CAP_PROBE_INTERVAL + 1)
+        self.assertEqual(len(self.env.probed), 2)
+
+    def test_go_active_ledger_error_skips_opencode_free_probes(self):
+        self.env.cap = False
+        self.env.ledger = {
+            F1: {"cooldown_until": 500, "last_error": "OpenCode Go is active. Switch to an OpenCode Go model."},
+        }
+        eff = sentinel.tick(self.st, now=1000)
+        self.assertTrue(self.st.capped)
+        self.assertEqual(self.env.probed, [], "Go-active ledger entry must skip opencode/*-free probes")
+        self.assertFalse(sentinel.is_opencode_free(eff["build"]))
 
     def test_cap_lifts_and_clears_all_opencode_free_account_limits(self):
         other_free = "opencode/c-free"
@@ -199,9 +277,10 @@ class SentinelTest(unittest.TestCase):
         self.env.cap = True
         self.env.probe_results = {F1: "capped"}
         sentinel.tick(self.st, now=1000)
+        self.assertEqual(self.env.probed, [], "no probe while active cap log marker is fresh")
         self.env.cap = False
         self.env.probe_results = {F1: "ok"}
-        eff = sentinel.tick(self.st, now=1000 + sentinel.PROBE_INTERVAL + 1)
+        eff = sentinel.tick(self.st, now=1000 + max(sentinel.PROBE_INTERVAL, sentinel.AFFINITY_S) + 1)
         self.assertEqual(eff["build"], F1)
         self.assertEqual(eff["plan"], F2)
         self.assertFalse(self.st.capped)
@@ -223,11 +302,12 @@ class SentinelTest(unittest.TestCase):
         self.env.probe_results = {F1: "capped", F2: "capped"}
         sentinel.tick(self.st, now=1000)
         sentinel.tick(self.st, now=1060)
-        self.assertEqual(len(self.env.probed), 1)
+        self.assertEqual(self.env.probed, [], "skip probes while free-limit log marker is active")
+        self.env.cap = False
         self.env.probe_results.clear()
         sentinel.tick(self.st, now=2000)
         self.assertFalse(self.st.capped)
-        self.assertEqual(len(self.env.probed), 2)
+        self.assertEqual(len(self.env.probed), 1)
 
     def test_all_down_respects_backoff_and_recovers_one_route(self):
         oclib.routing_policy()["providers"] = ["opencode"]
@@ -267,6 +347,17 @@ class RoutingPolicyTest(unittest.TestCase):
             self.assertEqual(sentinel.probe("other/model"), "blocked")
             run.assert_not_called()
             record.assert_not_called()
+
+    def test_direct_probe_short_circuits_when_free_limit_active(self):
+        policy = {"version": 1, "routingProfile": "subscription-saver",
+                  "providers": ["opencode"], "localModels": [],
+                  "nonFreeModels": [], "paidModels": [], "paidActions": []}
+        with patch.object(oclib, "routing_policy", return_value=policy), \
+                patch.object(oclib, "subscription_free_capped", return_value=False), \
+                patch.object(oclib, "free_limit_since", return_value=True), \
+                patch.object(oclib, "run_model") as run:
+            self.assertEqual(sentinel.probe(F1), "capped")
+            run.assert_not_called()
 
     def test_routing_policy_follows_redirected_config_dir(self):
         with tempfile.TemporaryDirectory() as tmp:

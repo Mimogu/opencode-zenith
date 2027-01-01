@@ -482,8 +482,13 @@ export class ThrashCircuitBreaker {
         a1.fullSig === a2.fullSig &&
         b1.fullSig === b2.fullSig &&
         a1.actionKey !== b1.actionKey;
-      const bothCyclesFailed = (a1.failed && a2.failed && b1.failed && b2.failed) || (b1.failed && b2.failed && a1.actionKey === a2.actionKey && a1.failed);
-      const pingPongFail = sameAlternating && ((a1.failed && b1.failed && a2.failed && b2.failed) || (b1.failed && b2.failed));
+      const bothCyclesFailed =
+        sameAlternating &&
+        ((a1.failed && a2.failed && b1.failed && b2.failed) ||
+          (b1.failed && b2.failed && a1.actionKey === a2.actionKey && a1.failed));
+      const pingPongFail =
+        sameAlternating &&
+        ((a1.failed && b1.failed && a2.failed && b2.failed) || (b1.failed && b2.failed));
       const monotonicProgress =
         b1.failCount !== null &&
         b2.failCount !== null &&

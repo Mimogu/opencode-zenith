@@ -262,7 +262,7 @@ export function scrubToolResultEvent(ev, secrets = []) {
     let text = s;
     let total = 0;
     if (secrets?.length) {
-      const r = scrub(text, secrets);
+      const r = scrubLiterals(text, secrets);
       text = r.text;
       total += r.n;
     }
@@ -271,6 +271,9 @@ export function scrubToolResultEvent(ev, secrets = []) {
       text = d.text;
       total += d.redacted;
     }
+    const p = scrubPatterns(text);
+    text = p.text;
+    total += p.n;
     return { text, n: total };
   };
 
@@ -344,15 +347,60 @@ export function collectSecrets({ files = [], env = process.env } = {}) {
   return [...found.entries()].sort((a, b) => b[0].length - a[0].length);
 }
 
-function scrub(text, secrets) {
+const KNOWN_DOC_PLACEHOLDER_TOKENS = new Set([
+  "AKIAIOSFODNN7EXAMPLE",
+  "AKIAI44QH8DHBEXAMPLE",
+]);
+
+const UNCONFIGURED_SECRET_PATTERNS = [
+  { name: "ANTHROPIC_API_KEY", re: /(?<![A-Za-z0-9_-])sk-ant-api03-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g },
+  { name: "GITHUB_TOKEN", re: /(?<![A-Za-z0-9_])ghp_[A-Za-z0-9]{36,}(?![A-Za-z0-9])/g },
+  { name: "GITHUB_PAT", re: /(?<![A-Za-z0-9_])github_pat_[A-Za-z0-9_]{30,}(?![A-Za-z0-9_])/g },
+  { name: "AWS_ACCESS_KEY_ID", re: /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g },
+  { name: "NVIDIA_API_KEY", re: /(?<![A-Za-z0-9_-])nvapi-[A-Za-z0-9_-]{30,}(?![A-Za-z0-9_-])/g },
+  { name: "OPENAI_API_KEY", re: /(?<![A-Za-z0-9_-])sk-proj-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])/g },
+  { name: "OPENROUTER_API_KEY", re: /(?<![A-Za-z0-9_-])sk-or-v1-[a-f0-9]{32,}(?![A-Za-z0-9_-])/g },
+];
+
+function isKnownDocPlaceholder(token) {
+  if (KNOWN_DOC_PLACEHOLDER_TOKENS.has(token)) return true;
+  if (/^AKIA[0-9A-Z]+EXAMPLE$/.test(token)) return true;
+  return false;
+}
+
+/** Redact high-confidence live-looking API token prefixes even when not configured in env files. */
+export function scrubPatterns(text) {
+  let t = String(text || "");
+  if (!t) return { text: t, n: 0 };
+  let n = 0;
+  for (const { name, re } of UNCONFIGURED_SECRET_PATTERNS) {
+    re.lastIndex = 0;
+    if (!re.test(t)) continue;
+    re.lastIndex = 0;
+    t = t.replace(re, (match) => {
+      if (isKnownDocPlaceholder(match)) return match;
+      n += 1;
+      return `<redacted:${name}>`;
+    });
+  }
+  return { text: t, n };
+}
+
+function scrubLiterals(text, secrets = []) {
   let t = String(text), n = 0;
-  for (const [value, name] of secrets) {
+  for (const [value, name] of secrets || []) {
     if (!t.includes(value)) continue;
     const parts = t.split(value);
     n += parts.length - 1;
     t = parts.join(`<redacted:${name}>`);
   }
   return { text: t, n };
+}
+
+function scrub(text, secrets = []) {
+  const lit = scrubLiterals(text, secrets);
+  const pat = scrubPatterns(lit.text);
+  return { text: pat.text, n: lit.n + pat.n };
 }
 
 function scrubDeep(x, secrets, count) {
@@ -364,8 +412,8 @@ function scrubDeep(x, secrets, count) {
 
 /** Copy of `messages` with secret values replaced in tool results, tool-call inputs and assistant
  *  text/reasoning. The user's own messages are left as written. Unchanged messages keep identity. */
-export function redactSecrets(messages, secrets) {
-  if (!Array.isArray(messages) || !secrets?.length) return { messages, redacted: 0 };
+export function redactSecrets(messages, secrets = []) {
+  if (!Array.isArray(messages)) return { messages, redacted: 0 };
   let total = 0;
   const out = messages.map((m) => {
     if (!m || m.role === "user" || m.role === "system" || !Array.isArray(m.content)) return m;

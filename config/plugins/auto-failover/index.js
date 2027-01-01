@@ -119,6 +119,19 @@ export function stallMsForModel(model, configDir = getDir()) {
   return caps.supportsReasoning ? 240_000 : 120_000;
 }
 
+/** Pre-header (TTFB) upstream hang timeout in milliseconds.
+ *  Aborts requests that never return HTTP response headers (e.g. hung NVIDIA NIM endpoints)
+ *  so retry / recoverFailedSession can fail over instead of hanging indefinitely.
+ *  Honors explicit `process.env.OPENCODE_TTFB_TIMEOUT_MS` override. */
+export function ttfbMsForModel(model, configDir = getDir()) {
+  const envMs = Number(process.env.OPENCODE_TTFB_TIMEOUT_MS);
+  if (Number.isFinite(envMs) && envMs > 0) return envMs;
+  if (!model) return 45_000;
+  const caps = resolveCapabilities(model, configDir);
+  if (caps.isPaidOrPlan || caps.isFrontier) return 60_000;
+  return 45_000;
+}
+
 const PROTECTED_WIRE_PARAMS = _capsMod?.PROTECTED_WIRE_PARAMS || new Set([
   "model", "messages", "contents", "system", "systeminstruction", "system_instruction",
   "instructions", "prompt", "input", "tools", "stream",
@@ -432,7 +445,8 @@ export { goMeterExhausted, isOpencodeFreeModel, opencodeFreeCapped };
 
 function cooldownState() {
   try {
-    return JSON.parse(fs.readFileSync(cooldownFile(), "utf-8"));
+    const parsed = JSON.parse(fs.readFileSync(cooldownFile(), "utf-8").replace(/^\uFEFF/, ""));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -629,6 +643,8 @@ export function nextModel(currentModel, agent, isFreeCap = false, activeTokens =
 
 const EMBEDDED_5XX_RE = /(?:\[5\d\d\]|\b(?:http|status(?:\s*code)?)\s*[:=]?\s*5\d\d\b|"(?:status|statusCode|http_status|code)"\s*:\s*"?5\d\d"?\b)/i;
 const SERVICE_UNAVAILABLE_RE = /\b(?:temporarily unavailable|service unavailable|currently unavailable|screening\s+(?:is\s+)?(?:temporarily\s+)?unavailable|service\s+is\s+(?:temporarily\s+)?unavailable|internal\s+server\s+error|bad\s+gateway|gateway\s+timeout)\b/i;
+const INFRA_TRANSPORT_RE = /\b(?:connection\s+reset(?:\s+by\s+peer)?|econnreset|econnrefused|etimedout|epipe|socket\s+hang\s+up|broken\s+pipe|premature\s+close|proxy\s+(?:connection\s+)?(?:reset|timeout|timed?\s*out|error|failed|unreachable|closed)|upstream\s+(?:connection\s+)?(?:reset|timeout|closed))\b/i;
+const EXPLICIT_POLICY_RE = /content[-_ ]?policy|policy[-_ ]?violation|content[-_ ]?filter|input rejected by content safety/i;
 
 function isInfraUnavailable(type, text, status = 0) {
   const code = Number(status) || 0;
@@ -636,21 +652,46 @@ function isInfraUnavailable(type, text, status = 0) {
   const t = String(type || "");
   if (/^provider\.(?:internal|unavailable|timeout|transport|gateway|overloaded|server)/i.test(t)) return true;
   const s = String(text || "");
-  return EMBEDDED_5XX_RE.test(s) || SERVICE_UNAVAILABLE_RE.test(s);
+  if (EMBEDDED_5XX_RE.test(s)) return true;
+  // Genuine HTTP 4xx explicit content_policy / policy_violation / content_filter errors
+  // remain content rejections even if the echoed prompt contains "service unavailable".
+  if (code >= 400 && code < 500 && (EXPLICIT_POLICY_RE.test(t) || EXPLICIT_POLICY_RE.test(s))) {
+    return false;
+  }
+  return SERVICE_UNAVAILABLE_RE.test(s) || INFRA_TRANSPORT_RE.test(s);
 }
 
 export function contentRejected(type, text, status = 0) {
-  // 5xx / service-unavailability outages (e.g. NVIDIA 503 "content safety screening is temporarily unavailable",
-  // even when wrapped in an outer HTTP 200 by OmniRoute) are infrastructure failures, never content-policy rejections.
+  // 5xx / service-unavailability / proxy-reset outages (e.g. NVIDIA 503 "content safety screening is temporarily unavailable",
+  // or status-200 "content safety proxy connection reset") are infrastructure failures, never content-policy rejections.
   if (isInfraUnavailable(type, text, status)) return false;
-  return /content[-_ ]?policy|safety|content[-_ ]?filter/i.test(String(type || "")) ||
-    /content safety|safety screening|content[-_ ]policy|policy violation|content_filter/i.test(String(text || ""));
+  return /content[-_ ]?policy|policy[-_ ]?violation|safety|content[-_ ]?filter/i.test(String(type || "")) ||
+    /content safety|safety screening|content[-_ ]?policy|policy[-_ ]?violation|content[-_ ]?filter/i.test(String(text || ""));
 }
 
 function userTurnID(messages) {
-  const user = messages.findLast(m => (m?.type === "user" || m?.role === "user") &&
-    !m.synthetic && m.metadata?.source !== "auto-failover");
-  return user?.id ?? user?.time?.created;
+  if (!Array.isArray(messages) || !messages.length) return undefined;
+  let idx = -1;
+  let userCount = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if ((m?.type === "user" || m?.role === "user") && !m.synthetic && m.metadata?.source !== "auto-failover") {
+      idx = i;
+      userCount++;
+    }
+  }
+  if (idx < 0) return undefined;
+  const user = messages[idx];
+  if (user?.id != null && user.id !== "") return user.id;
+  if (user?.time?.created != null) return user.time.created;
+  const rawText = typeof user?.text === "string"
+    ? user.text
+    : typeof user?.content === "string"
+      ? user.content
+      : Array.isArray(user?.content)
+        ? user.content.map((p) => (typeof p?.text === "string" ? p.text : "")).join("\n")
+        : "";
+  return `turn:${userCount}:${idx}:${rawText.slice(0, 120)}`;
 }
 
 // Provider attempt counters restart across models and synthetic continuations.
@@ -777,7 +818,11 @@ export function classify(status, errType, errMsg) {
 }
 
 export const MISSING_KEY = /authorization.{0,20}(missing|required)|no api key|api key.{0,20}(missing|not (set|provided|found))|no cookie auth credentials|no active credentials/i;
-export const MODEL_UNAVAILABLE = /model(?:\s+is)?\s+unavailable|no endpoints found|not available in the active live catalog|model.{0,30}(not found|does not exist)/i;
+export const AUTH_ERROR_RE = /invalid[_ ]api[_ ]key|incorrect[_ ]api[_ ]key|api[_ ]key.{0,20}(?:invalid|expired|revoked|incorrect)|unauthorized|authentication[_ ](?:failed|error|required)|invalid[_ ]auth/i;
+export const MODEL_UNAVAILABLE = /model(?:\s+is)?\s+unavailable|no endpoints found|not available in the active live catalog|model.{0,30}(?:not found|does not exist)|degraded\s+function\s+cannot\s+be\s+invoked|specified\s+function\b.{0,120}\bis\s+not\s+found|function\s+id\b.{0,80}\b(?:is\s+)?not\s+found/i;
+export const GEO_BLOCKED = /hosted outside Europe and the United States|allow models hosted in|not available in your (?:region|country)|unsupported_country_region_territory|geo[-_ ]?block/i;
+export const EMPTY_RESPONSE_RE = /response remained empty|empty[-_ ]response/i;
+export const TTFB_TIMEOUT_RE = /ttfb timeout|no response headers/i;
 export const CHATGPT_LIMIT = /chatgpt usage limit|subscription_sharing_usage_limit_exceeded|usage limit reached/i;
 const missingKeyTold = new Set();
 function missingKeyNotice(provider) {
@@ -839,53 +884,128 @@ with oclib._locked(ledger):
         oclib.atomic_write_json(ledger, state)
 `;
 
+const COOLDOWN_SLEEP_BUF = typeof SharedArrayBuffer === "function" ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+function sleepSyncMs(ms) {
+  if (ms <= 0) return;
+  if (COOLDOWN_SLEEP_BUF && typeof Atomics?.wait === "function") {
+    try {
+      Atomics.wait(COOLDOWN_SLEEP_BUF, 0, 0, ms);
+      return;
+    } catch {}
+  }
+  const end = Date.now() + ms;
+  while (Date.now() < end) {}
+}
+
+function withCooldownLock(file, fn) {
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch {}
+  const lockPath = `${file}.jslock`;
+  const deadline = Date.now() + 3000;
+  const staleMs = 5000;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = fs.openSync(lockPath, "wx");
+      try { fs.writeSync(fd, `${process.pid}\n`); } catch {}
+    } catch (err) {
+      if (err?.code !== "EEXIST") break;
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > staleMs) {
+          try { fs.unlinkSync(lockPath); } catch {}
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) break;
+      sleepSyncMs(2 + Math.floor(Math.random() * 6));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+      try { fs.unlinkSync(lockPath); } catch {}
+    }
+  }
+}
+
 export function writeCooldownFallback(models, why, seconds) {
   const file = cooldownFile();
-  const st = cooldownState();
-  const now = Date.now() / 1000;
-  const updatedAt = new Date(now * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
-  const hasExplicitSeconds = seconds !== null && seconds !== undefined && Number.isFinite(Number(seconds)) && Number(seconds) > 0;
-  const explicitSeconds = hasExplicitSeconds ? Math.ceil(Number(seconds)) : 0;
-  const updates = {};
-  for (const m of models) {
-    if (!m) continue;
-    const rawPrev = st[m] && typeof st[m] === "object" ? st[m] : {};
-    const prevUntil = Number(rawPrev.cooldown_until) || 0;
-    const prevBackoff = Math.max(Number(rawPrev.backoff) || 60, 60);
-    const stale = prevUntil > 0 && (now - prevUntil) > Math.max(prevBackoff * 2, 1800);
-    const failures = (stale ? 0 : (Number(rawPrev.failures) || 0)) + 1;
-    const backoff = hasExplicitSeconds
-      ? explicitSeconds
-      : (failures === 1 ? 60 : Math.min((stale ? 60 : prevBackoff) * 2, 900));
-    const computedUntil = now + backoff;
-    // Do not overwrite a longer active cooldown (or its last_error) with a shorter transient error.
-    if (prevUntil > now && computedUntil <= prevUntil) {
-      continue;
+  return withCooldownLock(file, () => {
+    const rawSt = cooldownState();
+    const st = rawSt && typeof rawSt === "object" && !Array.isArray(rawSt) ? { ...rawSt } : {};
+    const now = Date.now() / 1000;
+    const updatedAt = new Date(now * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const hasExplicitSeconds = seconds !== null && seconds !== undefined && Number.isFinite(Number(seconds)) && Number(seconds) > 0;
+    const explicitSeconds = hasExplicitSeconds ? Math.ceil(Number(seconds)) : 0;
+    const updates = {};
+    for (const m of models) {
+      if (!m) continue;
+      const rawPrev = st[m] && typeof st[m] === "object" && !Array.isArray(st[m]) ? st[m] : {};
+      const prevUntil = Number(rawPrev.cooldown_until) || 0;
+      const prevBackoff = Math.max(Number(rawPrev.backoff) || 60, 60);
+      const stale = prevUntil > 0 && (now - prevUntil) > Math.max(prevBackoff * 2, 1800);
+      const failures = (stale ? 0 : (Number(rawPrev.failures) || 0)) + 1;
+      const backoff = hasExplicitSeconds
+        ? explicitSeconds
+        : (failures === 1 ? 60 : Math.min((stale ? 60 : prevBackoff) * 2, 900));
+      const computedUntil = now + backoff;
+      // Do not overwrite a longer active cooldown (or its last_error) with a shorter transient error.
+      if (prevUntil > now && computedUntil <= prevUntil) {
+        continue;
+      }
+      const entry = {
+        failures,
+        backoff,
+        cooldown_until: computedUntil,
+        status: "cooling_down",
+        last_error: String(why || "Request failed").slice(0, 160),
+        updated_at: updatedAt,
+      };
+      st[m] = entry;
+      updates[m] = entry;
     }
-    const entry = {
-      failures,
-      backoff,
-      cooldown_until: computedUntil,
-      status: "cooling_down",
-      last_error: String(why || "Request failed").slice(0, 160),
-      updated_at: updatedAt,
-    };
-    st[m] = entry;
-    updates[m] = entry;
-  }
-  if (!Object.keys(updates).length) return updates;
-  let tmp = "";
-  try {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    fs.writeFileSync(tmp, JSON.stringify(st, null, 2) + "\n", "utf8");
-    fs.renameSync(tmp, file);
-  } catch {
-    if (tmp) {
-      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+
+    // Prune expired cooldown entries (cooldown_until <= now) on write
+    let pruned = false;
+    for (const k of Object.keys(st)) {
+      const item = st[k];
+      const until = Number(item?.cooldown_until) || 0;
+      if (!item || typeof item !== "object" || Array.isArray(item) || until <= now) {
+        delete st[k];
+        pruned = true;
+      }
     }
-  }
-  return updates;
+
+    if (!Object.keys(updates).length && !pruned) return updates;
+    let tmp = "";
+    try {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      tmp = `${file}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      fs.writeFileSync(tmp, JSON.stringify(st, null, 2) + "\n", "utf8");
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          fs.renameSync(tmp, file);
+          break;
+        } catch (err) {
+          if (attempt < 3 && (err?.code === "EPERM" || err?.code === "EACCES" || err?.code === "EBUSY")) {
+            sleepSyncMs(5);
+            continue;
+          }
+          throw err;
+        }
+      }
+    } catch {
+      if (tmp) {
+        try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+      }
+    }
+    return updates;
+  });
 }
 
 function syncCooldownAsync(updates) {
@@ -936,41 +1056,125 @@ function allKnownModels(extra = []) {
   ].filter(Boolean))];
 }
 
+const VERB_DURATION_RE = new RegExp(
+  "(?:reset(?:s)?|retry|try again|wait|available)\\s+(?:(?:after|in|for)\\s+)?" +
+  "(?:" +
+    "(\\d+(?:\\.\\d+)?)\\s*(?:hours?|hrs?|h)(?![a-z])" +
+    "(?:\\s*(?:,|and)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:minutes?|mins?|m)(?![a-z]))?" +
+    "(?:\\s*(?:,|and)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:seconds?|secs?|s)(?![a-z]))?" +
+  "|" +
+    "(\\d+(?:\\.\\d+)?)\\s*(?:minutes?|mins?|m)(?![a-z])" +
+    "(?:\\s*(?:,|and)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:seconds?|secs?|s)(?![a-z]))?" +
+  "|" +
+    "(\\d+(?:\\.\\d+)?)\\s*(?:seconds?|secs?|s)(?![a-z])" +
+  ")",
+  "i"
+);
+
+const WORD_DURATION_RE = new RegExp(
+  "(?:" +
+    "(\\d+(?:\\.\\d+)?)\\s*(?:hours?|hrs?)(?![a-z])" +
+    "(?:\\s*(?:,|and)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:minutes?|mins?)(?![a-z]))?" +
+    "(?:\\s*(?:,|and)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:seconds?|secs?)(?![a-z]))?" +
+  "|" +
+    "(\\d+(?:\\.\\d+)?)\\s*(?:minutes?|mins?)(?![a-z])" +
+    "(?:\\s*(?:,|and)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:seconds?|secs?)(?![a-z]))?" +
+  "|" +
+    "(\\d+(?:\\.\\d+)?)\\s*(?:seconds?|secs?)(?![a-z])" +
+  ")",
+  "i"
+);
+
+const SHORT_DURATION_EXACT_RE = new RegExp(
+  "^\\s*(?:" +
+    "(\\d+(?:\\.\\d+)?)\\s*(?:hours?|hrs?|h)(?![a-z])" +
+    "(?:\\s*(?:,|and)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:minutes?|mins?|m)(?![a-z]))?" +
+    "(?:\\s*(?:,|and)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:seconds?|secs?|s)(?![a-z]))?" +
+  "|" +
+    "(\\d+(?:\\.\\d+)?)\\s*(?:minutes?|mins?|m)(?![a-z])" +
+    "(?:\\s*(?:,|and)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:seconds?|secs?|s)(?![a-z]))?" +
+  "|" +
+    "(\\d+(?:\\.\\d+)?)\\s*(?:seconds?|secs?|s)(?![a-z])" +
+  ")\\s*$",
+  "i"
+);
+
+function durationFromMatch(m) {
+  if (!m) return null;
+  if (m[1]) return (Number(m[1]) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
+  if (m[4]) return (Number(m[4]) * 60) + Number(m[5] || 0);
+  if (m[6]) return Number(m[6]);
+  return null;
+}
+
+function parseDurationSeconds(text, allowExactShort = false) {
+  const s = String(text || "");
+  if (!s) return null;
+  const fromVerb = durationFromMatch(s.match(VERB_DURATION_RE));
+  if (fromVerb && fromVerb > 0) return fromVerb;
+  const fromWords = durationFromMatch(s.match(WORD_DURATION_RE));
+  if (fromWords && fromWords > 0) return fromWords;
+  if (allowExactShort) {
+    const fromShort = durationFromMatch(s.match(SHORT_DURATION_EXACT_RE));
+    if (fromShort && fromShort > 0) return fromShort;
+  }
+  return null;
+}
+
 function resetSeconds(msg) {
-  const m = String(msg).match(/(?:reset(?:s)?|retry|try again) (?:after|in) (?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?/i);
-  if (!m || !(m[1] || m[2] || m[3])) return null;
-  return (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0);
+  return parseDurationSeconds(msg, false);
 }
 
 /** Extract provider-stated cooldown/retry duration in seconds from error fields, headers, or JSON/text body,
  *  clamped to [1, MAX_RETRY_AFTER_S] (24h). Returns null when none is present. */
 export function extractRetryAfterSeconds(error, errText = "") {
+  const nowMs = Date.now();
   const clamp = (sec) => {
     const n = Number(sec);
     if (!Number.isFinite(n) || n <= 0) return null;
     return Math.min(MAX_RETRY_AFTER_S, Math.max(1, Math.ceil(n)));
   };
 
+  const parseScalarOrDate = (raw) => {
+    if (raw == null) return null;
+    if (typeof raw === "number") return clamp(raw);
+    const s = String(raw).trim();
+    if (!s) return null;
+    if (/^\d+(?:\.\d+)?$/.test(s)) return clamp(Number(s));
+    const dt = Date.parse(s);
+    if (Number.isFinite(dt)) {
+      return dt > nowMs ? clamp((dt - nowMs) / 1000) : null;
+    }
+    const dur = parseDurationSeconds(s, true);
+    return dur && dur > 0 ? clamp(dur) : null;
+  };
+
   if (error && typeof error === "object") {
     const ms = Number(error.retryAfterMs ?? error.retry_after_ms ?? 0);
     if (Number.isFinite(ms) && ms > 0) return clamp(ms / 1000);
 
-    const directSec = Number(error.reset_seconds ?? error.resetSeconds ?? error.retry_after ?? error.retryAfter ?? 0);
-    if (Number.isFinite(directSec) && directSec > 0) return clamp(directSec);
+    const rawDirect = error.reset_seconds ?? error.resetSeconds ?? error.retry_after ?? error.retryAfter;
+    if (rawDirect != null) {
+      const parsed = parseScalarOrDate(rawDirect);
+      if (parsed !== null) return parsed;
+    }
 
     const headers = error.response?.headers || error.headers;
     if (headers) {
       let rawHeader = null;
       if (typeof headers.get === "function") {
-        rawHeader = headers.get("retry-after") || headers.get("Retry-After");
+        rawHeader = headers.get("retry-after") ?? headers.get("Retry-After");
       } else if (typeof headers === "object") {
-        rawHeader = headers["retry-after"] ?? headers["Retry-After"];
+        for (const [k, v] of Object.entries(headers)) {
+          if (k.toLowerCase() === "retry-after") {
+            rawHeader = Array.isArray(v) ? v[0] : v;
+            break;
+          }
+        }
       }
       if (rawHeader != null && String(rawHeader).trim()) {
-        const num = Number(rawHeader);
-        if (Number.isFinite(num) && num > 0) return clamp(num);
-        const dt = Date.parse(String(rawHeader));
-        if (Number.isFinite(dt) && dt > Date.now()) return clamp((dt - Date.now()) / 1000);
+        const parsed = parseScalarOrDate(rawHeader);
+        if (parsed !== null) return parsed;
       }
     }
   }
@@ -978,16 +1182,41 @@ export function extractRetryAfterSeconds(error, errText = "") {
   const text = String(errText || error?.message || "");
   if (!text) return null;
 
-  const msMatch = text.match(/(?:"(?:retryAfterMs|retry_after_ms)"\s*:\s*"?(\d+(?:\.\d+)?)"?|\b(?:retryAfterMs|retry_after_ms)\s*[:=]\s*(\d+(?:\.\d+)?))\b/i);
+  const msMatch = text.match(/(?:"(?:retryAfterMs|retry_after_ms)"\s*:\s*"?(\d+(?:\.\d+)?)"?(?=\s*[,}\]]|\s|$)|\b(?:retryAfterMs|retry_after_ms)\s*[:=]\s*(\d+(?:\.\d+)?)(?=\s*[,;}\])]|\s|$))/i);
   if (msMatch) {
     const ms = Number(msMatch[1] || msMatch[2]);
     if (Number.isFinite(ms) && ms > 0) return clamp(ms / 1000);
   }
 
-  const secMatch = text.match(/(?:"(?:reset_seconds|resetSeconds|retry_after|retryAfter)"\s*:\s*"?(\d+(?:\.\d+)?)"?|\b(?:reset_seconds|resetSeconds|retry_after|retryAfter)\s*[:=]\s*(\d+(?:\.\d+)?))\b/i);
+  // Parse quoted JSON retry_after / reset_seconds (ISO 8601, RFC 7231 HTTP-date, numeric string, duration)
+  // BEFORE bare integer matching so ISO years like 2026/2027 are NEVER parsed as seconds!
+  for (const m of text.matchAll(/"(?:reset_seconds|resetSeconds|retry_after|retryAfter)"\s*:\s*"([^"]+)"/gi)) {
+    const parsed = parseScalarOrDate(m[1]);
+    if (parsed !== null) return parsed;
+  }
+
+  // Unquoted ISO 8601 or RFC 7231 HTTP-date following retry_after / retry-after / reset_seconds
+  for (const m of text.matchAll(/\b(?:reset_seconds|resetSeconds|retry[_-]after|retryAfter)\s*[:=]\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/gi)) {
+    const dt = Date.parse(m[1]);
+    if (Number.isFinite(dt) && dt > nowMs) return clamp((dt - nowMs) / 1000);
+  }
+  for (const m of text.matchAll(/\bretry[_-]after\s*[:=]\s*([A-Za-z]{3},\s+\d{1,2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+(?:GMT|UTC))/gi)) {
+    const dt = Date.parse(m[1]);
+    if (Number.isFinite(dt) && dt > nowMs) return clamp((dt - nowMs) / 1000);
+  }
+
+  // Bare numeric fields (bounded so date prefixes like 2027-01-01 never match)
+  const secMatch = text.match(/(?:"(?:reset_seconds|resetSeconds|retry_after|retryAfter)"\s*:\s*(\d+(?:\.\d+)?)(?=\s*[,}\]]|\s|$)|\b(?:reset_seconds|resetSeconds|retry[_-]after|retryAfter)\s*[:=]\s*(\d+(?:\.\d+)?)(?=\s*[,;}\])]|\s|$))/i);
   if (secMatch) {
     const sec = Number(secMatch[1] || secMatch[2]);
     if (Number.isFinite(sec) && sec > 0) return clamp(sec);
+  }
+
+  // Prose ISO 8601 timestamp (e.g. "try again after 2027-01-01T04:19:49Z")
+  const proseIso = text.match(/(?:reset(?:s)?|retry|try again|available)\s+(?:after|at|until)\s+(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))/i);
+  if (proseIso) {
+    const dt = Date.parse(proseIso[1]);
+    if (Number.isFinite(dt) && dt > nowMs) return clamp((dt - nowMs) / 1000);
   }
 
   const parsedTextReset = resetSeconds(text);
@@ -1884,6 +2113,71 @@ async function tryAutoCompact(api, sessionID, {
   }
 }
 
+function stripDottedParamPath(root, segments, idx = 0) {
+  if (!root || typeof root !== "object" || Array.isArray(root) || idx >= segments.length) return false;
+  const seg = segments[idx];
+  if (!seg || seg === "__proto__" || seg === "constructor" || seg === "prototype") return false;
+  const variants = expandAliases([seg]);
+  let changed = false;
+  if (idx === segments.length - 1) {
+    for (const k of Object.keys(root)) {
+      if (variants.has(k) && !(idx === 0 && isProtectedWireKey(k))) {
+        delete root[k];
+        changed = true;
+      }
+    }
+    return changed;
+  }
+  for (const k of Object.keys(root)) {
+    if (!variants.has(k)) continue;
+    const child = root[k];
+    if (child && typeof child === "object" && !Array.isArray(child)) {
+      if (stripDottedParamPath(child, segments, idx + 1)) changed = true;
+    }
+  }
+  return changed;
+}
+
+function stripUnsupportedRequestParams(parsed, unsupportedParams) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray(unsupportedParams) || !unsupportedParams.length) {
+    return false;
+  }
+  const flatParams = [];
+  const dottedPaths = [];
+  for (const p of unsupportedParams) {
+    if (typeof p !== "string" || !p.trim()) continue;
+    const clean = p.trim();
+    if (clean.includes(".")) {
+      const segs = clean.split(".").filter(Boolean);
+      if (segs.length >= 2) dottedPaths.push(segs);
+    } else {
+      flatParams.push(clean);
+    }
+  }
+  let changed = false;
+  if (flatParams.length) {
+    const blocked = expandAliases(flatParams);
+    for (const k of Object.keys(parsed)) {
+      if (!isProtectedWireKey(k) && blocked.has(k)) {
+        delete parsed[k];
+        changed = true;
+      }
+    }
+    if (parsed.generationConfig && typeof parsed.generationConfig === "object" && !Array.isArray(parsed.generationConfig)) {
+      for (const k of Object.keys(parsed.generationConfig)) {
+        if (!isProtectedWireKey(k) && blocked.has(k)) {
+          delete parsed.generationConfig[k];
+          changed = true;
+        }
+      }
+    }
+  }
+  for (const segs of dottedPaths) {
+    if (stripDottedParamPath(parsed, segs, 0)) changed = true;
+  }
+  return changed;
+}
+
 export default {
   id: "auto-failover",
   async setup(api) {
@@ -1904,8 +2198,51 @@ export default {
     const handledIdleErrors = shared.handledIdleErrors; // `${sessionID}:${errorKey}` shared across instances
     const pendingCliffPayload = shared.pendingCliffPayload; // sessionID -> { targetModel, ... }
     const pendingVisionGuard = shared.pendingVisionGuard; // sessionID -> { model, at }
+    const ttfbPendingByReq = new WeakMap(); // Request -> { clearTimer, dispose, url, sessionID }
+    const ttfbPendingBySession = new Map(); // sessionID -> Set<entry>
+    const ttfbActiveEntries = new Set(); // active pre-header entries for clean teardown
+
+    const clearTtfbForSession = (sessionID) => {
+      if (!sessionID) return;
+      const set = ttfbPendingBySession.get(sessionID);
+      if (!set || !set.size) return;
+      for (const entry of [...set]) {
+        entry.dispose();
+      }
+    };
+
+    const clearTtfbForResponse = (ev) => {
+      const byReq = ev?.request ? ttfbPendingByReq.get(ev.request) : null;
+      if (byReq) {
+        byReq.clearTimer();
+        ttfbPendingByReq.delete(ev.request);
+        return;
+      }
+      if (ev?.sessionID) {
+        const set = ttfbPendingBySession.get(ev.sessionID);
+        if (set && set.size) {
+          const entries = [...set];
+          const targetUrl = ev.request?.url || "";
+          const targetModel = parseModel(ev.model);
+          const targetKind = ev.kind || "";
+          let match = null;
+          for (let i = entries.length - 1; i >= 0; i--) {
+            const item = entries[i];
+            if (targetKind && item.kind && item.kind !== targetKind) continue;
+            if (targetModel && item.model && item.model !== targetModel) continue;
+            if (!targetUrl || item.url === targetUrl) {
+              match = item;
+              break;
+            }
+          }
+          if (!match && !targetKind && !targetModel) match = entries[entries.length - 1];
+          if (match) match.clearTimer();
+        }
+      }
+    };
 
     const recoverFailedSession = async (sessionID, errObj = null, preloadedMessages = null, eventMeta = null) => {
+      if (sessionID) clearTtfbForSession(sessionID);
       if (process.env.OPENCODE_NO_FAILOVER === "1" || !sessionID) return false;
       const recoveryStartedAt = Date.now();
       // Acquire per-session in-flight recovery lock synchronously BEFORE any await so concurrent
@@ -1922,43 +2259,72 @@ export default {
         const meaningfulMsgs = (Array.isArray(messages) ? messages : []).filter(
           (m) => m && m.type !== "idle" && m.type !== "model-switched"
         );
-        let lastAssistantIdx = -1;
+        const evMsgId = eventMeta?.messageID || errObj?.messageID || null;
+        const evModel = parseModel(eventMeta?.model || errObj?.model);
+
+        const isExecMessage = (m) =>
+          m?.type === "assistant" ||
+          m?.role === "assistant" ||
+          (m?.type === "compaction" && (
+            m.finish === "error" ||
+            m.status === "failed" ||
+            m.status === "error" ||
+            Boolean(m.error) ||
+            Boolean(evMsgId && m.id && m.id === evMsgId)
+          ));
+
+        let lastExecIdx = -1;
         for (let i = meaningfulMsgs.length - 1; i >= 0; i--) {
-          if (meaningfulMsgs[i]?.type === "assistant" || meaningfulMsgs[i]?.role === "assistant") {
-            lastAssistantIdx = i;
+          if (isExecMessage(meaningfulMsgs[i])) {
+            lastExecIdx = i;
             break;
           }
         }
-        const last = lastAssistantIdx >= 0 ? meaningfulMsgs[lastAssistantIdx] : null;
-        const trailingMsgs = lastAssistantIdx >= 0 ? meaningfulMsgs.slice(lastAssistantIdx + 1) : [];
+        const last = lastExecIdx >= 0 ? meaningfulMsgs[lastExecIdx] : null;
+        const trailingMsgs = lastExecIdx >= 0 ? meaningfulMsgs.slice(lastExecIdx + 1) : [];
         const hasTrailingNonSyntheticUser = trailingMsgs.some(
           (m) => (m?.type === "user" || m?.role === "user") && !m.synthetic && m.metadata?.source !== "auto-failover"
         );
         const hasTrailingFailoverContinuation = trailingMsgs.some(
           (m) => m?.metadata?.source === "auto-failover" || (m?.synthetic && /Seamless continuation/i.test(String(m?.text || "")))
         );
-        const evMsgId = eventMeta?.messageID || errObj?.messageID || null;
-        const evModel = parseModel(eventMeta?.model || errObj?.model);
+
+        // Stale-event guard 0: a new real user turn arrived after the last assistant/compaction message.
+        // Never let a delayed failure from Turn 1 hijack Turn 2 or inject a spurious continuation!
+        if (hasTrailingNonSyntheticUser) {
+          log(`${sessionID} ignoring stale execution.failed: a new user turn arrived after ${last?.id || "last assistant"}`);
+          return false;
+        }
+
+        const lastIsError = Boolean(
+          last && (
+            last.finish === "error" ||
+            last.status === "failed" ||
+            last.status === "error" ||
+            last.error ||
+            (last.type === "compaction" && evMsgId && last.id === evMsgId)
+          )
+        );
 
         if (errObj && last) {
           // Stale-event guard 1: conversation tail already completed cleanly without error.
-          if (trailingMsgs.length === 0 && last.finish !== "error" && !last.error) {
-            log(`${sessionID} ignoring stale execution.failed: latest assistant message ${last.id || ""} already completed (${last.finish || "ok"})`);
+          if (trailingMsgs.length === 0 && !lastIsError) {
+            log(`${sessionID} ignoring stale execution.failed: latest ${last.type || "assistant"} message ${last.id || ""} already completed (${last.finish || last.status || "ok"})`);
             return false;
           }
           // Stale-event guard 2: event references an older message ID no longer at the tail.
-          if (evMsgId && last.id && evMsgId !== last.id && !hasTrailingNonSyntheticUser) {
+          if (evMsgId && last.id && evMsgId !== last.id) {
             log(`${sessionID} ignoring stale execution.failed for message ${evMsgId} (latest is ${last.id})`);
             return false;
           }
           // Stale-event guard 3: session already moved to a newer model than the failing event's model.
           const lastModel = parseModel(last.model);
-          if (evModel && lastModel && evModel !== lastModel && !hasTrailingNonSyntheticUser) {
-            log(`${sessionID} ignoring stale execution.failed for ${evModel} (latest assistant is on ${lastModel})`);
+          if (evModel && lastModel && evModel !== lastModel) {
+            log(`${sessionID} ignoring stale execution.failed for ${evModel} (latest ${last.type || "assistant"} is on ${lastModel})`);
             return false;
           }
-          // Stale-event guard 4: failed assistant step already has a trailing auto-failover continuation.
-          if (last.finish === "error" && hasTrailingFailoverContinuation && !hasTrailingNonSyntheticUser) {
+          // Stale-event guard 4: failed assistant/compaction step already has a trailing auto-failover continuation.
+          if (lastIsError && hasTrailingFailoverContinuation) {
             const sameAsLastErr = errorsRoughlyMatch(errObj, last.error);
             const lastAlreadyHandled = Boolean(last.id && handledIdleErrors.has(`${sessionID}:${last.id}`));
             if (sameAsLastErr || lastAlreadyHandled) {
@@ -1966,7 +2332,7 @@ export default {
               return false;
             }
           }
-          // Stale-event guard 5: event error no longer matches the latest assistant message's error.
+          // Stale-event guard 5: event error no longer matches the latest assistant/compaction message's error.
           if (trailingMsgs.length === 0 && last.error && !errorsRoughlyMatch(errObj, last.error)) {
             log(`${sessionID} ignoring stale execution.failed: event error does not match latest assistant error`);
             return false;
@@ -1990,15 +2356,24 @@ export default {
         const errText = errBody ? `${errMsg}\n${errBody}` : errMsg;
         if (contentRejected(errType, errText, status)) return false;
 
-        let resolvedIdleModel = (!hasTrailingNonSyntheticUser && trailingMsgs.length === 0 ? parseModel(last?.model) : "") || evModel;
-        let idleAgent = (!hasTrailingNonSyntheticUser ? last?.agent : "") || "build";
+        let resolvedIdleModel = (trailingMsgs.length === 0 ? parseModel(last?.model) : "") || evModel;
+        let idleAgent = last?.agent || (last?.type === "compaction" ? "compaction" : "build");
         if (!resolvedIdleModel) {
           const info = await getSessionInfo(api, sessionID);
           resolvedIdleModel = parseModel(info?.model);
           if (info?.agent) idleAgent = info.agent;
         }
 
-        const idleBadParams = (status === 400 || status === 422 || /unknown (?:request )?(?:parameter|field|argument|option|property|name)|unrecognized request argument|extra (?:inputs|fields) (?:are )?not permitted|extra_forbidden|additional properties are not allowed|(?:unsupported|invalid|unexpected) (?:request )?(?:parameter|field|argument|option|property)|is not (?:a )?(?:supported|valid|recognized|allowed)/i.test(errText))
+        const isGeoBlockedIdle = GEO_BLOCKED.test(errText);
+        const isBlockedIdle = status === 403 || isGeoBlockedIdle || /abusive traffic|not available.*network|forbidden/i.test(errText);
+        const isMissingKeyIdle = status === 401 && MISSING_KEY.test(errText);
+        const isAuthErrorIdle = isMissingKeyIdle || status === 401 || errType === "provider.auth" || AUTH_ERROR_RE.test(errText);
+        const isEmptyRespIdle = errType === "empty-response" || EMPTY_RESPONSE_RE.test(errText);
+        const isNoRoute = errType === "provider.no-route" || status === 404 || MODEL_UNAVAILABLE.test(errText) ||
+          /no compatible targets for chat/i.test(errText);
+
+        const idleBadParams = (!isGeoBlockedIdle && !isBlockedIdle && !isAuthErrorIdle && !isNoRoute && !isEmptyRespIdle &&
+          (status === 400 || status === 422 || /unknown (?:request )?(?:parameter|field|argument|option|property|name)|unrecognized request argument|extra (?:inputs|fields) (?:are )?not permitted|extra_forbidden|additional properties are not allowed|(?:unsupported|invalid|unexpected) (?:request )?(?:parameter|field|argument|option|property)|is not (?:a )?(?:supported|valid|recognized|allowed)/i.test(errText)))
           ? extractUnsupportedParams(errText)
           : [];
         if (idleBadParams.length && resolvedIdleModel) {
@@ -2007,7 +2382,7 @@ export default {
             if (recordUnsupportedParam(resolvedIdleModel, p, getDir()).newlyLearned) anyNew = true;
           }
           if (anyNew) {
-            const errorIdentity = (!hasTrailingNonSyntheticUser && trailingMsgs.length === 0 && (last?.id || last?.time?.created))
+            const errorIdentity = (trailingMsgs.length === 0 && (last?.id || last?.time?.created))
               || `${resolvedIdleModel}:param:${idleBadParams.join(",")}`;
             const errKey = `${sessionID}:${errorIdentity}`;
             if (handledIdleErrors.has(errKey)) return false;
@@ -2034,14 +2409,16 @@ export default {
           errType === "provider.go-active" || status === 429 || CHATGPT_LIMIT.test(errText) ||
           /FreeLimitGoActiveError|OpenCode Go is active|rate limit|quota|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|model_cooldown|cooling down/i.test(errText) ||
           EXPLABS_ACCOUNT.test(errText);
-        const isNoRoute = errType === "provider.no-route" || status === 404 || MODEL_UNAVAILABLE.test(errText) ||
-          /no compatible targets for chat/i.test(errText);
-        const isConnRefusedIdle = /connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport";
-        const isServerFail = status >= 500 || status === 403 || errType === "provider.internal" || errType === "provider.invalid-output" ||
+        const isConnRefusedIdle = /connectionrefused|unable to connect|econnrefused/i.test(errText) ||
+          errType === "provider.transport" || INFRA_TRANSPORT_RE.test(errText);
+        const isTimeoutOrStallIdle = status === 408 || errType === "provider.timeout" || TTFB_TIMEOUT_RE.test(errText) ||
+          /sse read timed out|stream idle timeout|stream stall timeout|chunk timeout|idle timeout|headers timeout|timed?\s*out|etimedout|UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT/i.test(errText);
+        const isServerFail = status >= 500 || errType === "provider.internal" || errType === "provider.invalid-output" ||
           EMBEDDED_5XX_RE.test(errText) || SERVICE_UNAVAILABLE_RE.test(errText) ||
-          (status === 401 && MISSING_KEY.test(errText)) ||
           /combo.*timeout|upstream.*stream.*failed|all targets were skipped/i.test(errText);
-        if (!isLimit && !isNoRoute && !isConnRefusedIdle && !isServerFail) return false;
+        if (!isLimit && !isNoRoute && !isConnRefusedIdle && !isServerFail && !isBlockedIdle && !isAuthErrorIdle && !isEmptyRespIdle && !isTimeoutOrStallIdle) {
+          return false;
+        }
 
         let currentModel = resolvedIdleModel;
         let agent = idleAgent;
@@ -2051,7 +2428,7 @@ export default {
         if (!currentModel) return false;
 
         const tailAnchor = trailingMsgs.length > 0 ? `after:${meaningfulMsgs.at(-1)?.id || meaningfulMsgs.length}:` : "";
-        const errorIdentity = (!hasTrailingNonSyntheticUser && trailingMsgs.length === 0 && (last?.id || last?.time?.created))
+        const errorIdentity = (trailingMsgs.length === 0 && (last?.id || last?.time?.created))
           || evMsgId
           || `${tailAnchor}${currentModel}:${errType}:${errMsg.slice(0, 100)}`;
         const errKey = `${sessionID}:${errorIdentity}`;
@@ -2077,7 +2454,17 @@ export default {
           const targetToCool = unavailableModel || currentModel;
           coolAll([targetToCool], "model unavailable", MODEL_UNAVAILABLE_COOLDOWN_S);
           log(`model unavailable (recovery): ${targetToCool}; cooling ${Math.round(MODEL_UNAVAILABLE_COOLDOWN_S / 60)} min`);
-        } else if (isConnRefusedIdle && currentModel.startsWith("omniroute/")) {
+        } else if (isGeoBlockedIdle) {
+          coolAll([currentModel], "region/geo blocked", MODEL_UNAVAILABLE_COOLDOWN_S);
+          log(`region/geo blocked (recovery): ${currentModel}; cooling ${Math.round(MODEL_UNAVAILABLE_COOLDOWN_S / 60)} min`);
+        } else if (isAuthErrorIdle) {
+          const provParts = currentModel.split("/");
+          const toCool = (provParts[0] === "omniroute" && provParts.length === 2 && !isMissingKeyIdle)
+            ? [currentModel]
+            : missingKeyModels(currentModel, allKnownModels([currentModel]));
+          coolAll(toCool.length ? toCool : [currentModel], isMissingKeyIdle ? "missing key" : "auth error (401)", 600);
+          log(`auth failure (recovery) on ${currentModel}; cooling ${toCool.length || 1} route(s) for 10 min`);
+        } else if (isConnRefusedIdle && currentModel.startsWith("omniroute/") && (/connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport")) {
           const omniModels = allKnownModels([currentModel]).filter((m) => m.startsWith("omniroute/"));
           if (omniModels.length) coolAll(omniModels, "gateway unreachable", 30);
           wakeOmniRoute();
@@ -2086,7 +2473,10 @@ export default {
           coolAll([currentModel], `provider rate-limit/cooldown (recovery, ${retryAfterS}s)`, retryAfterS);
           log(`${currentModel} rate-limit/cooldown (recovery): honoring provider retryAfter ${retryAfterS}s (${Math.round(retryAfterS / 60)} min)`);
         } else {
-          recordFailure(currentModel, `provider failure (recovery): ${errType || status || "limit"}`);
+          const failWhy = isEmptyRespIdle ? "empty response (recovery)"
+            : isTimeoutOrStallIdle ? "timeout/stall (recovery)"
+            : `provider failure (recovery): ${errType || status || "limit"}`;
+          recordFailure(currentModel, failWhy);
         }
 
         const policy = loadZenithConfig();
@@ -2246,45 +2636,165 @@ export default {
       api.session.hook("http.request", async (ev) => {
         try {
           const req = ev?.request;
-          if (!req || req.method !== "POST") return;
+          if (!req || ev.response != null) return;
           const activeModel = ev.model || (ev.sessionID ? sessionModels.get(ev.sessionID) : null);
-          if (!activeModel) return;
-          const caps = resolveCapabilities(activeModel, getDir());
-          if (!caps.unsupportedParams?.length) return;
-          const ct = req.headers?.get?.("content-type") || "";
-          if (!/json/i.test(ct)) return;
-          const rawBody = await req.clone().text();
-          if (!rawBody || !rawBody.trim().startsWith("{")) return;
-          const parsed = JSON.parse(rawBody);
-          const blocked = expandAliases(caps.unsupportedParams);
-          let changed = false;
-          for (const k of Object.keys(parsed)) {
-            if (!isProtectedWireKey(k) && blocked.has(k)) {
-              delete parsed[k];
-              changed = true;
-            }
-          }
-          if (parsed.generationConfig && typeof parsed.generationConfig === "object" && !Array.isArray(parsed.generationConfig)) {
-            for (const k of Object.keys(parsed.generationConfig)) {
-              if (!isProtectedWireKey(k) && blocked.has(k)) {
-                delete parsed.generationConfig[k];
-                changed = true;
+          let currentReq = req;
+
+          // 1. Strip unsupported top-level and nested dotted parameters from JSON POST bodies
+          if (req.method === "POST" && activeModel) {
+            try {
+              const caps = resolveCapabilities(activeModel, getDir());
+              const ct = req.headers?.get?.("content-type") || "";
+              if (caps.unsupportedParams?.length && /json/i.test(ct)) {
+                const rawBody = await req.clone().text();
+                if (rawBody && rawBody.trim().startsWith("{")) {
+                  const parsed = JSON.parse(rawBody);
+                  if (stripUnsupportedRequestParams(parsed, caps.unsupportedParams)) {
+                    const headers = new Headers(req.headers);
+                    headers.delete("content-length");
+                    currentReq = new Request(req.url, {
+                      method: req.method,
+                      headers,
+                      body: JSON.stringify(parsed),
+                      signal: req.signal,
+                    });
+                    ev.request = currentReq;
+                  }
+                }
               }
-            }
+            } catch {}
           }
-          if (changed) {
-            const headers = new Headers(req.headers);
-            headers.delete("content-length");
-            ev.request = new Request(req.url, {
-              method: req.method,
-              headers,
-              body: JSON.stringify(parsed),
-            });
+
+          // 2. Pre-header (TTFB) upstream hang guard: abort requests that never receive headers
+          if (process.env.OPENCODE_NO_STALL_GUARD !== "1") {
+            try {
+              const ttfbMs = ttfbMsForModel(activeModel, getDir());
+              if (Number.isFinite(ttfbMs) && ttfbMs > 0) {
+                const origSignal = currentReq.signal || null;
+                const ttfbController = new AbortController();
+                if (origSignal?.aborted) {
+                  ttfbController.abort(origSignal.reason);
+                } else {
+                  let ttfbErr = null;
+                  const entry = {
+                    controller: ttfbController,
+                    timer: null,
+                    sessionID: ev.sessionID || null,
+                    url: currentReq.url || "",
+                    model: parseModel(activeModel),
+                    kind: ev.kind || "",
+                    clearTimer: () => {},
+                    dispose: () => {},
+                  };
+                  const onOrigAbort = () => {
+                    entry.dispose();
+                    if (!ttfbController.signal.aborted) {
+                      ttfbController.abort(origSignal.reason);
+                    }
+                  };
+                  entry.clearTimer = () => {
+                    if (entry.timer) {
+                      clearTimeout(entry.timer);
+                      entry.timer = null;
+                    }
+                    ttfbActiveEntries.delete(entry);
+                    if (entry.sessionID) {
+                      const set = ttfbPendingBySession.get(entry.sessionID);
+                      if (set) {
+                        set.delete(entry);
+                        if (set.size === 0) ttfbPendingBySession.delete(entry.sessionID);
+                      }
+                    }
+                  };
+                  entry.dispose = () => {
+                    entry.clearTimer();
+                    if (origSignal) {
+                      origSignal.removeEventListener?.("abort", onOrigAbort);
+                    }
+                  };
+                  if (origSignal) {
+                    origSignal.addEventListener?.("abort", onOrigAbort, { once: true });
+                  }
+                  entry.timer = setTimeout(() => {
+                    entry.dispose();
+                    if (!ttfbController.signal.aborted) {
+                      const secs = Math.max(1, Math.round(ttfbMs / 1000));
+                      ttfbErr = new Error(`ttfb timeout: no response headers for ${secs} s`);
+                      ttfbErr.name = "TimeoutError";
+                      ttfbErr.code = "ETIMEDOUT";
+                      log(`${ev.sessionID || "?"} (${parseModel(activeModel) || "request"}) pre-header TTFB timeout (${secs} s): aborting so failover can act`);
+                      ttfbController.abort(ttfbErr);
+                    }
+                  }, ttfbMs);
+                  entry.timer?.unref?.();
+
+                  ttfbActiveEntries.add(entry);
+
+                  // OpenCode v2.7.0+ exposes `ev.response` on `http.request` and overrides `req.signal`
+                  // when calling `fetch(ev.request, { signal })` in Bun. Perform the TTFB-guarded fetch
+                  // on a cloned Request directly when `ev` supports response interception so pre-header
+                  // hangs genuinely abort into a 504 `ttfb timeout` response that triggers `retry`, while
+                  // non-timeout errors (ECONNREFUSED/user-abort) leave `ev.response` unset for native handling.
+                  // Note: Do NOT add intercepted requests to `ttfbPendingBySession` because this hook
+                  // always clears its own timer on resolve/reject and concurrent background requests
+                  // (e.g. `title` agent) on the same sessionID must never disarm a hanging primary fetch.
+                  const canInterceptResponse =
+                    Object.prototype.hasOwnProperty.call(ev, "response") &&
+                    typeof globalThis.fetch === "function" &&
+                    /^https?:\/\//i.test(currentReq.url || "");
+                  let reqForFetch = null;
+                  if (canInterceptResponse) {
+                    try { reqForFetch = currentReq.clone(); } catch {}
+                  }
+                  if (reqForFetch) {
+                    try {
+                      const res = await globalThis.fetch(reqForFetch, { signal: ttfbController.signal });
+                      entry.clearTimer();
+                      ev.response = res;
+                    } catch {
+                      entry.dispose();
+                      if (ttfbErr && !origSignal?.aborted) {
+                        ev.response = new Response(
+                          JSON.stringify({ error: { message: ttfbErr.message, type: "provider.timeout" } }),
+                          {
+                            status: 504,
+                            statusText: "Gateway Timeout",
+                            headers: { "content-type": "application/json" },
+                          }
+                        );
+                      }
+                    }
+                    return;
+                  }
+
+                  if (ev.sessionID) {
+                    let set = ttfbPendingBySession.get(ev.sessionID);
+                    if (!set) {
+                      set = new Set();
+                      ttfbPendingBySession.set(ev.sessionID, set);
+                    }
+                    set.add(entry);
+                  }
+
+                  const reqInit = { signal: ttfbController.signal };
+                  if (currentReq.body != null) reqInit.duplex = "half";
+                  const wrappedReq = new Request(currentReq, reqInit);
+                  ev.request = wrappedReq;
+
+                  ttfbPendingByReq.set(wrappedReq, entry);
+                  if (wrappedReq !== req) ttfbPendingByReq.set(req, entry);
+                  if (currentReq !== req && currentReq !== wrappedReq) ttfbPendingByReq.set(currentReq, entry);
+                }
+              }
+            } catch (e) {
+              log(`TTFB guard skipped: ${e.message}`);
+            }
           }
         } catch {}
       }),
 
       api.session.hook("http.response", async (ev) => {
+        clearTtfbForResponse(ev);
         if (process.env.OPENCODE_NO_STALL_GUARD === "1") return;
         try {
           const r = ev?.response;
@@ -2551,6 +3061,7 @@ export default {
       }),
 
       api.session.hook("retry", async (event) => {
+        if (event?.sessionID) clearTtfbForSession(event.sessionID);
         if (process.env.OPENCODE_NO_FAILOVER === "1") return;
         try {
           const currentModel = parseModel(event.model);
@@ -2588,6 +3099,7 @@ export default {
 
           const isMissingKey = status === 401 && MISSING_KEY.test(errText);
           if (isMissingKey) missingKeyNotice(String(event.model?.providerID || event.providerID || "provider"));
+          const isAuthError = isMissingKey || status === 401 || errType === "provider.auth" || AUTH_ERROR_RE.test(errText);
           const isModelUnavailable = status === 404 || MODEL_UNAVAILABLE.test(errText) || /no compatible targets for chat/i.test(errText);
           const isPaymentRequired = status === 402 ||
             /\b(?:payment[_ ]required|card[_ ]required|free_tier_requires_payment|billing[_ ]not[_ ]enabled|credit[_ ]balance[_ ]is[_ ]too[_ ]low)\b/i.test(errText);
@@ -2595,23 +3107,26 @@ export default {
             errType === "provider.chatgpt-limit" ||
             /rate limit|quota|too many|usage limit|limit reached|limit_exceeded|insufficient[_ ]credits|out of credits|model_cooldown|cooling down|credentials for model .+ are cooling down/i.test(errText) ||
             (currentModel.startsWith("explabs/") && EXPLABS_ACCOUNT.test(errText));
-          const isBlocked = status === 403 || isPaymentRequired || (currentModel.startsWith("opencode-go/") && [401, 402].includes(status)) ||
+          const isGeoBlocked = GEO_BLOCKED.test(errText);
+          const isBlocked = status === 403 || isPaymentRequired || isGeoBlocked || (currentModel.startsWith("opencode-go/") && [401, 402].includes(status)) ||
             /abusive traffic|not available.*network|forbidden/i.test(errText);
           const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped|no compatible targets for chat/i.test(errText);
           const isInternal = status >= 500 || errType === "provider.internal" || errType === "provider.invalid-output" ||
             EMBEDDED_5XX_RE.test(errText) || SERVICE_UNAVAILABLE_RE.test(errText) ||
             /internal|failed with http/i.test(errText) || isComboIssue;
-          const isStall = /sse read timed out|stream idle timeout|chunk timeout|idle timeout/i.test(errText);
-          const isConnRefused = /connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport";
-          const isLocalOmniRefused = isConnRefused && currentModel.startsWith("omniroute/") && /connectionrefused|unable to connect|econnrefused/i.test(errText);
+          const isTtfbTimeout = TTFB_TIMEOUT_RE.test(errText);
+          const isStall = isTtfbTimeout || /sse read timed out|stream idle timeout|stream stall timeout|chunk timeout|idle timeout/i.test(errText);
+          const isEmptyResponse = errType === "empty-response" || EMPTY_RESPONSE_RE.test(errText);
+          const isConnRefused = /connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport" || INFRA_TRANSPORT_RE.test(errText);
+          const isLocalOmniRefused = currentModel.startsWith("omniroute/") && /connectionrefused|unable to connect|econnrefused/i.test(errText);
           const isThoughtSignature = /thought_signature|thought-signatures|missing.*thought/i.test(errText);
           const isTooLargeForModel = status === 413 || /request too large for model|tokens per minute \(TPM\): limit/i.test(errText);
           const { media: isMediaLimit, overflow: isContextOverflow } = classify(status, errType, errText);
 
           // Dynamic Unsupported-Parameter Self-Healing: learn unknown/invalid parameters, persist atomically,
           // and retry the SAME model immediately without cooling down or failing over to a weaker model.
-          const mayHaveBadParam = !isQuota && !isFreeCap && !isMissingKey && !isModelUnavailable &&
-            !isContextOverflow && !isMediaLimit &&
+          const mayHaveBadParam = !isQuota && !isFreeCap && !isAuthError && !isBlocked && !isModelUnavailable &&
+            !isContextOverflow && !isMediaLimit && !isEmptyResponse &&
             (status === 400 || status === 422 || /unknown (?:request )?(?:parameter|field|argument|option|property|name)|unrecognized request argument|extra (?:inputs|fields) (?:are )?not permitted|extra_forbidden|additional properties are not allowed|(?:unsupported|invalid|unexpected) (?:request )?(?:parameter|field|argument|option|property)|is not (?:a )?(?:supported|valid|recognized|allowed)/i.test(errText));
           const badParams = mayHaveBadParam ? extractUnsupportedParams(errText) : [];
           if (badParams.length && currentModel) {
@@ -2632,11 +3147,11 @@ export default {
           const onPaid = !freePolicy && isPaidOrPlanModel(currentModel, policy);
           const onStrong = isStrong(currentModel, policy, getDir());
           const isTransientBlip = isStall || status === 408 || status === 502 || status === 503 || status === 504 || status === 524 ||
-            /timed?\s*out|etimedout|econnreset|epipe|socket hang up|fetch failed|network error|unexpected end|premature close|stream.*(?:reset|aborted|closed)|UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT/i.test(errText) ||
+            /timed?\s*out|etimedout|econnreset|connection\s+reset|epipe|socket hang up|fetch failed|network error|unexpected end|premature close|stream.*(?:reset|aborted|closed)|UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT/i.test(errText) ||
             (isConnRefused && !isLocalOmniRefused) ||
-            (status === 200 && !isQuota && !isBlocked && !isFreeCap && !isMissingKey && !isModelUnavailable && !isContextOverflow && !isTooLargeForModel && !isMediaLimit && !isThoughtSignature);
+            (status === 200 && !isQuota && !isBlocked && !isFreeCap && !isAuthError && !isModelUnavailable && !isContextOverflow && !isTooLargeForModel && !isMediaLimit && !isThoughtSignature && !isEmptyResponse);
 
-          if (attempt < 2 && (isStall || ((onPaid || onStrong) && isTransientBlip && !isQuota && !isBlocked && !isFreeCap && !isMissingKey && !isModelUnavailable && !isLocalOmniRefused))) {
+          if (attempt < 2 && !isTtfbTimeout && !isEmptyResponse && !isAuthError && (isStall || ((onPaid || onStrong) && isTransientBlip && !isQuota && !isBlocked && !isFreeCap && !isModelUnavailable && !isLocalOmniRefused))) {
             capMap(sameModelRetries, retryKey, { count: consecutiveSame + 1, paramCount: prevParamRetries, at: nowMs });
             log(`${event.sessionID} ${currentModel} transient ${isStall ? "stall" : "timeout/network blip"} (attempt ${attempt}): retrying the same model once`);
             if (event.decision) { event.decision.retry = true; event.decision.delay = 1000; }
@@ -2681,12 +3196,17 @@ export default {
           }
 
           const isClientError = status >= 400 && status < 500 &&
-            !isQuota && !isBlocked && !isContextOverflow && !isTooLargeForModel && !isMissingKey && !isModelUnavailable && status !== 408;
-          if (isMissingKey && attempt >= 1) {
-            const toCool = missingKeyModels(currentModel, allKnownModels([currentModel]));
-            if (toCool.length) coolAll(toCool, "missing key", 600);
+            !isQuota && !isBlocked && !isContextOverflow && !isTooLargeForModel && !isAuthError && !isModelUnavailable && !isEmptyResponse && status !== 408;
+          if (isAuthError && attempt >= 1) {
+            const provParts = currentModel.split("/");
+            const toCool = (provParts[0] === "omniroute" && provParts.length === 2 && !isMissingKey)
+              ? [currentModel]
+              : missingKeyModels(currentModel, allKnownModels([currentModel]));
+            coolAll(toCool.length ? toCool : [currentModel], isMissingKey ? "missing key" : "auth error (401)", 600);
           }
-          if (isConnRefused && currentModel.startsWith("omniroute/") && attempt >= 1) {
+          const cooledOmniRefused = currentModel.startsWith("omniroute/") && attempt >= 1 &&
+            (/connectionrefused|unable to connect|econnrefused/i.test(errText) || errType === "provider.transport");
+          if (cooledOmniRefused) {
             const omniModels = allKnownModels([currentModel]).filter((m) => m.startsWith("omniroute/"));
             if (omniModels.length) coolAll(omniModels, "gateway unreachable", 30);
             wakeOmniRoute();
@@ -2694,8 +3214,11 @@ export default {
           if (isModelUnavailable && attempt >= 1) {
             coolAll([currentModel], "model unavailable", MODEL_UNAVAILABLE_COOLDOWN_S);
           }
-          const transientStrongStream = status === 200 && onStrong && !isQuota && !isBlocked && !isInternal && !isStall && !isContextOverflow && !isTooLargeForModel && !isConnRefused;
-          const shouldFailover = isFreeCap || (isMissingKey && attempt >= 1) || (isModelUnavailable && attempt >= 1) ||
+          if (isGeoBlocked && attempt >= 1) {
+            coolAll([currentModel], "region/geo blocked", MODEL_UNAVAILABLE_COOLDOWN_S);
+          }
+          const transientStrongStream = status === 200 && onStrong && !isQuota && !isBlocked && !isInternal && !isStall && !isContextOverflow && !isTooLargeForModel && !isConnRefused && !isEmptyResponse;
+          const shouldFailover = isFreeCap || (isAuthError && attempt >= 1) || (isModelUnavailable && attempt >= 1) || (isEmptyResponse && attempt >= 1) ||
             (transientStrongStream ? attempt >= 2 : (attempt >= 2 && !isClientError)) ||
             (attempt >= 1 && (isQuota || isBlocked || isInternal || isStall || isContextOverflow || isTooLargeForModel ||
                               isConnRefused || isThoughtSignature));
@@ -2713,12 +3236,12 @@ export default {
               : [currentModel];
             coolAll(toCool, "HTTP 402 payment/quota required", 6 * 3600);
             log(`HTTP 402 on ${currentModel}; cooling ${toCool.length} route(s) for 360 min`);
-          } else if (!isFreeCap && !isMissingKey && !isModelUnavailable) {
+          } else if (!isFreeCap && !isMissingKey && !isModelUnavailable && !isAuthError && !cooledOmniRefused && !isGeoBlocked) {
             if (isQuota && retryAfterS) {
               coolAll([currentModel], `provider rate-limit/cooldown (${retryAfterS}s)`, retryAfterS);
               log(`${currentModel} rate-limit/cooldown: honoring provider retryAfter ${retryAfterS}s (${Math.round(retryAfterS / 60)} min)`);
             } else {
-              recordFailure(currentModel, `provider failure: status ${Number(status) || 0}`);
+              recordFailure(currentModel, isEmptyResponse ? "empty response" : `provider failure: status ${Number(status) || 0}`);
             }
           }
           const cat = categoryFor(event.agent, currentModel);
@@ -2875,6 +3398,7 @@ export default {
       // Clean turn-boundary cross-provider paid failback, plus legacy error fallback for test mocks
       // that emit experimental.idle with finish === "error".
       api.session.hook("experimental.idle", async (ev) => {
+        if (ev?.sessionID) clearTtfbForSession(ev.sessionID);
         if (process.env.OPENCODE_NO_FAILOVER === "1") return;
         try {
           const messages = await api.session.context({ sessionID: ev.sessionID });
@@ -2939,6 +3463,9 @@ export default {
     }
 
     await Promise.all(hookPromises);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      for (const entry of [...ttfbActiveEntries]) entry.dispose();
+    };
   },
 };

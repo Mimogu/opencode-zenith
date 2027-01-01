@@ -1,5 +1,5 @@
 [Unit]
-Description=Stop the OpenCode stack (omniroute, sentinel, camofox, opencode service) when no OpenCode is open
+Description=Stop the OpenCode stack (omniroute, sentinel, optional camofox, opencode service) when no OpenCode is open
 
 [Service]
 Type=simple

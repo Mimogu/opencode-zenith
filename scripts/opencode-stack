@@ -22,7 +22,7 @@ load_env_defaults() {
             "export "*) line="${line#export }" ; line="${line#"${line%%[![:space:]]*}"}" ;;
         esac
         case "$line" in
-            OLLAMA_HOST=*|OPENCODE_EMBED_MODEL=*|OPENCODE_NO_OLLAMA_START=*|OPENCODE_STOP_OLLAMA_ON_IDLE=*|OPENCODE_STACK_GRACE=*|OPENCODE_STACK_SIDEBAR_LEASE=*)
+            OLLAMA_HOST=*|OPENCODE_EMBED_MODEL=*|OPENCODE_NO_OLLAMA_START=*|OPENCODE_STOP_OLLAMA_ON_IDLE=*|OPENCODE_STACK_GRACE=*|OPENCODE_STACK_SIDEBAR_LEASE=*|OPENCODE_START_CAMOFOX=*)
                 k="${line%%=*}"
                 [ -n "${!k:-}" ] && continue
                 v="${line#*=}"
@@ -42,14 +42,70 @@ load_env_defaults() {
 }
 load_env_defaults
 
-CANDIDATE_UNITS=(omniroute.service opencode-sentinel.service camofox-browser.service)
-UNITS=()
+CORE_CANDIDATE_UNITS=(omniroute.service opencode-sentinel.service)
+OPTIONAL_CANDIDATE_UNITS=(camofox-browser.service)
+CORE_UNITS=()
+OPTIONAL_UNITS=()
+STOP_UNITS=()
 USER_UNIT_DIR="${HOME}/.config/systemd/user"
-for u in "${CANDIDATE_UNITS[@]}"; do
-    if [ -f "${USER_UNIT_DIR}/${u}" ] || systemctl --user list-unit-files "$u" 2>/dev/null | awk -v u="$u" '$1 == u { found=1 } END { exit !found }'; then
-        UNITS+=("$u")
+
+unit_installed() {
+    local u="$1"
+    [ -f "${USER_UNIT_DIR}/${u}" ] || systemctl --user list-unit-files "$u" 2>/dev/null | awk -v u="$u" '$1 == u { found=1 } END { exit !found }'
+}
+
+for u in "${CORE_CANDIDATE_UNITS[@]}"; do
+    if unit_installed "$u"; then
+        CORE_UNITS+=("$u")
+        STOP_UNITS+=("$u")
     fi
 done
+for u in "${OPTIONAL_CANDIDATE_UNITS[@]}"; do
+    if unit_installed "$u"; then
+        OPTIONAL_UNITS+=("$u")
+        STOP_UNITS+=("$u")
+    fi
+done
+
+camofox_mcp_enabled() {
+    local cfg="${CONFIG_DIR}/opencode.json"
+    [ -r "$cfg" ] || return 1
+    command -v python3 >/dev/null 2>&1 || return 1
+    python3 -c 'import json, sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+    mcp = cfg.get("mcp") if isinstance(cfg, dict) else None
+    if not isinstance(mcp, dict):
+        sys.exit(1)
+    servers = mcp.get("servers") if isinstance(mcp.get("servers"), dict) else mcp
+    entry = servers.get("camofox") if isinstance(servers, dict) else None
+    if not isinstance(entry, dict):
+        sys.exit(1)
+    enabled = bool(entry["enabled"]) if "enabled" in entry else not bool(entry.get("disabled", False))
+    sys.exit(0 if enabled else 1)
+except Exception:
+    sys.exit(1)' "$cfg" 2>/dev/null
+}
+
+camofox_wanted() {
+    case "${OPENCODE_START_CAMOFOX:-}" in
+        1|true|TRUE|yes|YES) return 0 ;;
+        0|false|FALSE|no|NO) return 1 ;;
+    esac
+    camofox_mcp_enabled
+}
+
+start_units() {
+    local u
+    for u in "${CORE_UNITS[@]}"; do
+        printf '%s\n' "$u"
+    done
+    for u in "${OPTIONAL_UNITS[@]}"; do
+        if [ "$u" = "camofox-browser.service" ] && camofox_wanted; then
+            printf '%s\n' "$u"
+        fi
+    done
+}
 
 resolve_cli() {
     if [ -x /usr/share/opencode/opencode-cli ]; then
@@ -70,7 +126,11 @@ resolve_cli() {
     command -v opencode 2>/dev/null || true
 }
 
-CLI="$(resolve_cli)"
+if [ -n "${OPENCODE_STACK_CLI+x}" ]; then
+    CLI="$OPENCODE_STACK_CLI"
+else
+    CLI="$(resolve_cli)"
+fi
 GRACE=${OPENCODE_STACK_GRACE:-45}
 INTERVAL=5
 OWN_CGROUPS='/(omniroute|opencode-sentinel|camofox-browser|opencode-benchmark|opencode-dream|opencode-evolve|opencode-stack-watch)\.service$'
@@ -274,7 +334,7 @@ service_running() {
 
 any_up() {
     local u
-    for u in "${UNITS[@]}"; do
+    for u in "${STOP_UNITS[@]}"; do
         systemctl --user is-active --quiet "$u" 2>/dev/null && return 0
     done
     service_running && return 0
@@ -283,11 +343,13 @@ any_up() {
 }
 
 all_up() {
-    [ "${#UNITS[@]}" -eq 0 ] && return 0
-    local u
-    for u in "${UNITS[@]}"; do
+    local u any=0
+    while IFS= read -r u; do
+        [ -n "$u" ] || continue
+        any=1
         systemctl --user is-active --quiet "$u" 2>/dev/null || return 1
-    done
+    done < <(start_units)
+    [ "$any" -eq 0 ] && return 0
     return 0
 }
 
@@ -295,7 +357,11 @@ all_up() {
 # tab then fails with HTTP 500 (2026-11-18: an agent spent 10 min and re-downloaded 663 MB mid-task).
 # Tell the user once per boot instead of downloading on our own.
 camoufox_check() {
-    [[ " ${UNITS[*]} " == *" camofox-browser.service "* ]] || return 0
+    local found=0 u
+    while IFS= read -r u; do
+        [ "$u" = "camofox-browser.service" ] && found=1
+    done < <(start_units)
+    [ "$found" -eq 1 ] || return 0
     [ -f "$HOME/.cache/camoufox/version.json" ] && return 0
     local flag="${RUNTIME_DIR}/opencode-camoufox-missing.told"
     [ -e "$flag" ] && return 0
@@ -305,14 +371,18 @@ camoufox_check() {
 }
 
 cmd_up() {
-    local was_idle_down="${1:-0}"
+    local was_idle_down="${1:-0}" u
+    local units=()
+    while IFS= read -r u; do
+        [ -n "$u" ] && units+=("$u")
+    done < <(start_units)
     camoufox_check
     start_ollama_if_needed "$was_idle_down"
-    [ "${#UNITS[@]}" -eq 0 ] && return 0
+    [ "${#units[@]}" -eq 0 ] && return 0
     if ! all_up; then
-        systemctl --user start "${UNITS[@]}" 2>/dev/null || true
+        systemctl --user start "${units[@]}" 2>/dev/null || true
     fi
-    if [[ " ${UNITS[*]} " == *" omniroute.service "* ]] && command -v curl >/dev/null 2>&1; then
+    if [[ " ${units[*]} " == *" omniroute.service "* ]] && command -v curl >/dev/null 2>&1; then
         local i
         for i in $(seq 1 12); do
             curl -s -m 1 http://127.0.0.1:20128/ >/dev/null 2>&1 && break
@@ -324,7 +394,7 @@ cmd_up() {
 cmd_down() {
     command -v browser-ctl >/dev/null 2>&1 && browser-ctl release >/dev/null 2>&1 || true
     [ -n "$CLI" ] && "$CLI" service stop >/dev/null 2>&1 || true
-    [ "${#UNITS[@]}" -gt 0 ] && systemctl --user stop "${UNITS[@]}" 2>/dev/null || true
+    [ "${#STOP_UNITS[@]}" -gt 0 ] && systemctl --user stop "${STOP_UNITS[@]}" 2>/dev/null || true
     pkill -u "$(id -u)" -f "opencode(-cli)? serve --service" 2>/dev/null || true
     stop_ollama_if_owned
     return 0
@@ -342,7 +412,7 @@ sidebar_lease_fresh() {
 
 others_up() {
     local u
-    for u in "${UNITS[@]}"; do
+    for u in "${STOP_UNITS[@]}"; do
         [ "$u" = "omniroute.service" ] && continue
         systemctl --user is-active --quiet "$u" 2>/dev/null && return 0
     done
@@ -356,7 +426,7 @@ cmd_down_keep_omniroute() {
     command -v browser-ctl >/dev/null 2>&1 && browser-ctl release >/dev/null 2>&1 || true
     [ -n "$CLI" ] && "$CLI" service stop >/dev/null 2>&1 || true
     local u
-    for u in "${UNITS[@]}"; do
+    for u in "${STOP_UNITS[@]}"; do
         [ "$u" = "omniroute.service" ] && continue
         systemctl --user stop "$u" 2>/dev/null || true
     done
@@ -413,9 +483,18 @@ cmd_watch() {
 
 cmd_status() {
     local u st ol_st ol_label
-    for u in "${UNITS[@]}"; do
+    for u in "${CORE_UNITS[@]}"; do
         st=$(systemctl --user is-active "$u" 2>/dev/null || true)
         printf '%-28s %s\n' "$u" "${st:-inactive}"
+    done
+    for u in "${OPTIONAL_UNITS[@]}"; do
+        st=$(systemctl --user is-active "$u" 2>/dev/null || true)
+        st="${st:-inactive}"
+        if [ "$u" = "camofox-browser.service" ] && ! camofox_wanted; then
+            printf '%-28s %s (on-demand)\n' "$u" "$st"
+        else
+            printf '%-28s %s\n' "$u" "$st"
+        fi
     done
     printf '%-28s %s\n' "opencode-service" "$(service_running && echo active || echo inactive)"
     ol_st="$(ollama_service_state || true)"

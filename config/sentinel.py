@@ -39,10 +39,19 @@ POLL_SECONDS = 60
 MEMORY_INDEX_SECONDS = 600
 LOCATION_IDLE_SECONDS = 1800  # a folder with no session activity this long gets its MCP servers closed
 PROBE_INTERVAL = 900   # per model
-AFFINITY_S = 600       # keep a working default briefly instead of flapping back instantly
+AFFINITY_S = 1200      # keep a healthy working lead for 20 min to avoid flapping
+RECOVERY_PROBES = 2    # consecutive healthy probes required before promoting a previously failed route over a healthy lead
+CAP_PROBE_INTERVAL = 3600  # minimum interval (1 h) between free-cap recovery probes after a capped result
+CAP_PROBE_MAX_S = 21600    # max exponential backoff (6 h) for repeated capped free-tier probes
 MAX_PROBES = 3         # per loop, so a recovering provider cannot burn quota in a burst
 PROBE_TIMEOUT = 90
 CAP_LOOKBACK = 1800    # a free-limit marker this recent means the cap is still on
+_GO_ACTIVE_SUBSTRINGS = (
+    "opencode go is active",
+    "this workspace has opencode go",
+    "freelimitgoactiveerror",
+    "provider.go-active",
+)
 # live speed: a free pick whose real-session steps (last SLOW_WINDOW s, at least SLOW_MIN_STEPS)
 # exceed its dynamic capability-aware threshold is passed over for SLOW_HOLD s, then tried again.
 # Paid / OAuth-plan / subscription models are exempt (only fail over on real errors/quotas);
@@ -107,7 +116,10 @@ def probe(model: str) -> str:
     """Re-check authorization at dispatch, including manual probe invocations."""
     if not oclib.route_allowed(model, "background", oclib.routing_policy()):
         return "blocked"
-    if is_opencode_free(model) and oclib.subscription_free_capped():
+    if is_opencode_free(model) and (
+        oclib.subscription_free_capped()
+        or oclib.free_limit_since(time.time() - CAP_LOOKBACK)
+    ):
         return "capped"
     os.makedirs(PROBE_DIR, exist_ok=True)
     r = oclib.run_model(model, "Reply with the single word OK.", PROBE_DIR,
@@ -124,7 +136,8 @@ class State:
         self.capped = False
         self.cap_cleared_at = 0.0  # a probe found the cap gone: older free-limit markers no longer count
         self.last_probe: dict[str, float] = {}
-        self.last_cap_probe = 0.0  # the cap is account-wide: one probe per PROBE_INTERVAL in total
+        self.last_cap_probe = 0.0  # the cap is account-wide: one probe per backoff window in total
+        self.cap_probe_backoff = 0.0  # exponential backoff after repeated capped probes
         self.last_effective: dict[str, str] = {}
         self.effective_since: dict[str, float] = {}
         self.slow_until: dict[str, float] = {}
@@ -132,6 +145,8 @@ class State:
         self.strong_alerted = False
         self.strong_probe_at = 0.0
         self.probe_failed_until: dict[str, float] = {}
+        self.demoted: set[str] = set()  # routes that failed and need RECOVERY_PROBES before promotion
+        self.probe_passes: dict[str, int] = {}  # consecutive healthy probe count for demoted routes
         self.last_desired_targets: dict[str, str] = {}
 
 
@@ -160,12 +175,26 @@ def _account_cap_backoff_over(ledger: dict, now: float) -> bool:
     )
 
 
+def _go_active_in_ledger(ledger: dict) -> bool:
+    for k, v in ledger.items():
+        if not is_opencode_free(k) or not isinstance(v, dict):
+            continue
+        err_l = str(v.get("last_error") or "").lower()
+        if any(s in err_l for s in _GO_ACTIVE_SUBSTRINGS):
+            return True
+    return False
+
+
+def _in_probation(model: str, st: State) -> bool:
+    return model in st.demoted and st.probe_passes.get(model, 0) < RECOVERY_PROBES
+
+
 def pick(chain: list[str], st: State, ledger: dict, now: float | None = None, current: str = "", since: float = 0) -> str:
     now = now or time.time()
     # Bounded session affinity: keep a working, fast default briefly (its prompt cache
     # stays warm) instead of flapping back the moment a higher route recovers.
     if current in chain and usable(current, st, ledger, now) and st.slow_until.get(current, 0) <= now \
-            and 0 <= now - since < AFFINITY_S:
+            and since > 0 and 0 <= now - since < AFFINITY_S:
         return current
     for fast_only in (True, False):  # a slow model only when nothing else is usable
         for m in chain:
@@ -430,10 +459,28 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
     _clear_recovered_paid_ledger(ledger, policy, now)
 
     sub_capped = oclib.subscription_free_capped(now)
-    if not st.capped and (sub_capped or oclib.opencode_free_capped(now, ledger, CAP_LOOKBACK, st.cap_cleared_at)):
+    free_log_capped = oclib.free_limit_since(max(now - CAP_LOOKBACK, st.cap_cleared_at))
+    go_ledger_capped = _go_active_in_ledger(ledger)
+    if not st.capped and (
+        sub_capped or free_log_capped or go_ledger_capped
+        or oclib.opencode_free_capped(now, ledger, CAP_LOOKBACK, st.cap_cleared_at)
+    ):
         st.capped = True
-        reason = "OpenCode Go active / subscription cap" if sub_capped else "OpenCode free allowance exhausted"
+        reason = "OpenCode Go active / subscription cap" if (sub_capped or go_ledger_capped) else "OpenCode free allowance exhausted"
         oclib.log("sentinel", f"{reason} — routing new sessions past opencode/*-free")
+
+    # Any model currently in the failure ledger (other than account-limit-only free caps)
+    # is demoted and must pass RECOVERY_PROBES consecutive healthy probes before promotion.
+    known_models = {m for chain in cats.values() for m in chain}
+    for m, info in ledger.items():
+        if is_opencode_free(m) and isinstance(info, dict) and oclib.is_account_limit_error(info.get("last_error")):
+            continue
+        st.demoted.add(m)
+        st.probe_passes.pop(m, None)
+    for stale in list(st.demoted):
+        if stale not in ledger and stale not in known_models:
+            st.demoted.discard(stale)
+            st.probe_passes.pop(stale, None)
 
     try:
         check_strong(st, cfg, ledger, now, ladders=raw_ladders)
@@ -448,32 +495,35 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
         history_medians=oclib.baseline_step_latency(now),
     )
 
-    # failback: probe the best-ranked models that still carry a ledger entry or account cap
+    # failback: probe the best-ranked models that still carry a ledger entry, probation, or account cap
     wanted: list[str] = []
     for cat in oclib.CATEGORIES:
         chain = cats.get(cat) or []
         for m in chain:
-            if m not in ledger and not (st.capped and is_opencode_free(m)):
+            if m not in ledger and not _in_probation(m, st) and not (st.capped and is_opencode_free(m)):
                 break
             if m not in wanted:
                 wanted.append(m)
     probes = 0
     capped_probe_done = False
     cleared: set[str] = set()
+    skip_cap_probes = sub_capped or free_log_capped or go_ledger_capped
     for m in wanted:
         if probes >= MAX_PROBES:
             break
         if now - st.last_probe.get(m, 0) < PROBE_INTERVAL:
             continue
         capped_free = st.capped and is_opencode_free(m)
-        if (not capped_free and m not in ledger) or not backoff_over(m, ledger, now):
+        in_probation = _in_probation(m, st)
+        if (not capped_free and not in_probation and m not in ledger) or not backoff_over(m, ledger, now):
             continue  # already usable once cap lifted, or still inside its backoff
         if capped_free:
-            if sub_capped:
-                continue  # Go subscription / explicit subscription cap: never burn probes on opencode/*-free
-            if (capped_probe_done or now - st.last_cap_probe < PROBE_INTERVAL
+            cap_wait = max(PROBE_INTERVAL, st.cap_probe_backoff)
+            if skip_cap_probes:
+                continue  # Go subscription or active free-tier cap: never burn probes on opencode/*-free
+            if (capped_probe_done or now - st.last_cap_probe < cap_wait
                     or not _account_cap_backoff_over(ledger, now)):
-                continue  # the cap is account-wide: one probe answers for every free model
+                continue  # the cap is account-wide: one probe per backoff window answers for every free model
             capped_probe_done = True
             st.last_cap_probe = now
         st.last_probe[m] = now
@@ -482,8 +532,13 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
         if res == "capped" and is_opencode_free(m):
             st.capped = True
             st.last_cap_probe = now
-            _record_ledger(m, False, "account limit", PROBE_INTERVAL, now=now)
-            oclib.log("sentinel", f"probe {m}: free tier still capped")
+            st.cap_probe_backoff = (
+                CAP_PROBE_INTERVAL
+                if st.cap_probe_backoff <= 0
+                else min(CAP_PROBE_MAX_S, st.cap_probe_backoff * 2)
+            )
+            _record_ledger(m, False, "account limit", int(st.cap_probe_backoff), now=now)
+            oclib.log("sentinel", f"probe {m}: free tier still capped (next probe >= {int(st.cap_probe_backoff // 60)} min)")
         elif res == "ok":
             st.probe_failed_until.pop(m, None)
             cleared.add(m)
@@ -491,27 +546,51 @@ def tick(st: State, now: float | None = None) -> dict[str, str]:
             if is_opencode_free(m) and st.capped:
                 st.capped = False
                 st.cap_cleared_at = now
+                st.cap_probe_backoff = 0.0
+                st.demoted.discard(m)
+                st.probe_passes.pop(m, None)
                 for k, v in list(ledger.items()):
                     if is_opencode_free(k) and isinstance(v, dict) and oclib.is_account_limit_error(v.get("last_error")):
                         cleared.add(k)
                         ledger.pop(k, None)
                         st.probe_failed_until.pop(k, None)
+                        st.demoted.discard(k)
+                        st.probe_passes.pop(k, None)
                         _record_ledger(k, True, now=now)
                 oclib.log("sentinel", "OpenCode free allowance is back")
-            oclib.log("sentinel", f"probe {m}: healthy")
+                oclib.log("sentinel", f"probe {m}: healthy")
+            elif m in st.demoted:
+                passes = st.probe_passes.get(m, 0) + 1
+                if passes < RECOVERY_PROBES:
+                    st.probe_passes[m] = passes
+                    oclib.log(
+                        "sentinel",
+                        f"probe {m}: healthy ({passes}/{RECOVERY_PROBES}; waiting for confirmation before promotion)",
+                    )
+                else:
+                    st.demoted.discard(m)
+                    st.probe_passes.pop(m, None)
+                    oclib.log("sentinel", f"probe {m}: healthy ({passes}/{RECOVERY_PROBES}; promoted)")
+            else:
+                oclib.log("sentinel", f"probe {m}: healthy")
         else:
+            st.demoted.add(m)
+            st.probe_passes.pop(m, None)
             st.probe_failed_until[m] = now + PROBE_INTERVAL
             oclib.log("sentinel", f"probe {m}: still failing")
     if probes:
         ledger = oclib.load_ledger()
         for k in cleared:
             ledger.pop(k, None)
-    # Any model still carrying an unverified ledger entry stays deferred while a clean
-    # route exists; once probed or when only expired-cooldown routes remain, usable() decides.
+    # Any model still carrying an unverified ledger entry or waiting on confirmation probes
+    # stays deferred while a clean route exists; once confirmed or when only fallback routes remain, usable() decides.
     unverified_ledger = {
         k: ({**v, "cooldown_until": max(float(v.get("cooldown_until") or 0), now + 1)} if isinstance(v, dict) else v)
         for k, v in ledger.items()
     }
+    for m in st.demoted:
+        if _in_probation(m, st) and m not in unverified_ledger:
+            unverified_ledger[m] = {"cooldown_until": now + 1}
     effective: dict[str, str] = {}
     for cat in oclib.CATEGORIES:
         chain = cats.get(cat) or []

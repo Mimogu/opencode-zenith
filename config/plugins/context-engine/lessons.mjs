@@ -379,23 +379,13 @@ export class Lessons {
       .replace("{{TURN}}", turn.slice(0, 14000));
     let raw = "";
     try { raw = await this.chat(prompt); } catch (e) { this.log(`lessons: learn call failed: ${e.message}`); return []; }
-    let rules = [];
-    try {
-      const clean = raw.replace(/```(?:json)?/gi, "").trim();
-      const start = clean.indexOf("{");
-      if (start >= 0) {
-        for (let end = clean.lastIndexOf("}"); end > start; end = clean.lastIndexOf("}", end - 1)) {
-          try {
-            const parsed = JSON.parse(clean.slice(start, end + 1));
-            if (Array.isArray(parsed?.rules)) { rules = parsed.rules; break; }
-          } catch {}
-        }
-      }
-      if (!rules.length && clean.includes('"rules"')) {
-        rules = JSON.parse(clean.match(/\{[\s\S]*\}/)?.[0] || "{}").rules || [];
-      }
-    } catch { this.log(`lessons: no JSON in the reply (${raw.slice(0, 80)})`); return []; }
-    if (!rules.length) { this.log(`lessons: no rules array in the reply (${raw.slice(0, 80)})`); return []; }
+    const parsed = parseLessonRules(raw);
+    if (!parsed.ok) {
+      this.log(`lessons: no rules JSON in the reply (${raw.slice(0, 80)})`);
+      return [];
+    }
+    const rules = parsed.rules;
+    if (!rules.length) return [];
     this.sync();
     const added = [];
     for (const r of rules.slice(0, 3)) {
@@ -424,6 +414,67 @@ export class Lessons {
     }
     return added;
   }
+}
+
+/** Parse `{ "rules": [...] }` from an LLM reply, accepting valid empty `{"rules":[]}` without
+ *  error, stripping markdown fences, and salvaging complete rule objects from truncated JSON. */
+export function parseLessonRules(raw) {
+  const src = String(raw || "").trim();
+  if (!src) return { ok: false, rules: [] };
+  const fenceMatch = src.match(/```(?:json)?\s*([\s\S]*?)(?:```|$)/i);
+  const candidates = [];
+  if (fenceMatch && fenceMatch[1].trim()) candidates.push(fenceMatch[1].trim());
+  const stripped = src.replace(/```(?:json)?/gi, "").trim();
+  if (stripped && !candidates.includes(stripped)) candidates.push(stripped);
+
+  for (const clean of candidates) {
+    const start = clean.indexOf("{");
+    if (start < 0) continue;
+    for (let end = clean.lastIndexOf("}"); end > start; end = clean.lastIndexOf("}", end - 1)) {
+      try {
+        const parsed = JSON.parse(clean.slice(start, end + 1));
+        if (Array.isArray(parsed?.rules)) return { ok: true, rules: parsed.rules };
+      } catch {}
+    }
+    const rulesKey = clean.match(/"rules"\s*:\s*\[/);
+    if (rulesKey) {
+      const arrStart = rulesKey.index + rulesKey[0].length;
+      const salvaged = [];
+      let depth = 0;
+      let objStart = -1;
+      let inStr = false;
+      let escaped = false;
+      for (let i = arrStart; i < clean.length; i++) {
+        const ch = clean[i];
+        if (inStr) {
+          if (escaped) { escaped = false; continue; }
+          if (ch === "\\") { escaped = true; continue; }
+          if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') { inStr = true; continue; }
+        if (ch === "{") {
+          if (depth === 0) objStart = i;
+          depth++;
+        } else if (ch === "}") {
+          if (depth > 0) {
+            depth--;
+            if (depth === 0 && objStart >= 0) {
+              try {
+                const obj = JSON.parse(clean.slice(objStart, i + 1));
+                if (obj && typeof obj === "object" && !Array.isArray(obj)) salvaged.push(obj);
+              } catch {}
+              objStart = -1;
+            }
+          }
+        } else if (ch === "]" && depth === 0) {
+          break;
+        }
+      }
+      if (salvaged.length) return { ok: true, rules: salvaged };
+    }
+  }
+  return { ok: false, rules: [] };
 }
 
 /** Compact transcript of the turn ending at the last row: request, steps, checks, final reply. */
