@@ -1,6 +1,7 @@
 # 📖 OpenCode Zenith — User Guide
 
-Welcome to the plain-English walkthrough for OpenCode Zenith's most powerful workflows. If you haven't installed Zenith yet, start with the [60-Second Quick Start](../README.md#-60-second-quick-start). For low-level engineering internals, see [config/HARNESS.md](../config/HARNESS.md).
+> [!NOTE]
+> **Plain-English Walkthrough:** Start with the [60-Second Quick Start](../README.md#-60-second-quick-start) to install Zenith (`OpenCode ≥ 2.7.0`), browse all **48 commands & 291 skills** in the [Skills Catalog](skills-catalog.md), or dive into engineering internals in [config/HARNESS.md](../config/HARNESS.md).
 
 ## Contents
 1. [Obsidian Brain-Graph Memory Guide](#1-obsidian-brain-graph-memory-guide)
@@ -235,7 +236,7 @@ When a feature or refactor splits cleanly into independent pieces, `zenith-swarm
 
 ### Why It Stays Fast & Token-Safe (Progressive Disclosure)
 - **Scoped worker briefs:** Each worker receives **only** its own task slice and a `#seq` board reference — never full repository trees or giant chat transcripts.
-- **2-Tier SkillRouter inherited:** Every spawned worker automatically uses Zenith's progressive-disclosure vault (only **8 core skills** auto-loaded; **282 specialist vault skills** loaded on demand).
+- **2-Tier SkillRouter inherited:** Every spawned worker automatically uses Zenith's progressive-disclosure vault (only **8 core skills** auto-loaded; **283 specialist vault skills** loaded on demand).
 - **Safe `git worktree` isolation:** With `--worktrees`, each worker gets its own temporary worktree (with `PWD` pinned to it and stdin closed). Local `.env` / `.worktreeinclude` files are copied safely for tests, while `.env` is explicitly excluded from `git add` so secrets can never leak into a diff or commit. Temporary worktrees are cleaned up automatically when the swarm finishes.
 
 ### Step 1: Create a `tasks.json` Slice Plan
@@ -339,6 +340,30 @@ zenith-dream --import             # Import into l2_memory.db
 
 Different AI providers speak slightly different streaming protocols, expose different context windows (from 128k to 1M+ tokens), accept different optional tuning parameters, and think at very different speeds. Zenith adapts dynamically at runtime — protecting your context window, surviving mid-session model cliffs without losing state, and verifying work mechanically:
 
+```mermaid
+flowchart LR
+    Req["LLM Request"] --> TTFB["Pre-Header TTFB Guard (45s / 60s)"]
+    TTFB --> Stream["SSE Progress Watchdog (120s / 240s / 360s)"]
+    TTFB -->|"504 Timeout"| Classify["Error & Modality Classifier"]
+    Stream -->|"Stall / 400 / 401 / 429 / 5xx"| Classify
+    Classify -->|"Unknown Param"| Strip["Learn & Strip Param (Same Model Retry)"]
+    Classify -->|"4xx Content Policy"| Stop["Stop Safely (No Retry)"]
+    Classify -->|"5xx / Geo 400 / 401 / 429 / Empty"| Lock["Shared Lock & Monotonic Cooldown (.jslock)"]
+    Lock --> Ladder["Window-Aware + Vision-Aware Ladder"]
+    Ladder --> Cliff["3-Stage 1M->128k Cliff Waterfall"]
+    Cliff --> Next["Dispatch Next Healthy Route"]
+    Lock -.-> Sentinel["sentinel.py (2-Probe Hysteresis + 1200s Affinity)"]
+```
+
+| Resilience Mechanism | Default Budget / Rule | Override / Scope |
+| :--- | :--- | :--- |
+| **Pre-header TTFB hang guard** | `45 s` default · `60 s` paid/frontier (`504` failover via `ev.response` intercept) | `OPENCODE_TTFB_TIMEOUT_MS` |
+| **SSE stream progress watchdog** | `120 s` fast · `240 s` free reasoning · `360 s` paid/frontier reasoning | `OPENCODE_STALL_MS` |
+| **Provider `Retry-After` fidelity** | Honors `retryAfterMs`, `reset_seconds`, ISO 8601, RFC 7231 HTTP-date & durations (clamped `1 s..24 h`) | Automatic per model |
+| **404 / regional geo-block / `ECONNREFUSED`** | `6 h` (`21600 s`) for 404 / geo-block / NVIDIA `DEGRADED` · exact `30 s` for `omniroute/*` `ECONNREFUSED` | `.jslock` monotonic writes + expiry pruning |
+| **Vision `"auto"` pipeline (`bin/see`)** | `45 s` total budget (`15 s`/attempt, `55 s` guard) · `120 s` negative hash cache · `7 d` per-model staleness · `dva/*` excluded | `OPENCODE_NO_VISION=1` / `#noimgread` |
+| **`sentinel.py` recovery & cap skip** | `2` consecutive healthy probes + `1200 s` sticky affinity · skips `opencode/*-free` under Go/cap (`1 h → 6 h` backoff) | Automatic (`60 s` tick) |
+
 ### 1. Five-tier context lifecycle (T0–T4) and `zenith.handoff.v2`
 Zenith measures real provider-reported `input + cache_read` tokens (falling back to a code-safe `3.2 chars/token` heuristic) against **dual-ceiling thresholds** (percentage of context window `W` capped by an absolute ceiling) so long sessions stay crisp and KV-cache friendly:
 
@@ -419,8 +444,22 @@ Add any of these tags anywhere in your chat message for a single turn:
 - `#noimgread` — Skip automatic `<image_transcript>` vision lookup
 - `#noinstall` — Skip automatic `skills.sh` discovery
 
+### Runtime Tuning & On-Demand Service Toggles
+Set any of these in `~/.config/opencode/free-models.env` (or prefix a single `opencode` launch) to tune behavior without editing code:
+
+| Environment Variable | Effect |
+| :--- | :--- |
+| `OPENCODE_LEXICAL_ONLY=1` | Zero-RAM pure BM25 lexical recall & skill routing (never starts or queries Ollama) |
+| `OPENCODE_START_CAMOFOX=1` | Opt into auto-starting `camofox-browser.service` with `opencode-stack` (also enabled automatically if a `camofox` MCP is enabled in `opencode.json`) |
+| `OPENCODE_STOP_OLLAMA_ON_IDLE=1` | Also stop an independently started `ollama.service` 45 s after OpenCode closes |
+| `OPENCODE_TTFB_TIMEOUT_MS` | Override pre-header TTFB hang guard in milliseconds (defaults: `45000`, `60000` paid/frontier) |
+| `OPENCODE_STALL_MS` | Override SSE stream progress watchdog in milliseconds (defaults: `120000` / `240000` / `360000`) |
+
 ### Environment Kill-Switches (`OPENCODE_NO_*`)
 Prefix any `opencode` command with one of these flags (or export it in your shell) to disable a specific subsystem:
+
+<details>
+<summary><b>Show all 35 <code>OPENCODE_NO_*</code> &amp; subsystem kill-switches</b></summary>
 
 | Environment Variable | What It Disables |
 | :--- | :--- |
@@ -438,7 +477,7 @@ Prefix any `opencode` command with one of these flags (or export it in your shel
 | `OPENCODE_NO_EFFORT_ROUTER=1` | Per-step adaptive reasoning effort (`low`/`medium`/`high`) |
 | `OPENCODE_NO_POST_EDIT_SENSOR=1` | `<2 ms` post-edit syntax/symbol checks |
 | `OPENCODE_NO_READ_VIEWPORT=1` | Giant-file viewport outlining (`> 28 KB`) |
-| `OPENCODE_NO_CIRCUIT_BREAKER=1` | Mechanical thrash circuit breaker |
+| `OPENCODE_NO_CIRCUIT_BREAKER=1` | Mechanical thrash circuit breaker (`ThrashCircuitBreaker` with `sameAlternating` guard) |
 | `OPENCODE_NO_GUARDS=1` | Loop guard & untrusted-content injection warnings |
 | `OPENCODE_NO_PROGRESS=1` | Mid-turn progress notes & tail-recitation |
 | `OPENCODE_NO_TAIL_RECITE=1` | `todo.md`-style tail-recitation reminders |
@@ -446,19 +485,21 @@ Prefix any `opencode` command with one of these flags (or export it in your shel
 | `OPENCODE_NO_PLAYBOOKS=1` | Task-specific micro-checklists *(enabled by default; auto-suppressed on `<64k` context models)* |
 | `OPENCODE_NO_VERIFY_CLAIMS=1` | Post-reply claim & outcome verification |
 | `OPENCODE_NO_OUTCOME_REVIEW=1` | LLM outcome reviewer (keeps deterministic file checks on) |
-| `OPENCODE_NO_ANSWER_CHECK=1` | Post-idle dead-link & unrun-test checker |
+| `OPENCODE_NO_ANSWER_CHECK=1` | Post-idle dead-link, unrun-test & fake tool-call / XKiro leak checker |
 | `OPENCODE_NO_LINKCHECK=1` | Automatic URL liveness checks on tool outputs |
 | `OPENCODE_NO_UNDO_GUARD=1` | Pre-edit/delete file snapshotting |
 | `OPENCODE_NO_APPROVAL_GATE=1` | Browser publish/post/send confirmation prompts |
 | `OPENCODE_NO_TAB_GUARD=1` | Protection against navigating/closing your personal tabs |
 | `OPENCODE_NO_SUBAGENT_DEDUPE=1` | Deduplicating identical subagent calls |
-| `OPENCODE_NO_SECRET_GUARD=1` | Redacting `free-models.env` secrets from model requests |
+| `OPENCODE_NO_SECRET_GUARD=1` | Credential-vault read blocking, `.env` redaction & unconfigured live-token pattern scrubbing |
 | `OPENCODE_NO_MEDIA_CAP=1` | Base64 image budget pruning |
 | `OPENCODE_NO_VISION=1` | Automatic `<image_transcript>` for attached images |
 | `OPENCODE_NO_OLLAMA_START=1` | Auto-starting Ollama for local vector embeddings |
 | `OPENCODE_STOP_OLLAMA_ON_IDLE=1` | Also stop an independently started `ollama.service` when OpenCode goes idle |
 | `OPENCODE_NO_GODOT_HEADLESS=1` | Auto-injecting `--headless` on agent Godot runs |
 | `RTK_DISABLED=1` | `rtk` shell output compression |
+
+</details>
 
 ### Common Fixes
 - **OpenRouter `401: No cookie auth credentials found`:** Open a **new** terminal so `~/.config/opencode/free-models.env` is loaded, restart the daemon with `opencode service restart`, and check `echo "${#OPENROUTER_API_KEY}"`.
@@ -507,8 +548,11 @@ Launching OpenCode from a shell whose working directory was deleted causes Node/
 ### Ollama on Demand
 `opencode-stack` (run by `opencode-stack-watch.service`) starts `ollama.service` when OpenCode opens and Ollama is down, and remembers that it did. When OpenCode has been closed for 45 seconds it unloads the active embedding model (`OPENCODE_EMBED_MODEL`, else `_active` in `memory-calibration.json`, else `embeddinggemma`; `OLLAMA_HOST` is honored) and stops only an `ollama.service` it started. Set `OPENCODE_STOP_OLLAMA_ON_IDLE=1` in `free-models.env` to also stop an Ollama you started yourself; `OPENCODE_NO_OLLAMA_START=1` stops it from starting Ollama at all. `opencode-stack status` shows `ollama active (managed:…)` or `(external:…)`.
 
+### On-Demand Camofox & Wayland Virtual-Display Isolation
+`camofox-browser.service` is **not** started automatically by `opencode-stack up` unless **`OPENCODE_START_CAMOFOX=1`** is set in `free-models.env` (or environment) **or** an enabled `camofox` MCP server is configured in `opencode.json` — saving ~400–720 MB RSS when unused (`opencode-stack status` reports `inactive (on-demand)`), while `opencode-stack down` and the 45-second idle watcher still stop it cleanly if started manually. On Wayland desktops (e.g. Hyprland), the systemd drop-in `~/.config/systemd/user/camofox-browser.service.d/virtual-display.conf` unsets Wayland/display variables and forces `MOZ_ENABLE_WAYLAND=0` + `GDK_BACKEND=x11` so `camoufox-bin` stays strictly inside its own `Xvfb` virtual display and never opens stray windows on your desktop.
+
 ### Windows Notes
-- Shims live in `%USERPROFILE%\.config\opencode\bin` (added to your user PATH): `opencode.cmd` / `opencode2.cmd` (with deleted-CWD `uv_cwd` crash guard + `free-models.env` loader), `zenith-dream|loop|race|evolve|swarm.cmd`, and one `.cmd` per `config/bin` tool (Python tools run with your Python; bash tools through Git Bash).
+- Shims live in `%USERPROFILE%\.config\opencode\bin` (added to your user PATH): `opencode.cmd` / `opencode2.cmd` (with deleted-CWD `uv_cwd` crash guard + `deploy_bundle.py --print-env` loader that rejects literal double quotes `"` alongside `\r`/`\n`/`\x00` to prevent `cmd.exe` `set` quote breakout), `zenith-dream|loop|race|evolve|swarm.cmd`, and one `.cmd` per `config/bin` tool (Python tools run with your Python; bash tools through Git Bash).
 - `windows\install.ps1` (100% PowerShell 5.1 compatible) configures the `browse` MCP server with the canonical object timeout `@{ startup = 60000; catalog = 60000; execution = 600000 }`, strips retired models (`nemotron-3-ultra-550b-a55b`, `step-5-preview`, `laguna-xs-2.1`, `ddgw/*`) from `omniroute-combos.json` via `Test-RetiredModel`, runs direct-provider key setup + `deploy_bundle.py --sync-providers --align-models` even when **`-NoOmniRoute`** is passed on low-spec laptops, and clears stale legacy Windows User env overrides (`OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_PLAYBOOKS=1`, `OPENCODE_PRUNE_KEEP=6`, `OPENCODE_PRUNE_CHUNK=6`, `OPENCODE_SILENT_EVERY=7`) when migrating legacy defaults.
 - Scheduled tasks replace the Linux timers: **OpenCode Model Lab** (daily 04:00), **OpenCode Dream** (every 6 h), **OpenCode Evolve** (Sunday 05:00).
 - `windows\uninstall.bat -y` (or `ZENITH_YES=1`) answers yes to every prompt and also removes the `bin` folder from your PATH.

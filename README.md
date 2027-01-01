@@ -5,9 +5,9 @@
 **A self-healing, cache-locked, memory-powered engineering harness for [OpenCode](https://opencode.ai) — built to get frontier results without burning your quota.**
 
 [![OpenCode](https://img.shields.io/badge/OpenCode-%E2%89%A5%202.7.0-0ea5e9?style=for-the-badge)](https://opencode.ai)
-[![Tests](https://img.shields.io/badge/Tests-758%20Passing%20(Bun%20%2B%20Node%20%2B%20Python)-22c55e?style=for-the-badge)](#-reference-hub-click-to-expand)
-[![Skills](https://img.shields.io/badge/Skills-290%2B%20Vault-8b5cf6?style=for-the-badge)](docs/skills-catalog.md)
-[![Memory](https://img.shields.io/badge/Memory-Obsidian%20Graph-a855f7?style=for-the-badge)](docs/GUIDE.md#1-obsidian-brain-graph-memory-guide)
+[![Tests](https://img.shields.io/badge/Tests-795%20Passing-22c55e?style=for-the-badge)](#-reference-hub-click-to-expand)
+[![Skills](https://img.shields.io/badge/Skills-291%20Vault-8b5cf6?style=for-the-badge)](docs/skills-catalog.md)
+[![Commands](https://img.shields.io/badge/Commands-48%20Slash-6366f1?style=for-the-badge)](docs/skills-catalog.md#1-slash-commands-command)
 [![Zero-Key Safe](https://img.shields.io/badge/Routing-Zero--Key%20Safe-10b981?style=for-the-badge)](#-daily-recipes)
 [![License: MIT](https://img.shields.io/badge/License-MIT-64748b?style=for-the-badge)](LICENSE)
 
@@ -17,6 +17,10 @@ Created & Maintained by **[Mimogu](https://github.com/Mimogu)**
 
 </div>
 
+| Plugins | Slash Commands | Bundled Skills | Active Agents | Verified Test Suite | Playbook Eval |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| **12** | **48** | **291** *(8 core + 283 vault)* | **23** | **795 passing** *(495 Bun · 35 Node · 265 Py)* | **45 / 45** |
+
 ---
 
 ## 🏗️ 3-Layer Hybrid Meta-Harness
@@ -24,31 +28,31 @@ Created & Maintained by **[Mimogu](https://github.com/Mimogu)**
 Instead of cramming everything into one giant prompt, Zenith wraps OpenCode in **three clean layers** — keeping your active context small, your prompt cache locked, and heavy autonomous work isolated in clean processes:
 
 ```mermaid
-flowchart TB
-    User["👤 You (OpenCode Desktop / CLI)"] --> L1
+flowchart LR
+    User["User (OpenCode Desktop / CLI)"] --> L1
 
-    subgraph L1["Layer 1 · OpenCode v2.7.0+ Kernel"]
-        Core["Native V2 Hooks · Code Mode MCP · Compaction · Tool Execution"]
+    subgraph L1["Layer 1: OpenCode v2.7.0+ Kernel"]
+        Core["V2 Hooks, Code Mode MCP, Compaction & Tool Execution"]
     end
 
     L1 <--> L2
 
-    subgraph L2["Layer 2 · In-Process Micro-Harness (12 Plugins)"]
-        CE["context-engine<br/>KV-Cache Lock · Inline/Stacked /commands & /boost · T0–T4 Lifecycle · handoff.v2 · 2-Tier Skill Router · Lessons · Adaptive Effort · Post-Edit Sensor"]
-        HE["hashline-edit<br/>hashline_read · hashline_edit · rlm_analyze"]
-        AF["auto-failover<br/>Modality-Aware Vision Failover + [VISION_UNAVAILABLE_GUARD] · Window-Aware Cliff Waterfall · SSE Watchdog · Param Self-Healing · Non-Blocking Cooldowns"]
-        Guards["Safety & Quality Guards<br/>verify-claims (Dynamic Reviewer Pool + Stub Detector) · readonly-guard · undo-guard (/rewind) · approval-gate · tab-guard · subagent-dedupe · rtk · graphify · godot-headless"]
+    subgraph L2["Layer 2: In-Process Micro-Harness (12 Plugins)"]
+        CE["context-engine: KV-Cache Lock, 48 /commands, T0-T4 & 2-Tier Router"]
+        AF["auto-failover: TTFB/SSE Watchdogs, Cliff Waterfall & Vision Guard"]
+        HE["hashline-edit: LINE#HASH Edits & Sandboxed rlm_analyze"]
+        Guards["Quality & Safety: verify-claims, readonly-guard, undo-guard & secrets"]
     end
 
     L2 <--> L3
 
-    subgraph L3["Layer 3 · Out-of-Process Macro-Harness & Sleep-Time Daemons"]
-        Macro["Autonomous CLIs<br/>zenith-loop (/ralph-loop + bwrap)<br/>zenith-race (/race worktree tournament)<br/>zenith-swarm (/swarm & /deep-research)<br/>zenith-evolve (/evolve + mutation test)"]
-        Dream["Sleep-Time Memory<br/>zenith-dream (/dream · every 6h)<br/>SQLite L2 ↔ Obsidian Brain Graph"]
-        Stack["On-Demand Stack<br/>Capability-Aware sentinel.py · model_lab.py (04:00)<br/>opencode-stack-watch (auto-sleep 45s)"]
+    subgraph L3["Layer 3: Macro-Harness & On-Demand Daemons"]
+        Macro["Autonomous CLIs: zenith-loop, zenith-race, zenith-swarm & zenith-evolve"]
+        Dream["Sleep-Time Memory: zenith-dream (6h) <-> Obsidian Brain Graph"]
+        Stack["On-Demand Stack: sentinel.py (2-probe), model_lab.py & stack-watch"]
     end
 
-    L3 --> Providers["☁️ Models: OpenCode Free/Go · OmniRoute · OpenRouter · NVIDIA NIM · Direct APIs"]
+    L3 --> Providers["Providers: OpenCode Free/Go, OmniRoute, OpenRouter, NVIDIA & Direct APIs"]
 ```
 
 ---
@@ -59,7 +63,7 @@ flowchart TB
 | :--- | :--- |
 | **🎯 Hash-Anchored Edits & Large-File Analyzer** | `hashline_read` + `hashline_edit` attach a tiny content hash (`LINE#HASH`) to every line so the model can never corrupt a file if line numbers shift. Relative paths resolve against the session's real project directory (even under `opencode serve --service`). For massive logs or files, `rlm_analyze` runs a sandboxed read-only Python REPL (CPython audit hook; SQLite only `:memory:` or `file:…?mode=ro` with `uri=True`) so giant files never blow up your context window. |
 | **🔒 Read-Only Agent Sandbox (`readonly-guard`)** | Read-only agents (`explorer`, `quick`, reviewers, `plan`, or any agent with `edit: deny`) cannot write to disk: direct edits, `hashline_edit` (also via Code Mode `execute`), shell redirections, `tee`, `sed -i`, piped heredocs, `| bash`, `<<<` here-strings and interpreter one-liners that write files are all blocked. Off: `OPENCODE_NO_READONLY_GUARD=1`. |
-| **🧭 2-Tier Skill Router (94% Smaller Prompt) & Guardrails** | Bundles **290+ specialist skills** across 24 domains, but loads only **8 core skills** at startup — shrinking baseline skill overhead by ~94%. Both the **2-tier body-aware Skill Router** and task **Playbooks** are **enabled by default**, automatically suppressing non-essential injections on **`<64k` context-window models** (and supporting **`OPENCODE_LEXICAL_ONLY=1`** zero-RAM pure BM25 mode on low-spec laptops without Ollama), while `lessons.mjs` warns the model before repeating past mistakes. |
+| **🧭 2-Tier Skill Router (94% Smaller Prompt) & Guardrails** | Bundles **291 specialist skills** across 24 domains, but loads only **8 core skills** at startup — shrinking baseline skill overhead by ~94%. Both the **2-tier body-aware Skill Router** and task **Playbooks** are **enabled by default**, automatically suppressing non-essential injections on **`<64k` context-window models** (and supporting **`OPENCODE_LEXICAL_ONLY=1`** zero-RAM pure BM25 mode on low-spec laptops without Ollama), while `lessons.mjs` warns the model before repeating past mistakes and `ThrashCircuitBreaker` (`sameAlternating`) halts real ping-pong loops without false trips on unrelated errors. |
 | **⚡ Five-tier context lifecycle (T0–T4)** | Zenith keeps prompt prefixes stable, offloads large tool outputs, masks older results, and compacts with live Git context. At **T3**, it saves a snapshot and prepares a fresh session in the same workspace. Open the link and type `continue` when ready. **T4** adds emergency pruning. [How handoffs work](docs/GUIDE.md#resuming-a-session) |
 | **🧠 Obsidian Brain-Graph Memory + `zenith-dream`** | Stores durable facts, architecture notes, and past sessions in SQLite (`l2_memory.db`) synced bidirectionally with an **Obsidian Markdown vault** (`~/.config/opencode/memory-vault/`). Every 6 hours, `zenith-dream` wakes up to deduplicate memories, connect `[[wikilinks]]`, retire outdated beliefs, and distill reusable rules. |
 | **🔁 Fresh-Context Autonomous Loops (`zenith-loop`)** | Run `/ralph-loop` to work through a `feature_list.json` checklist automatically. Each feature runs in a **brand-new OpenCode process** (zero context rot), optionally inside a Bubblewrap (`bwrap`) sandbox, and only marks a task done when your real test command (`verify_cmd`) passes. |
@@ -69,7 +73,7 @@ flowchart TB
 | **🧬 Self-Learning Engine (`zenith-evolve`)** | Weekly (or on demand via `/evolve`), Zenith mines recurring failure patterns from your sessions, benchmarks improvements against your personal 20-task suite, writes an actionable `evolution-report.md`, and runs **mutation testing** (`zenith-evolve mutate`) to catch weak tests that pass even when code is broken. |
 | **⚡ Inline & Stacked `/commands` + AGY Parity (48 Commands)** | `slash-commands.mjs` dynamically expands all **48 slash commands** (including 13 AGY workflow & skill-mirror commands such as `/teamwork`, `/boost`, `/learn`, `/compact`, `/schedule`, `/browser`, `/brainstorming`) **mid-message** (`this is a test /code-review`) and **stacked** (`/grill-me /goal /swarm ...`) across stock OpenCode CLI & Desktop on Linux and Windows — with false-positive guards for paths, URLs, and code blocks, KV-cache-safe injection, and `/boost` `xhigh` + policy-respecting `strongStart` escalation. |
 | **👁️ Modality-Aware Vision Failover & Anti-Hallucination Guard** | `provider-capabilities.mjs` (`supportsVision`) + `media.mjs` (`hasImageInput`/`hasVisionTranscript`, failing closed if any `<image_visibility_warning>` is present) route image turns exclusively to vision-capable models and the dedicated **`omni-vision`** combo. `vision.mjs` auto-transcribes attached images via `bin/see` in full `"auto"` fallback mode (excluding `dva/*`, per-model >7d staleness filtering, `omni-vision`/`auto/vision` prioritization, `45 s` total auto wall-clock budget with `55 s` guard timeout, `120 s` per-hash negative cache, and `try/catch` fs safety), and if zero vision models are healthy, `auto-failover` injects **`[VISION_UNAVAILABLE_GUARD]`** so text-only fallbacks never hallucinate image content. |
-| **🩺 Dynamic Self-Healing & Cliff-Safe Failover** | Full dynamic model resolution across `agent-categories.mjs` (all 23 agents), `deploy_bundle.py`, `oclib.py` (`subscription_free_capped`, normalized `enrich_model_meta`), `strong-model.mjs` (tier-aware paid-frontier anti-downgrade & double-prefix fix), `verify-claims` (dynamic reviewer pool + direct endpoints), `zenith-race`, and `zenith-swarm`. Pairs window-aware ladder selection (`contextWindow × 0.70 >= activeTokens`), **3-stage zero-LLM 1M→128k cliff waterfall**, same-provider `thoughtSignature` sanitization, **pre-header TTFB hang guard (`45 s` / `60 s`)** + protocol-agnostic SSE watchdogs (`120s`/`240s`/`360s`), 5xx safety-screening + regional 400 / NVIDIA `DEGRADED` / `401` / `empty-response` / compaction recovery failover, cross-instance shared recovery locking (with trailing-user stale-event protection), ISO/HTTP-date/duration `retryAfter` fidelity (up to 24h), nested/gateway-scoped `Unknown parameter` self-healing, lockfile-protected monotonic cooldowns, and hysteresis + capped-free skip in `sentinel.py`. 👉 [Self-Healing & Context Guide](docs/GUIDE.md#7-dynamic-self-healing-context-lifecycle--verification) |
+| **🩺 Dynamic Self-Healing & Cliff-Safe Failover** | Full dynamic model resolution across `agent-categories.mjs` (all 23 agents), `deploy_bundle.py`, `oclib.py` (`subscription_free_capped`, normalized `enrich_model_meta`), `strong-model.mjs` (tier-aware paid-frontier anti-downgrade & double-prefix fix), `verify-claims` (dynamic reviewer pool + direct endpoints), `zenith-race`, and `zenith-swarm`. Pairs window-aware ladder selection (`contextWindow × 0.70 >= activeTokens`), **3-stage zero-LLM 1M→128k cliff waterfall**, same-provider `thoughtSignature` sanitization, **pre-header TTFB hang guard (`45 s` / `60 s` via `ev.response` fetch intercept)** + protocol-agnostic SSE watchdogs (`120s`/`240s`/`360s`), 5xx safety-screening + regional 400 / NVIDIA `DEGRADED` / `401` / `empty-response` / compaction recovery failover, cross-instance `globalThis` recovery locking + `nudge-gate` same-source dedup (with trailing-user stale-event protection), ISO/HTTP-date/duration `Retry-After` fidelity (up to 24h), nested/gateway-scoped `Unknown parameter` self-healing, lockfile-protected monotonic cooldowns (with corruption guard, expiry pruning & exact `30 s` `ECONNREFUSED`), and 2-probe recovery hysteresis + capped-free exponential backoff in `sentinel.py`. 👉 [Self-Healing & Context Guide](docs/GUIDE.md#7-dynamic-self-healing-context-lifecycle--verification) |
 | **✅ Evidence-First Verification & Guardrails** | `verify-claims` dynamically resolves its reviewer pool from `reviewer-ranking.json`, `lab_results.json`, and `ladders.json` (falling back to direct OpenAI-compatible endpoints from `opencode.json` when OmniRoute is absent, with a `15 s` straggler grace cap, timeout/truncation reviewer cooldowns, verdict-first JSON prompts, and `<image_transcript>` reviewer context), always verifies `omniroute/*` combos and mid-session downgraded sessions (clearing stale downgrade flags once a turn completes cleanly on a paid frontier model, and guarding `ESCALATE_AT` so a paid frontier model never downgrades to a free or `omniroute/*` route), runs a zero-cost deterministic repo-relative stub detector (`todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `NotImplementedError`, `// TODO: implement`), detects plain-text fake tool calls & XKiro leaks (`answercheck.mjs`), enforces mandatory GUI visual verification (`[GUARDRAIL]` via `grim`/`hyprctl` + `bin/see`), and routes `verifier`/`code-reviewer` cross-family on `omniroute/omni-review`. |
 | **🛡️ Zero-Key Safe & `paid-first` Routing + Credential Vault Guard** | Works out of the box with **zero paid API keys**, or leads every turn with your subscriptions under **`paid-first`** (preserving manual model pins and failing over automatically to free ladders). **`secrets.mjs` credential-vault read protection** blocks direct tools, `grep`, shell, and Code Mode `execute` from reading raw credential vaults (`free-models.env`, `storage.sqlite`, `auth.json`, `~/.ssh`, `~/.gnupg`, `~/.aws/credentials`, `.netrc`, `/proc/*/environ`) into session storage, redacts `KEY=value` secrets in project `.env` reads, and applies pattern-based redaction for unconfigured live-looking API tokens (`sk-ant-api03-`, `ghp_`, `github_pat_`, `AKIA`, `nvapi-`, `sk-proj-`, `sk-or-v1-`). Includes resilient `oc-status.py` OmniRoute probing (`5.5s` + `/api/health` fallback under CPU load), `uv_cwd` deleted-CWD guards, and full Linux/Windows `-NoOmniRoute` parity. |
 
@@ -113,6 +117,9 @@ opencode
 - **Windows ZIP (No Git):** Download ZIP → extract all files → run `windows\install.bat` → open a new terminal and run `opencode`.
 
 </details>
+
+> [!TIP]
+> **Low-RAM laptops & Wayland desktops:** Set `OPENCODE_LEXICAL_ONLY=1` in `~/.config/opencode/free-models.env` for zero-RAM pure BM25 recall without Ollama. Optional `camofox-browser.service` stays off by default (saving ~400–720 MB RSS) unless `OPENCODE_START_CAMOFOX=1` is set or an enabled `camofox` MCP exists in `opencode.json` (and stays inside `Xvfb` via `virtual-display.conf`).
 
 ---
 
@@ -345,7 +352,7 @@ Browse the full per-skill reference in the **[Complete Skills Catalog](docs/skil
 
 | Unit | Schedule | Purpose |
 | :--- | :--- | :--- |
-| **`opencode-stack-watch.service`** | Always watching | Runs `omniroute.service` & `opencode-sentinel.service` only while OpenCode (or a scheduled timer job) is active; stops them, unloads the active Ollama embed model, and stops `ollama.service` if `opencode-stack` started it (or `OPENCODE_STOP_OLLAMA_ON_IDLE=1`) **45 seconds** after the last window closes. |
+| **`opencode-stack-watch.service`** | Always watching | Runs `omniroute.service` & `opencode-sentinel.service` only while OpenCode (or a scheduled timer job) is active; gates optional `camofox-browser.service` on `OPENCODE_START_CAMOFOX=1` or an enabled `camofox` MCP (isolated inside `Xvfb` via `virtual-display.conf` so it never leaks onto Wayland); stops services, unloads the active Ollama embed model, and stops `ollama.service` if `opencode-stack` started it (or `OPENCODE_STOP_OLLAMA_ON_IDLE=1`) **45 seconds** after the last window closes. |
 | **`opencode-benchmark.timer`** | Daily at `04:00` | Runs `model_lab.py` to grade free/gateway models on real tasks and update `ladders.json`. |
 | **`opencode-dream.timer`** | Every `6h` (+10m boot) | Runs `zenith-dream --consolidate` to deduplicate memories, sync `[[wikilinks]]`, and refresh your Obsidian vault. |
 | **`opencode-evolve.timer`** | Sundays at `05:00` | Runs report-only `zenith-evolve` to mine failure patterns and write `evolution-report.md`. |
@@ -375,6 +382,7 @@ Disable any individual harness layer without editing files (see [docs/GUIDE.md](
 - **Zero-RAM lexical mode (low-spec laptops without Ollama):** `OPENCODE_LEXICAL_ONLY=1` (pure BM25 recall & skill routing; never starts Ollama)
 - **Per-prompt tags:** `#nocmds`, `#noskills`, `#nomem`, `#noimgread`, `#noinstall`
 - **Common toggles:** `OPENCODE_NO_SLASH_EXPANDER=1`, `OPENCODE_NO_FAILOVER=1`, `OPENCODE_NO_HASHLINE_EDIT=1`, `OPENCODE_NO_READONLY_GUARD=1`, `OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_PLAYBOOKS=1`, `OPENCODE_NO_RECALL=1`, `OPENCODE_NO_LESSONS=1`, `OPENCODE_NO_PRUNE=1`, `OPENCODE_NO_EFFORT_ROUTER=1`, `OPENCODE_NO_POST_EDIT_SENSOR=1`, `OPENCODE_NO_CIRCUIT_BREAKER=1`, `OPENCODE_NO_VERIFY_CLAIMS=1`, `OPENCODE_NO_UNDO_GUARD=1`, `OPENCODE_NO_APPROVAL_GATE=1`, `OPENCODE_NO_TAB_GUARD=1`, `OPENCODE_STOP_OLLAMA_ON_IDLE=1`, `RTK_DISABLED=1`.
+- **Service & timeout tuning:** `OPENCODE_START_CAMOFOX=1` (opt into auto-starting `camofox-browser.service` with `opencode-stack`), `OPENCODE_TTFB_TIMEOUT_MS` (override pre-header TTFB hang guard; default `45000` / `60000` paid), `OPENCODE_STALL_MS` (override SSE stream watchdog; default `120000` / `240000` / `360000`).
 
 </details>
 
@@ -389,7 +397,7 @@ zenith-cache --days 7           # Prompt-cache hit rates by model
 zenith-usage --days 7           # Rolling token & step totals
 ```
 
-**Repository test suite (758 passing tests: 467 Bun + 35 Node + 256 Python, plus 45/45 playbook eval)** — Run from the repository root. Use `python3 scripts/audit.py` without `--installed` to audit only the checkout. The Linux smoke test and desktop updater tests require Bubblewrap.
+**Repository test suite (795 passing tests: 495 Bun across 38 suites + 35 Node + 265 Python, plus 45/45 playbook eval)** — Run from the repository root. Use `python3 scripts/audit.py` without `--installed` to audit only the checkout. The Linux smoke test and desktop updater tests require Bubblewrap.
 ```bash
 python3 scripts/audit.py --installed
 pyright
@@ -421,7 +429,7 @@ scripts/smoke-linux.sh
 
 - **Update:** Re-run `./install.sh` (or `git pull && ./install.sh` on Linux; `windows\install.bat` on Windows). Your API keys (`free-models.env`), `zenith-config.json`, `memory-vault/`, memory database (`l2_memory.db`), custom skills, and your own `opencode.json` providers, models, MCP servers and manually pinned default model (e.g. `google-ai-plan/gemini-4-neon`) are **never overwritten**; legacy `.env.example` flags (`OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_PLAYBOOKS=1`, `6`/`6` pruning) are migrated automatically while preserving `0600` permissions, retired models (`nemotron-3-ultra-550b-a55b`, `step-5-preview`, `laguna-xs-2.1`, `ddgw/*`) are dropped dynamically, and your previous config is backed up automatically.
 - **Uninstall:** Run `./uninstall.sh` (Linux) or `windows\uninstall.bat` (Windows); add `-y` (or `ZENITH_YES=1`) to answer yes to every prompt. Stops timers/services and the on-demand stack, removes `~/.local/bin` symlinks, preserves `~/.agent-vault`, and prompts before removing `~/.config/opencode`. Base runtimes (Git, Python, Node, Bun, OpenCode CLI) stay installed.
-- **Cross-platform launcher & Windows parity:** On Linux, `install.sh` wraps `~/.local/bin/opencode` and `~/.local/bin/opencode-desktop` with a **`uv_cwd` deleted-CWD crash guard** (falling back to `$HOME` if your shell's working directory was deleted while preserving custom wrappers). On Windows, `windows\install.ps1` (strictly PowerShell 5.1 compatible) creates `.cmd` shims in `%USERPROFILE%\.config\opencode\bin` (on your PATH) for `opencode` (with the same deleted-CWD guard and `free-models.env` loader), every `zenith-*` CLI, and every `config/bin/*` tool (`see`, `zenith-doctor`, `oc-skills`, …; bash tools run through Git Bash), runs provider sync / legacy `free-models.env` & Windows User env migration / model alignment even when `-NoOmniRoute` is passed on low-spec laptops, uses the canonical `browse` MCP object timeout (`startup`/`catalog`/`execution`), and applies `Test-RetiredModel` filtering to `omniroute-combos.json`.
+- **Cross-platform launcher & Windows parity:** On Linux, `install.sh` wraps `~/.local/bin/opencode` and `~/.local/bin/opencode-desktop` with a **`uv_cwd` deleted-CWD crash guard** (falling back to `$HOME` if your shell's working directory was deleted while preserving custom wrappers). On Windows, `windows\install.ps1` (strictly PowerShell 5.1 compatible) creates `.cmd` shims in `%USERPROFILE%\.config\opencode\bin` (on your PATH) for `opencode` (with the same deleted-CWD guard and quote-breakout-safe `deploy_bundle.py --print-env` loader rejecting literal `"` values for `cmd.exe` `set`), every `zenith-*` CLI, and every `config/bin/*` tool (`see`, `zenith-doctor`, `oc-skills`, …; bash tools run through Git Bash), runs provider sync / legacy `free-models.env` & Windows User env migration / model alignment even when `-NoOmniRoute` is passed on low-spec laptops, uses the canonical `browse` MCP object timeout (`startup`/`catalog`/`execution`), and applies `Test-RetiredModel` filtering to `omniroute-combos.json`.
 
 ---
 

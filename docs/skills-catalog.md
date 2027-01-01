@@ -1,7 +1,13 @@
 # OpenCode Skills Catalog & Decision Guide
 
+[README](../README.md) · [User Guide](GUIDE.md) · [Internals](../config/HARNESS.md) · [48 Slash Commands](#1-slash-commands-command) · [Quick Category Index](#quick-category-index) · [Alphabetical Index](#alphabetical-index-of-all-291-skills) · [23 Agents](#agent-inventory)
+
 > [!NOTE]
 > **How to Use This Guide:** If you are unsure which skill to pick inside a category (e.g. *Which review skill do I use?*), look at the **Decision Guide Table** at the top of each category. It matches your exact real-world goal directly to the best skill and gives you a copy-paste prompt.
+
+| Slash Commands | Bundled Skills | Core (Auto-Loaded) | On-Demand Vault | Vault Domains | Active Agents |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| **48** | **291** | **8** | **283** | **24** | **23** |
 
 ---
 
@@ -70,9 +76,9 @@ Zenith ships **48 slash commands** (`config/commands/*.md`) covering structured 
 
 ### 2. Automatic Verification & Stub Detection (`verify-claims`)
 
-`verify-claims` checks reported work against tool evidence, runs a **zero-cost deterministic stub detector** (`todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `raise NotImplementedError`, `throw new Error("not implemented")`, `// TODO: implement`, `# TODO: implement` on newly added diff lines whenever completion is claimed), and runs a dynamic LLM outcome review (`reviewerPool()` built dynamically from `reviewer-ranking.json`, `lab_results.json`, `ladders.json`, and `opencode.json`, discovering direct OpenAI-compatible endpoints via `directProviders()` so reviews still run when OmniRoute is offline, with a `15 s` straggler grace cap).
+`verify-claims` checks reported work against tool evidence, runs a **zero-cost deterministic repo-relative stub detector** (`todo!()`, `unimplemented!()`, `not yet implemented`, `placeholder`, `raise NotImplementedError`, `throw new Error("not implemented")`, `// TODO: implement`, `# TODO: implement` on newly added diff lines whenever completion is claimed, matching test/mock exclusions strictly against repo-relative paths and ignoring HTML `placeholder=` attributes), and runs a dynamic LLM outcome review (`reviewerPool()` built dynamically from `reviewer-ranking.json`, `lab_results.json`, `ladders.json`, and `opencode.json`, discovering direct OpenAI-compatible endpoints via `directProviders()` so reviews still run when OmniRoute is offline, with a `15 s` straggler grace cap, cooldowns on timed-out or truncated `finish === "length"` reviewers, verdict-first JSON prompts, and `<image_transcript>` context for screenshot-based answers). Meanwhile, `answercheck.mjs` catches plain-text fake tool calls (`[Assistant tool call]:`, `<tool_call>`) and XKiro leaks (`⚠ Could not execute tool(s):`) alongside dead links and unrun test claims.
 
-* **Always verified:** Weak free models, **`omniroute/*` proxy/combo routes** (including `omniroute/omni-code`), and **any session that suffered a mid-session model/window downgrade** are always verified by `verify-claims`.
+* **Always verified (with anti-downgrade escalation guard):** Weak free models, **`omniroute/*` proxy/combo routes** (including `omniroute/omni-code`), and **any session that suffered a mid-session model/window downgrade** are always verified by `verify-claims`. Once a turn completes cleanly on a paid frontier model (`isRecoveredPaidTurn`), stale downgrade flags clear automatically, and tier-aware `strongModel()` + `canEscalateTo` ensure paid frontier sessions never downgrade onto free or `omniroute/*` routes.
 * **Frontier non-downgraded models skip automatically:** Truly frontier direct/paid models (e.g. `openai/gpt-6.3-astra`, Claude Opus/Sonnet/Fable, Gemini Pro/Carbon, and top-ranked direct paid models) bypass `verify-claims` automatically when the session has not downgraded — zero extra wait time, zero extra quota, and no cache-breaking model switches.
 * **Cross-family reviewers:** `verifier` and `code-reviewer` default to `omniroute/omni-review` with evidence-first rules (auditing actual `git diff`, blocking stubs, and requiring `grim`/`hyprctl` + `bin/see` visual verification on GUI/frontend changes).
 * **Custom overrides:** You can force any model into or out of the strong tier via `"strongModels"` / `"weakModels"` in `zenith-config.json`.
@@ -86,14 +92,14 @@ Zenith routes web work by job. Nothing here needs a browser started or stopped b
 | Job | Tool |
 | :--- | :--- |
 | Discover sources | Native `websearch` (the shipped template sets its provider to Exa) |
-| Read a known URL / file | Native `webfetch` |
+| Read a known URL / file | Code Mode `fetch()` on OpenCode `v2.7.0+` (gated by `webfetch`; standalone `webfetch` on `2.6.x`) |
 | Advanced search or batch URL reads | Exa MCP (`web_search_exa` / `web_fetch_exa`) — discover signatures in Code Mode with `search({ namespace: "exa" })` |
 | Library / framework API documentation | Context7 MCP via the `docs-lookup` subagent |
 | Interactive or signed-in pages in your **real desktop browser** | `browse` MCP (local server `browse mcp`) through the OpenCode Browse extension you connect yourself. Confirm the requested browser is connected (check `browse` status); if it is not, stop and ask — never switch, stop, or restart browsers without permission. Work in a new tab and close only tabs you opened (the shipped `tab-guard` plugin enforces this; publish/send actions are held by `approval-gate` until you approve in chat). |
 | Inspect a page in the **Rune UI** | `rune` browser tools — discover with `search({ namespace: "rune", query: "browser" })` in Code Mode and use only returned paths/signatures, on the tab you selected |
 | Delegate a whole web task | The `browser` **subagent** (`config/agents/browser.md`): give it URL(s) + goal; it returns findings with evidence and artifact paths |
 
-The shipped `browser-ctl` helper (Linux: `~/.local/bin/browser-ctl`, copied by `install.sh`; source in `config/bin/browser-ctl`) **discovers and matches** installed browsers for routing (`list` / `status` / `match`, `--json` for the context engine). It is not the default way to drive the `browse` flow — that uses your already-connected browser.
+The shipped `browser-ctl` helper (Linux: `~/.local/bin/browser-ctl`, copied by `install.sh`; source in `config/bin/browser-ctl`) **discovers and matches** installed browsers for routing (`list` / `status` / `match`, `--json` for the context engine). It is not the default way to drive the `browse` flow — that uses your already-connected browser. Optional `camofox-browser.service` stays off by default (`opencode-stack` starts it only when `OPENCODE_START_CAMOFOX=1` is set or an enabled `camofox` MCP exists in `opencode.json`, isolated inside `Xvfb` via `virtual-display.conf`).
 
 #### C. Image, video & scheduled automations (native tools, not skills)
 
@@ -107,7 +113,7 @@ OpenCode Zenith bundles **291 skills** across **24 domains** (every `config/skil
 - **Linux:** all 291 land in the progressive-disclosure vault at `~/.agent-vault/skills/<domain>/<skill-name>/SKILL.md` across 24 domains, indexed by `~/.agent-vault/INDEX.md`. Only the **8 `core/` skills** are auto-loaded live (symlinks in `~/.config/opencode/skills/`): [`brainstorming`](#skill-brainstorming), [`code-review`](#skill-code-review), [`find-skills`](#skill-find-skills), [`git-workflow`](#skill-git-workflow), [`plans`](#skill-plans), [`skill-creator`](#skill-skill-creator), [`systematic-debugging`](#skill-systematic-debugging), [`verification-before-completion`](#skill-verification-before-completion). The other **283 bundled skills** are vault-only on Linux — invoke them by name and they're read on demand.
 - **Windows:** the same vault layout; the eight core folders are copied if symlinks are unavailable.
 
-**Your own skills:** the 290 count excludes personal additions. Updates replace same-named bundled copies and remove retired folders listed in `config/retired-skills.txt` from the live skill directory, preserving retired skill symlinks. Linux archives old `image-gen` and `video-gen` vault copies under `~/.agent-vault/retired-*`. Back up any customized vault files separately before updating.
+**Your own skills:** the 291 count excludes personal additions. Updates replace same-named bundled copies and remove retired folders listed in `config/retired-skills.txt` from the live skill directory, preserving retired skill symlinks. Linux archives old `image-gen` and `video-gen` vault copies under `~/.agent-vault/retired-*`. Back up any customized vault files separately before updating.
 
 **To invoke a skill:** mention `@skill-name` and the request. The skill router locates its `SKILL.md` in the shared vault.
 
@@ -1756,9 +1762,12 @@ OpenCode Zenith bundles **291 skills** across **24 domains** (every `config/skil
 
 ---
 
-## Alphabetical Index of All 290 Skills
+## Alphabetical Index of All 291 Skills
 
 All 291 bundled skill definitions across 24 vault domains, A–Z. Eight `core` skills load automatically on both platforms; the remaining 283 vault skills load on demand for progressive-disclosure token efficiency.
+
+<details>
+<summary><b>Expand complete A–Z table of all 291 bundled skills</b></summary>
 
 | Skill | Vault domain | Install status | Bundled folder | Catalog entry |
 | :--- | :--- | :--- | :--- | :--- |
@@ -2053,6 +2062,8 @@ All 291 bundled skill definitions across 24 vault domains, A–Z. Eight `core` s
 | [`web-research`](#skill-web-research) | `academic` | on demand | [web-research](../config/skills/web-research) | [Details](#skill-web-research) |
 | [`webapp-testing`](#skill-webapp-testing) | `verification-debugging` | on demand | [webapp-testing](../config/skills/webapp-testing) | [Details](#skill-webapp-testing) |
 | [`xlsx`](#skill-xlsx) | `data-science` | on demand | [xlsx](../config/skills/xlsx) | [Details](#skill-xlsx) |
+
+</details>
 
 ## Agent inventory
 
