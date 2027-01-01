@@ -12,6 +12,8 @@ import { spawn } from "node:child_process";
 import autoFailover, {
   contentRejected,
   createSwitchBudget,
+  userTurnID,
+  providerOutageCooldown,
   extractRetryAfterSeconds,
   writeCooldownFallback,
   coolAll,
@@ -23,6 +25,9 @@ import autoFailover, {
   GEO_BLOCKED,
   MODEL_UNAVAILABLE_COOLDOWN_S,
   MAX_RETRY_AFTER_S,
+  NVIDIA_SAFETY_OUTAGE_COOLDOWN_S,
+  DEFAULT_MAX_SWITCHES,
+  DEFAULT_SWITCH_IDLE_RESET_MS,
   _resetFailoverStateForTest,
 } from "../plugins/auto-failover/index.js";
 import {
@@ -332,8 +337,24 @@ test("Bug 2: 5 concurrent folder plugin instances racing on one session.executio
   expect(synthetics.length).toBe(1);
 });
 
-test("Bug 2: shared turn switch budget caps total switches at 3 across multiple folder instances", async () => {
-  mkFixture();
+test("Bug 2: shared turn switch budget caps total switches at 5 across multiple folder instances", async () => {
+  mkFixture({
+    ladders: {
+      categories: {
+        build: [
+          "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+          "omniroute/gemini/gemini-3-flash-preview",
+          "openrouter/recursive/flint-v1.1:free",
+          "opencode/muse-ember-1.1-free",
+          "opencode/hy4-flash-free",
+          "omniroute/omni-code",
+          "omniroute/omni-explore",
+        ],
+      },
+      paid: { categories: { build: ["google-ai-plan/gemini-3-pro"] } },
+      meta: {},
+    },
+  });
   const hooksA = new Map();
   const hooksB = new Map();
   const switched = [];
@@ -353,10 +374,12 @@ test("Bug 2: shared turn switch budget caps total switches at 3 across multiple 
     { providerID: "omniroute", id: "gemini/gemini-3-flash-preview" },
     { providerID: "openrouter", id: "recursive/flint-v1.1:free" },
     { providerID: "opencode", id: "muse-ember-1.1-free" },
+    { providerID: "opencode", id: "hy4-flash-free" },
+    { providerID: "omniroute", id: "omni-code" },
   ];
 
-  // Alternate retry calls across Instance A and Instance B on the SAME user turn -> max 3 switches total!
-  for (let i = 0; i < 4; i++) {
+  // Alternate retry calls across Instance A and Instance B on the SAME user turn -> max 5 switches total!
+  for (let i = 0; i < 6; i++) {
     const targetHooks = i % 2 === 0 ? hooksA : hooksB;
     const dec = { retry: true };
     await targetHooks.get("retry")({
@@ -367,10 +390,10 @@ test("Bug 2: shared turn switch budget caps total switches at 3 across multiple 
       error: { status: 429, type: "provider.rate-limit", message: "rate limit" },
       decision: dec,
     });
-    if (i < 3) expect(dec.retry).toBe(true);
+    if (i < 5) expect(dec.retry).toBe(true);
     else expect(dec.retry).toBe(false);
   }
-  expect(switched.length).toBe(3);
+  expect(switched.length).toBe(5);
 });
 
 test("Bug 2: stale session.execution.failed events targeting already-recovered or newer turns are ignored", async () => {
@@ -1561,18 +1584,429 @@ test("Wave 2 Fix 10: switch budget resets on Turn 2 without user id/time.created
   ];
   expect(reserve("ses_noid", turn1WithSyn, "m1", "m2")).toBe(true);
   expect(reserve("ses_noid", turn1WithSyn, "m2", "m3")).toBe(true);
-  expect(reserve("ses_noid", turn1WithSyn, "m3", "m4")).toBe(false); // 3-switch cap enforced on Turn 1
+  expect(reserve("ses_noid", turn1WithSyn, "m3", "m4")).toBe(true);
+  expect(reserve("ses_noid", turn1WithSyn, "m4", "m5")).toBe(true);
+  expect(reserve("ses_noid", turn1WithSyn, "m5", "m6")).toBe(false); // 5-switch cap enforced on Turn 1
 
   // Turn 2 arrives (still no id or time.created) -> budget MUST reset!
   const turn2Msgs = [
     ...turn1WithSyn,
     { role: "user", content: "Second question" },
   ];
-  expect(reserve("ses_noid", turn2Msgs, "m3", "m4")).toBe(true);
+  expect(reserve("ses_noid", turn2Msgs, "m5", "m6")).toBe(true);
 
   // 2. contentRejected edge cases
   expect(contentRejected("", "content safety proxy connection reset by peer", 200)).toBe(false);
   expect(contentRejected("", "content safety proxy connection reset", 200)).toBe(false);
   expect(contentRejected("content_policy", "Content policy violation on prompt containing 'service unavailable'", 400)).toBe(true);
   expect(contentRejected("policy_violation", "Rejected due to service unavailable mention in prompt", 422)).toBe(true);
+});
+
+// =========================================================================
+// Forensic Gaps (ses_d2d540569ffegY67YMYW33VyvZ):
+// - Gap 1: Provider-wide NVIDIA safety-screening outage cooldown
+// - Gap 2: Switch budget reset on <background-result> wakeups & idle gaps
+// =========================================================================
+
+test("Gap 1: providerOutageCooldown cools all NVIDIA-backed routes together (min 300s or longer retryAfter) and ignores non-NVIDIA routes", () => {
+  expect(NVIDIA_SAFETY_OUTAGE_COOLDOWN_S).toBe(300);
+  const all = [
+    "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/thinkingmachines/inkling-2-small",
+    "openrouter/nvidia/nemotron-3.5-super-vl:free",
+    "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
+    "explabs/glm-5.3-flash",
+    "omniroute/gemini/gemini-3-flash-preview",
+    "omniroute/omni-vision",
+    "openrouter/recursive/flint-v1.1:free",
+    "opencode/muse-ember-1.1-free",
+  ];
+
+  // Default 5 min (300s) when retryAfter is absent or shorter (e.g. 24s)
+  const hitDefault = providerOutageCooldown(
+    "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "[503]: content safety screening is temporarily unavailable (reset after 24s)",
+    all,
+    24
+  );
+  expect(hitDefault).not.toBeNull();
+  expect(hitDefault.seconds).toBe(300);
+  expect(hitDefault.models).toEqual([
+    "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/thinkingmachines/inkling-2-small",
+    "openrouter/nvidia/nemotron-3.5-super-vl:free",
+    "omniroute/openrouter/nvidia/nemotron-3.5-super-vl:free",
+  ]);
+
+  // Honors longer retryAfter (e.g. 600s)
+  const hitLonger = providerOutageCooldown(
+    "nvidia/thinkingmachines/inkling-2-small",
+    "safety screening service unavailable",
+    all,
+    600
+  );
+  expect(hitLonger).not.toBeNull();
+  expect(hitLonger.seconds).toBe(600);
+  expect(hitLonger.models.length).toBe(5);
+
+  // Also matches openrouter/nvidia/*
+  const hitOr = providerOutageCooldown(
+    "openrouter/nvidia/nemotron-3.5-super-vl:free",
+    "safety screening is temporarily unavailable",
+    all
+  );
+  expect(hitOr).not.toBeNull();
+  expect(hitOr.seconds).toBe(300);
+
+  // Non-NVIDIA routes never trigger NVIDIA provider-wide outage cooldown
+  expect(providerOutageCooldown(
+    "omniroute/gemini/gemini-3-flash-preview",
+    "content safety screening is temporarily unavailable",
+    all,
+    24
+  )).toBeNull();
+  expect(providerOutageCooldown(
+    "openrouter/recursive/flint-v1.1:free",
+    "content safety screening is temporarily unavailable",
+    all
+  )).toBeNull();
+  expect(providerOutageCooldown(
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "429 Too Many Requests",
+    all
+  )).toBeNull();
+});
+
+test("Gap 1: NVIDIA safety-screening 503 cools all NVIDIA routes in both retry and recoverFailedSession and jumps directly to healthy non-NVIDIA fallback", async () => {
+  const dir = mkFixture({
+    ladders: {
+      categories: {
+        build: [
+          "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+          "nvidia/thinkingmachines/inkling-2-small",
+          "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+          "openrouter/nvidia/nemotron-3.5-super-vl:free",
+          "omniroute/gemini/gemini-3-flash-preview",
+          "omniroute/omni-vision",
+          "openrouter/recursive/flint-v1.1:free",
+        ],
+      },
+      paid: { categories: { build: [] } },
+      meta: {
+        "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b": { context: 1_048_576 },
+        "nvidia/thinkingmachines/inkling-2-small": { context: 262_144 },
+        "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b": { context: 1_048_576 },
+        "openrouter/nvidia/nemotron-3.5-super-vl:free": { context: 1_048_576 },
+        "omniroute/gemini/gemini-3-flash-preview": { context: 1_048_576 },
+        "omniroute/omni-vision": { context: 1_048_576 },
+        "openrouter/recursive/flint-v1.1:free": { context: 262_144 },
+      },
+    },
+  });
+  const bus = createEventBus();
+  const hooks = new Map();
+  const switched = [];
+  const synthetics = [];
+  let ctxMessages = [];
+
+  disposers.push(await autoFailover.setup({
+    event: { subscribe: (opts) => bus.subscribe(opts) },
+    session: {
+      hook: (name, fn) => hooks.set(name, fn),
+      switchModel: async (arg) => switched.push(arg),
+      synthetic: async (arg) => synthetics.push(arg),
+      context: async () => ctxMessages,
+    },
+  }));
+
+  const nvidia503 = {
+    status: 503,
+    type: "provider.internal",
+    message: "[503]: content safety screening is temporarily unavailable (reset after 24s)",
+  };
+
+  // 1. retry hook (even attempt 1!) cools ALL NVIDIA routes for >= 300s and skips inkling-2-small / nemotron / openrouter/nvidia directly to omniroute/gemini
+  const beforeRetry = Date.now() / 1000;
+  const dec = { retry: false, delay: 999 };
+  await hooks.get("retry")({
+    sessionID: "ses_nv_outage_retry",
+    agent: "build",
+    attempt: 1,
+    model: { providerID: "omniroute", id: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b" },
+    error: nvidia503,
+    decision: dec,
+  });
+  expect(dec.retry).toBe(true);
+  expect(switched.length).toBe(1);
+  expect(`${switched[0].model.providerID}/${switched[0].model.id}`).toBe("omniroute/gemini/gemini-3-flash-preview");
+
+  const cdRetry = readCooldown(dir);
+  for (const nvModel of [
+    "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/thinkingmachines/inkling-2-small",
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "openrouter/nvidia/nemotron-3.5-super-vl:free",
+  ]) {
+    expect(cdRetry[nvModel]).toBeDefined();
+    expect(cdRetry[nvModel].backoff).toBe(300);
+    expect(cdRetry[nvModel].cooldown_until - beforeRetry).toBeGreaterThanOrEqual(295);
+  }
+  // Non-NVIDIA models must NOT be cooled!
+  expect(cdRetry["omniroute/gemini/gemini-3-flash-preview"]).toBeUndefined();
+  expect(cdRetry["omniroute/omni-vision"]).toBeUndefined();
+  expect(cdRetry["openrouter/recursive/flint-v1.1:free"]).toBeUndefined();
+
+  // 2. recoverFailedSession also cools ALL NVIDIA routes (honoring longer retryAfter: 480s) and jumps directly to healthy non-NVIDIA model
+  fs.writeFileSync(path.join(dir, ".cooldown_state.json"), "{}");
+  const nvidia503Long = {
+    status: 503,
+    type: "provider.internal",
+    message: "content safety screening is temporarily unavailable (reset after 8m)",
+  };
+  ctxMessages = [
+    { type: "user", id: "u1", text: "build dashboard" },
+    {
+      type: "assistant",
+      id: "a_nv_rec",
+      agent: "build",
+      finish: "error",
+      model: { providerID: "omniroute", id: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b" },
+      error: nvidia503Long,
+    },
+  ];
+  const beforeRec = Date.now() / 1000;
+  bus.emit({ type: "session.execution.failed", data: { sessionID: "ses_nv_outage_rec", error: nvidia503Long } });
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(switched.length).toBe(2);
+  expect(`${switched[1].model.providerID}/${switched[1].model.id}`).toBe("omniroute/gemini/gemini-3-flash-preview");
+  expect(synthetics.length).toBe(1);
+
+  const cdRec = readCooldown(dir);
+  for (const nvModel of [
+    "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/thinkingmachines/inkling-2-small",
+    "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "openrouter/nvidia/nemotron-3.5-super-vl:free",
+  ]) {
+    expect(cdRec[nvModel]).toBeDefined();
+    expect(cdRec[nvModel].backoff).toBe(480);
+    expect(cdRec[nvModel].cooldown_until - beforeRec).toBeGreaterThanOrEqual(475);
+  }
+  expect(cdRec["omniroute/gemini/gemini-3-flash-preview"]).toBeUndefined();
+  expect(cdRec["omniroute/omni-vision"]).toBeUndefined();
+
+  // 3. Non-NVIDIA model hitting safety-screening unavailable text cools ONLY that single model, NOT NVIDIA routes
+  fs.writeFileSync(path.join(dir, ".cooldown_state.json"), "{}");
+  const decNonNv = { retry: false };
+  await hooks.get("retry")({
+    sessionID: "ses_non_nv_outage",
+    agent: "build",
+    attempt: 2,
+    model: { providerID: "omniroute", id: "gemini/gemini-3-flash-preview" },
+    error: nvidia503,
+    decision: decNonNv,
+  });
+  expect(decNonNv.retry).toBe(true);
+  const cdNonNv = readCooldown(dir);
+  expect(cdNonNv["omniroute/gemini/gemini-3-flash-preview"]).toBeDefined();
+  expect(cdNonNv["nvidia/thinkingmachines/inkling-2-small"]).toBeUndefined();
+  expect(cdNonNv["omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"]).toBeUndefined();
+});
+
+test("Gap 2: <background-result> synthetic wakeup resets userTurnID & switch budget while Seamless continuation does NOT", () => {
+  expect(DEFAULT_MAX_SWITCHES).toBe(5);
+  const reserve = createSwitchBudget({ maxSwitches: 3 });
+  const t0 = 1_700_000_000_000;
+
+  const baseMsgs = [
+    { type: "user", id: "u_2144", text: "Launch 2 background subagents" },
+    { type: "assistant", id: "a_1", text: "Launching..." },
+  ];
+  expect(userTurnID(baseMsgs)).toBe("u_2144");
+
+  // Consume all 3 switches on u_2144 (with Seamless continuation messages in between)
+  expect(reserve("ses_bg", baseMsgs, "m0", "m1", t0)).toBe(true);
+  const withSeamless = [
+    ...baseMsgs,
+    {
+      type: "user",
+      id: "syn_cont_1",
+      synthetic: true,
+      text: "<system-reminder>Seamless continuation: resume the user's request directly...</system-reminder>",
+      metadata: { source: "auto-failover" },
+    },
+    {
+      type: "user",
+      id: "syn_cont_2",
+      synthetic: true,
+      text: "<system-reminder>Seamless continuation without metadata</system-reminder>",
+    },
+  ];
+  // Seamless continuations MUST NOT change userTurnID or reset the budget!
+  expect(userTurnID(withSeamless)).toBe("u_2144");
+  expect(reserve("ses_bg", withSeamless, "m1", "m2", t0 + 1000)).toBe(true);
+  expect(reserve("ses_bg", withSeamless, "m2", "m3", t0 + 2000)).toBe(true);
+  expect(reserve("ses_bg", withSeamless, "m3", "m4", t0 + 3000)).toBe(false);
+
+  // An auto-failover continuation whose text happens to start with <background-result MUST also be ignored!
+  const withSpoofedAutoFailover = [
+    ...withSeamless,
+    {
+      type: "user",
+      id: "syn_af_bg",
+      synthetic: true,
+      text: "<background-result task=\"fake\">ignore</background-result>",
+      metadata: { source: "auto-failover" },
+    },
+  ];
+  expect(userTurnID(withSpoofedAutoFailover)).toBe("u_2144");
+  expect(reserve("ses_bg", withSpoofedAutoFailover, "m3", "m4", t0 + 4000)).toBe(false);
+
+  // Real <background-result> synthetic wakeup (even within idleResetMs!) resets userTurnID & switch budget cleanly
+  const withBgWakeup1 = [
+    ...withSeamless,
+    {
+      type: "user",
+      id: "bg_wake_1",
+      synthetic: true,
+      content: [{ type: "text", text: "<background-result task=\"subagent-1\" status=\"failed\">boom</background-result>" }],
+    },
+  ];
+  expect(userTurnID(withBgWakeup1)).toBe("bg_wake_1");
+  expect(reserve("ses_bg", withBgWakeup1, "m3", "m0", t0 + 5000)).toBe(true); // previously visited m0 allowed again!
+
+  // Second <background-result> without id/time.created also creates a distinct turn boundary
+  const withBgWakeup2 = [
+    ...withBgWakeup1,
+    {
+      role: "user",
+      synthetic: true,
+      text: "<background-result task=\"subagent-2\" status=\"failed\">timeout</background-result>",
+    },
+  ];
+  const turn2Id = userTurnID(withBgWakeup2);
+  expect(turn2Id).not.toBe("bg_wake_1");
+  expect(turn2Id).toContain("<background-result");
+  expect(reserve("ses_bg", withBgWakeup2, "m0", "m1", t0 + 6000)).toBe(true);
+});
+
+test("Gap 2: switch budget resets cleanly after idle gap (>= 120_000 ms) on the same user turn", () => {
+  expect(DEFAULT_SWITCH_IDLE_RESET_MS).toBe(120_000);
+  const reserve = createSwitchBudget({ maxSwitches: 3, idleResetMs: 120_000 });
+  const msgs = [{ type: "user", id: "u_idle", text: "long running session" }];
+  const t0 = 1_700_000_000_000;
+
+  expect(reserve("ses_idle_gap", msgs, "m0", "m1", t0)).toBe(true);
+  expect(reserve("ses_idle_gap", msgs, "m1", "m2", t0 + 10_000)).toBe(true);
+  expect(reserve("ses_idle_gap", msgs, "m2", "m3", t0 + 20_000)).toBe(true);
+  // Still within 2 min of last switch (t0 + 20_000) -> blocked!
+  expect(reserve("ses_idle_gap", msgs, "m3", "m4", t0 + 139_999)).toBe(false);
+  expect(reserve("ses_idle_gap", msgs, "m3", "m0", t0 + 139_999)).toBe(false);
+
+  // At >= 120_000 ms since last switch (t0 + 140_000) -> switches & visited BOTH reset cleanly!
+  expect(reserve("ses_idle_gap", msgs, "m3", "m0", t0 + 140_000)).toBe(true);
+  expect(reserve("ses_idle_gap", msgs, "m0", "m1", t0 + 141_000)).toBe(true);
+  expect(reserve("ses_idle_gap", msgs, "m1", "m2", t0 + 142_000)).toBe(true);
+  expect(reserve("ses_idle_gap", msgs, "m2", "m4", t0 + 143_000)).toBe(false);
+});
+
+test("Gap 1 & Gap 2 E2E: failover.log records NVIDIA outage summary and <background-result> unblocks exhausted session in recoverFailedSession", async () => {
+  const dir = mkFixture({
+    ladders: {
+      categories: {
+        build: [
+          "omniroute/nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b",
+          "nvidia/thinkingmachines/inkling-2-small",
+          "omniroute/gemini/gemini-3-flash-preview",
+          "openrouter/recursive/flint-v1.1:free",
+          "opencode/muse-ember-1.1-free",
+          "opencode/hy4-flash-free",
+          "omniroute/omni-code",
+          "omniroute/omni-explore",
+        ],
+      },
+      paid: { categories: { build: [] } },
+      meta: {},
+    },
+  });
+  const bus = createEventBus();
+  const hooks = new Map();
+  const switched = [];
+  const synthetics = [];
+  let ctxMessages = [{ type: "user", id: "u_2144", text: "run background agents" }];
+
+  disposers.push(await autoFailover.setup({
+    event: { subscribe: (opts) => bus.subscribe(opts) },
+    session: {
+      hook: (name, fn) => hooks.set(name, fn),
+      switchModel: async (arg) => switched.push(arg),
+      synthetic: async (arg) => synthetics.push(arg),
+      context: async () => ctxMessages,
+    },
+  }));
+
+  // 1. Trigger NVIDIA outage first (1st switch: nemotron -> gemini, skipping inkling-2-small)
+  const dec0 = { retry: false };
+  await hooks.get("retry")({
+    sessionID: "ses_e2e_bg",
+    agent: "build",
+    attempt: 1,
+    model: { providerID: "omniroute", id: "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b" },
+    error: { status: 503, type: "provider.internal", message: "content safety screening is temporarily unavailable" },
+    decision: dec0,
+  });
+  expect(dec0.retry).toBe(true);
+  expect(`${switched[0].model.providerID}/${switched[0].model.id}`).toBe("omniroute/gemini/gemini-3-flash-preview");
+
+  // Verify log message matches expected format
+  const logText = fs.readFileSync(path.join(dir, "failover.log"), "utf8");
+  expect(logText).toMatch(/NVIDIA safety-screening outage: cooling 2 route\(s\) for 5 min/);
+
+  // 2. Exhaust the remaining 4 switches on u_2144 (total 5/5)
+  const restModels = [
+    { providerID: "omniroute", id: "gemini/gemini-3-flash-preview" },
+    { providerID: "openrouter", id: "recursive/flint-v1.1:free" },
+    { providerID: "opencode", id: "muse-ember-1.1-free" },
+    { providerID: "opencode", id: "hy4-flash-free" },
+    { providerID: "omniroute", id: "omni-code" },
+  ];
+  for (let i = 0; i < restModels.length; i++) {
+    const dec = { retry: true };
+    await hooks.get("retry")({
+      sessionID: "ses_e2e_bg",
+      agent: "build",
+      attempt: 2,
+      model: restModels[i],
+      error: { status: 429, type: "provider.rate-limit", message: "rate limit" },
+      decision: dec,
+    });
+    if (i < 4) expect(dec.retry).toBe(true);
+    else expect(dec.retry).toBe(false); // 6th attempt hits 5-switch turn limit!
+  }
+  expect(switched.length).toBe(5);
+
+  // 3. Later, a <background-result> synthetic wakeup arrives and the follow-up step fails -> budget resets and recovers!
+  fs.writeFileSync(path.join(dir, ".cooldown_state.json"), "{}");
+  const wakeErr = { status: 503, type: "provider.internal", message: "upstream 503" };
+  ctxMessages = [
+    { type: "user", id: "u_2144", text: "run background agents" },
+    { type: "user", id: "syn_old", synthetic: true, text: "<system-reminder>Seamless continuation...</system-reminder>", metadata: { source: "auto-failover" } },
+    { type: "user", id: "bg_2222", synthetic: true, text: "<background-result task=\"agent-a\" status=\"failed\">failed</background-result>" },
+    {
+      type: "assistant",
+      id: "a_bg_err",
+      agent: "build",
+      finish: "error",
+      model: { providerID: "omniroute", id: "gemini/gemini-3-flash-preview" },
+      error: wakeErr,
+    },
+  ];
+  bus.emit({ type: "session.execution.failed", data: { sessionID: "ses_e2e_bg", error: wakeErr } });
+  await new Promise((r) => setTimeout(r, 50));
+
+  expect(switched.length).toBe(6);
+  expect(synthetics.length).toBe(1);
 });

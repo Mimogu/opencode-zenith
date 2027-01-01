@@ -5,7 +5,7 @@
 **A self-healing, cache-locked, memory-powered engineering harness for [OpenCode](https://opencode.ai) — built to get frontier results without burning your quota.**
 
 [![OpenCode](https://img.shields.io/badge/OpenCode-%E2%89%A5%202.7.0-0ea5e9?style=for-the-badge)](https://opencode.ai)
-[![Tests](https://img.shields.io/badge/Tests-795%20Passing-22c55e?style=for-the-badge)](#-reference-hub-click-to-expand)
+[![Tests](https://img.shields.io/badge/Tests-800%20Passing-22c55e?style=for-the-badge)](#-reference-hub-click-to-expand)
 [![Skills](https://img.shields.io/badge/Skills-291%20Vault-8b5cf6?style=for-the-badge)](docs/skills-catalog.md)
 [![Commands](https://img.shields.io/badge/Commands-48%20Slash-6366f1?style=for-the-badge)](docs/skills-catalog.md#1-slash-commands-command)
 [![Zero-Key Safe](https://img.shields.io/badge/Routing-Zero--Key%20Safe-10b981?style=for-the-badge)](#-daily-recipes)
@@ -19,7 +19,7 @@ Created & Maintained by **[Mimogu](https://github.com/Mimogu)**
 
 | Plugins | Slash Commands | Bundled Skills | Active Agents | Verified Test Suite | Playbook Eval |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| **12** | **48** | **291** *(8 core + 283 vault)* | **23** | **795 passing** *(495 Bun · 35 Node · 265 Py)* | **45 / 45** |
+| **12** | **48** | **291** *(8 core + 283 vault)* | **23** | **800 passing** *(500 Bun · 35 Node · 265 Py)* | **45 / 45** |
 
 ---
 
@@ -219,7 +219,7 @@ No model IDs need to be pinned for these tasks. Zenith selects quick work and ti
 
 Zenith treats positive input or output prices in `ladders.json` as evidence that a route is paid. It cannot see every gateway's billing rules. Without price data, NVIDIA, Explabs and OmniRoute routes can still be classified as free. For a strict spending limit, use provider-side caps and disable unverified providers or list their metered routes in `nonFreeModels`.
 
-Retry and recovery share a limit of three automatic switch attempts per user turn within a running plugin instance. Explicit content rejections stop rather than moving the request to another provider. Helpers check cooldowns and shared OpenCode quota limits before using a configured model.
+Retry and recovery share a limit of five automatic switch attempts per user turn (resetting on `<background-result>` subagent wakeups or after a 2-minute idle gap) within a running plugin instance. NVIDIA NIM safety-screening 503 outages cool all NVIDIA-backed routes together (`nvidia/*`, `omniroute/nvidia/*`, `openrouter/nvidia/*`, min 5 min) so failover skips directly to healthy non-NVIDIA models, while explicit 4xx content rejections stop rather than moving the request to another provider. Helpers check cooldowns and shared OpenCode quota limits before using a configured model.
 
 ---
 
@@ -397,7 +397,7 @@ zenith-cache --days 7           # Prompt-cache hit rates by model
 zenith-usage --days 7           # Rolling token & step totals
 ```
 
-**Repository test suite (795 passing tests: 495 Bun across 38 suites + 35 Node + 265 Python, plus 45/45 playbook eval)** — Run from the repository root. Use `python3 scripts/audit.py` without `--installed` to audit only the checkout. The Linux smoke test and desktop updater tests require Bubblewrap.
+**Repository test suite (800 passing tests: 500 Bun across 38 suites + 35 Node + 265 Python, plus 45/45 playbook eval)** — Run from the repository root. Use `python3 scripts/audit.py` without `--installed` to audit only the checkout. The Linux smoke test and desktop updater tests require Bubblewrap.
 ```bash
 python3 scripts/audit.py --installed
 pyright

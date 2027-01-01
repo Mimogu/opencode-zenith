@@ -192,8 +192,10 @@ test("failover budget spans retries and synthetic continuations, not new user tu
   msgs.push({ type: "synthetic", id: "s1" });
   expect(reserve("a", msgs, "B", "C")).toBe(true);
   expect(reserve("a", msgs, "C", "D")).toBe(true);
-  expect(reserve("a", [], "D", "E")).toBe(false);
-  expect(reserve("a", msgs, "D", "E")).toBe(false);
+  expect(reserve("a", msgs, "D", "E")).toBe(true);
+  expect(reserve("a", msgs, "E", "F")).toBe(true);
+  expect(reserve("a", [], "F", "G")).toBe(false);
+  expect(reserve("a", msgs, "F", "G")).toBe(false);
   expect(reserve("b", msgs, "A", "B")).toBe(true);
   expect(reserve("a", [...msgs, { type: "user", id: "u2" }], "A", "B")).toBe(true);
 });

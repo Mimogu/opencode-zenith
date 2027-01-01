@@ -645,6 +645,9 @@ const EMBEDDED_5XX_RE = /(?:\[5\d\d\]|\b(?:http|status(?:\s*code)?)\s*[:=]?\s*5\
 const SERVICE_UNAVAILABLE_RE = /\b(?:temporarily unavailable|service unavailable|currently unavailable|screening\s+(?:is\s+)?(?:temporarily\s+)?unavailable|service\s+is\s+(?:temporarily\s+)?unavailable|internal\s+server\s+error|bad\s+gateway|gateway\s+timeout)\b/i;
 const INFRA_TRANSPORT_RE = /\b(?:connection\s+reset(?:\s+by\s+peer)?|econnreset|econnrefused|etimedout|epipe|socket\s+hang\s+up|broken\s+pipe|premature\s+close|proxy\s+(?:connection\s+)?(?:reset|timeout|timed?\s*out|error|failed|unreachable|closed)|upstream\s+(?:connection\s+)?(?:reset|timeout|closed))\b/i;
 const EXPLICIT_POLICY_RE = /content[-_ ]?policy|policy[-_ ]?violation|content[-_ ]?filter|input rejected by content safety/i;
+export const NVIDIA_ROUTE_RE = /^(?:omniroute\/)?(?:nvidia\/|openrouter\/nvidia\/)/i;
+export const NVIDIA_SAFETY_OUTAGE_RE = /content safety screening is temporarily unavailable|safety screening.*(?:temporarily )?unavailable/i;
+export const NVIDIA_SAFETY_OUTAGE_COOLDOWN_S = 300;
 
 function isInfraUnavailable(type, text, status = 0) {
   const code = Number(status) || 0;
@@ -658,7 +661,7 @@ function isInfraUnavailable(type, text, status = 0) {
   if (code >= 400 && code < 500 && (EXPLICIT_POLICY_RE.test(t) || EXPLICIT_POLICY_RE.test(s))) {
     return false;
   }
-  return SERVICE_UNAVAILABLE_RE.test(s) || INFRA_TRANSPORT_RE.test(s);
+  return SERVICE_UNAVAILABLE_RE.test(s) || INFRA_TRANSPORT_RE.test(s) || NVIDIA_SAFETY_OUTAGE_RE.test(s);
 }
 
 export function contentRejected(type, text, status = 0) {
@@ -669,13 +672,46 @@ export function contentRejected(type, text, status = 0) {
     /content safety|safety screening|content[-_ ]?policy|policy[-_ ]?violation|content[-_ ]?filter/i.test(String(text || ""));
 }
 
-function userTurnID(messages) {
+function messageText(m) {
+  if (!m || typeof m !== "object") return "";
+  if (typeof m.text === "string") return m.text;
+  if (typeof m.content === "string") return m.content;
+  if (Array.isArray(m.content)) {
+    return m.content
+      .map((p) => (typeof p === "string" ? p : (typeof p?.text === "string" ? p.text : "")))
+      .join("\n");
+  }
+  return "";
+}
+
+function isFailoverContinuationMessage(m, rawText = messageText(m)) {
+  if (!m || typeof m !== "object") return false;
+  if (m.metadata?.source === "auto-failover") return true;
+  const trimmed = String(rawText || "").trimStart();
+  return /^<system-reminder>\s*Seamless continuation/i.test(trimmed) ||
+    (Boolean(m.synthetic) && /Seamless continuation/i.test(trimmed));
+}
+
+function isBackgroundResultWakeup(m, rawText = messageText(m)) {
+  if (!m || typeof m !== "object") return false;
+  if (isFailoverContinuationMessage(m, rawText)) return false;
+  if (m.type === "assistant" || m.role === "assistant") return false;
+  const trimmed = String(rawText || "").trimStart();
+  return trimmed.startsWith("<background-result");
+}
+
+export function userTurnID(messages) {
   if (!Array.isArray(messages) || !messages.length) return undefined;
   let idx = -1;
   let userCount = 0;
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if ((m?.type === "user" || m?.role === "user") && !m.synthetic && m.metadata?.source !== "auto-failover") {
+    if (!m || typeof m !== "object") continue;
+    const rawText = messageText(m);
+    if (isFailoverContinuationMessage(m, rawText)) continue;
+    const isRealUser = (m.type === "user" || m.role === "user") && !m.synthetic;
+    const isBgWakeup = isBackgroundResultWakeup(m, rawText);
+    if (isRealUser || isBgWakeup) {
       idx = i;
       userCount++;
     }
@@ -684,33 +720,48 @@ function userTurnID(messages) {
   const user = messages[idx];
   if (user?.id != null && user.id !== "") return user.id;
   if (user?.time?.created != null) return user.time.created;
-  const rawText = typeof user?.text === "string"
-    ? user.text
-    : typeof user?.content === "string"
-      ? user.content
-      : Array.isArray(user?.content)
-        ? user.content.map((p) => (typeof p?.text === "string" ? p.text : "")).join("\n")
-        : "";
+  const rawText = messageText(user);
   return `turn:${userCount}:${idx}:${rawText.slice(0, 120)}`;
 }
 
+export const DEFAULT_MAX_SWITCHES = 5;
+export const DEFAULT_SWITCH_IDLE_RESET_MS = 120_000;
+
 // Provider attempt counters restart across models and synthetic continuations.
-export function createSwitchBudget(turns = new Map()) {
-  return (sessionID, messages, from, to) => {
+export function createSwitchBudget(turnsOrOpts = new Map(), maybeOpts = {}) {
+  const isMap = turnsOrOpts instanceof Map;
+  const opts = isMap
+    ? (maybeOpts && typeof maybeOpts === "object" ? maybeOpts : {})
+    : (turnsOrOpts && typeof turnsOrOpts === "object" ? turnsOrOpts : {});
+  const turns = isMap ? turnsOrOpts : (opts.turns instanceof Map ? opts.turns : new Map());
+  const maxSwitches = Number.isFinite(Number(opts.maxSwitches)) && Number(opts.maxSwitches) > 0
+    ? Math.floor(Number(opts.maxSwitches))
+    : DEFAULT_MAX_SWITCHES;
+  const idleResetMs = Number.isFinite(Number(opts.idleResetMs)) && Number(opts.idleResetMs) > 0
+    ? Number(opts.idleResetMs)
+    : DEFAULT_SWITCH_IDLE_RESET_MS;
+
+  return (sessionID, messages, from, to, now = Date.now()) => {
+    const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now();
     const id = userTurnID(messages);
     let turn = turns.get(sessionID);
-    if (!turn || (id != null && turn.id != null && id !== turn.id)) {
-      turn = { id, switches: 0, visited: new Set() };
+    const turnChanged = Boolean(turn && id != null && turn.id != null && id !== turn.id);
+    const idleExpired = Boolean(turn && Number.isFinite(turn.lastAt) && (nowMs - turn.lastAt) >= idleResetMs);
+    if (!turn || turnChanged) {
+      turn = { id, switches: 0, visited: new Set(), lastAt: nowMs };
+    } else if (idleExpired) {
+      turn = { id: id ?? turn.id, switches: 0, visited: new Set(), lastAt: nowMs };
     }
     turn.id ??= id;
     capMap(turns, sessionID, turn);
-    if (turn.switches >= 3 || from === to || turn.visited.has(to)) {
-      log(`${sessionID} stopping failover: ${turn.switches >= 3 ? "turn switch limit" : "route already tried"}`);
+    if (turn.switches >= maxSwitches || from === to || turn.visited.has(to)) {
+      log(`${sessionID} stopping failover: ${turn.switches >= maxSwitches ? "turn switch limit" : "route already tried"}`);
       return false;
     }
     turn.visited.add(from);
     turn.visited.add(to);
     turn.switches++;
+    turn.lastAt = nowMs;
     return true;
   };
 }
@@ -1280,6 +1331,26 @@ export function accountLimit(errMsg, models = allKnownModels(), now = new Date()
       }) };
   }
   return null;
+}
+
+export function providerOutageCooldown(currentModel, errText, allModels = allKnownModels([currentModel]), retryAfterSec = 0) {
+  const cur = parseModel(currentModel);
+  if (!cur || !NVIDIA_ROUTE_RE.test(cur)) return null;
+  const text = String(errText || "");
+  if (!NVIDIA_SAFETY_OUTAGE_RE.test(text)) return null;
+  const pool = Array.isArray(allModels) ? [...new Set([...allModels, cur])] : [cur];
+  const models = pool.filter((m) => NVIDIA_ROUTE_RE.test(String(m || "")));
+  const retryS = Number(retryAfterSec);
+  const seconds = Math.max(
+    NVIDIA_SAFETY_OUTAGE_COOLDOWN_S,
+    Number.isFinite(retryS) && retryS > 0 ? Math.ceil(retryS) : 0
+  );
+  return {
+    what: "NVIDIA safety-screening outage",
+    why: "NVIDIA safety-screening outage",
+    seconds,
+    models,
+  };
 }
 
 export function coolAll(models, why, seconds) {
@@ -2414,7 +2485,7 @@ export default {
         const isTimeoutOrStallIdle = status === 408 || errType === "provider.timeout" || TTFB_TIMEOUT_RE.test(errText) ||
           /sse read timed out|stream idle timeout|stream stall timeout|chunk timeout|idle timeout|headers timeout|timed?\s*out|etimedout|UND_ERR_(?:HEADERS|BODY|CONNECT)_TIMEOUT/i.test(errText);
         const isServerFail = status >= 500 || errType === "provider.internal" || errType === "provider.invalid-output" ||
-          EMBEDDED_5XX_RE.test(errText) || SERVICE_UNAVAILABLE_RE.test(errText) ||
+          EMBEDDED_5XX_RE.test(errText) || SERVICE_UNAVAILABLE_RE.test(errText) || NVIDIA_SAFETY_OUTAGE_RE.test(errText) ||
           /combo.*timeout|upstream.*stream.*failed|all targets were skipped/i.test(errText);
         if (!isLimit && !isNoRoute && !isConnRefusedIdle && !isServerFail && !isBlockedIdle && !isAuthErrorIdle && !isEmptyRespIdle && !isTimeoutOrStallIdle) {
           return false;
@@ -2439,10 +2510,15 @@ export default {
           shared.goPausedUntil = Date.now() + 180000;
         }
         const retryAfterS = extractRetryAfterSeconds(error, errText);
-        const acct = isLimit ? accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType, error.retryAfterMs || (retryAfterS ? retryAfterS * 1000 : 0)) : null;
+        const knownIdleModels = allKnownModels([currentModel]);
+        const acct = isLimit ? accountLimit(errText, knownIdleModels, new Date(), currentModel, errType, error.retryAfterMs || (retryAfterS ? retryAfterS * 1000 : 0)) : null;
+        const outage = !acct ? providerOutageCooldown(currentModel, errText, knownIdleModels, retryAfterS) : null;
         if (acct) {
           coolAll(acct.models, "account limit", acct.seconds);
           log(`${acct.what} reached (recovery); cooling ${acct.models.length} route(s) for ${Math.round(acct.seconds / 60)} min`);
+        } else if (outage) {
+          coolAll(outage.models, outage.why, outage.seconds);
+          log(`${outage.what}: cooling ${outage.models.length} route(s) for ${Math.round(outage.seconds / 60)} min`);
         } else if (isPaymentRequiredIdle) {
           const prov = currentModel.split("/")[0];
           const toCool = (prov === "google-ai-plan" || prov === "explabs")
@@ -3111,8 +3187,9 @@ export default {
           const isBlocked = status === 403 || isPaymentRequired || isGeoBlocked || (currentModel.startsWith("opencode-go/") && [401, 402].includes(status)) ||
             /abusive traffic|not available.*network|forbidden/i.test(errText);
           const isComboIssue = /combo.*timeout|upstream.*stream.*failed|maximum.*retry.*limit|production no readiness|all targets were skipped|no compatible targets for chat/i.test(errText);
+          const isProviderOutage = Boolean(providerOutageCooldown(currentModel, errText, [currentModel]));
           const isInternal = status >= 500 || errType === "provider.internal" || errType === "provider.invalid-output" ||
-            EMBEDDED_5XX_RE.test(errText) || SERVICE_UNAVAILABLE_RE.test(errText) ||
+            EMBEDDED_5XX_RE.test(errText) || SERVICE_UNAVAILABLE_RE.test(errText) || isProviderOutage ||
             /internal|failed with http/i.test(errText) || isComboIssue;
           const isTtfbTimeout = TTFB_TIMEOUT_RE.test(errText);
           const isStall = isTtfbTimeout || /sse read timed out|stream idle timeout|stream stall timeout|chunk timeout|idle timeout/i.test(errText);
@@ -3151,7 +3228,7 @@ export default {
             (isConnRefused && !isLocalOmniRefused) ||
             (status === 200 && !isQuota && !isBlocked && !isFreeCap && !isAuthError && !isModelUnavailable && !isContextOverflow && !isTooLargeForModel && !isMediaLimit && !isThoughtSignature && !isEmptyResponse);
 
-          if (attempt < 2 && !isTtfbTimeout && !isEmptyResponse && !isAuthError && (isStall || ((onPaid || onStrong) && isTransientBlip && !isQuota && !isBlocked && !isFreeCap && !isModelUnavailable && !isLocalOmniRefused))) {
+          if (attempt < 2 && !isTtfbTimeout && !isEmptyResponse && !isAuthError && !isProviderOutage && (isStall || ((onPaid || onStrong) && isTransientBlip && !isQuota && !isBlocked && !isFreeCap && !isModelUnavailable && !isLocalOmniRefused))) {
             capMap(sameModelRetries, retryKey, { count: consecutiveSame + 1, paramCount: prevParamRetries, at: nowMs });
             log(`${event.sessionID} ${currentModel} transient ${isStall ? "stall" : "timeout/network blip"} (attempt ${attempt}): retrying the same model once`);
             if (event.decision) { event.decision.retry = true; event.decision.delay = 1000; }
@@ -3225,10 +3302,15 @@ export default {
           if (!shouldFailover) return;
 
           const retryAfterS = extractRetryAfterSeconds(event.error, errText);
-          const acct = accountLimit(errText, allKnownModels([currentModel]), new Date(), currentModel, errType, event.error?.retryAfterMs || (retryAfterS ? retryAfterS * 1000 : 0));
+          const knownRetryModels = allKnownModels([currentModel]);
+          const acct = accountLimit(errText, knownRetryModels, new Date(), currentModel, errType, event.error?.retryAfterMs || (retryAfterS ? retryAfterS * 1000 : 0));
+          const outage = !acct ? providerOutageCooldown(currentModel, errText, knownRetryModels, retryAfterS) : null;
           if (acct) {
             coolAll(acct.models, "account limit", acct.seconds);
             log(`${acct.what} is out for every model (${acct.models.length} routes) for ${Math.round(acct.seconds / 60)} min; skipping them all`);
+          } else if (outage) {
+            coolAll(outage.models, outage.why, outage.seconds);
+            log(`${outage.what}: cooling ${outage.models.length} route(s) for ${Math.round(outage.seconds / 60)} min`);
           } else if (isPaymentRequired) {
             const prov = currentModel.split("/")[0];
             const toCool = (prov === "google-ai-plan" || prov === "explabs")
