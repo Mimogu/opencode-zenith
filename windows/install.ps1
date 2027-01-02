@@ -40,6 +40,7 @@ $ProgressPreference = 'SilentlyContinue'
 $env:PYTHONIOENCODING = 'utf-8'
 $OutputEncoding = [System.Text.Encoding]::UTF8
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 $Here = if ([string]::IsNullOrWhiteSpace($PSScriptRoot)) { (Get-Location).ProviderPath } else { $PSScriptRoot }
 if ([string]::IsNullOrWhiteSpace($Here)) { $Here = $env:TEMP }
 
@@ -52,7 +53,6 @@ if (-not (Test-Path (Join-Path $ConfigSrc 'opencode.json.template'))) {
     $TempZip = Join-Path $env:TEMP "opencode-zenith-$Stamp.zip"
     $TempFolder = Join-Path $env:TEMP "opencode-zenith-$Stamp"
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/Mimogu/opencode-zenith/archive/refs/heads/main.zip" -OutFile $TempZip
         Expand-Archive -Path $TempZip -DestinationPath $TempFolder -Force
         Remove-Item -Force $TempZip -ErrorAction SilentlyContinue
@@ -626,7 +626,7 @@ shell.Run Trim(cmd), 0, False
     Add-UserPath $localBin -Prepend
     if (-not (Have 'browse')) {
         try {
-            & ([scriptblock]::Create((irm https://opencode.ai/browse/install.ps1))) -a opencode --no-wait
+            & ([scriptblock]::Create((Invoke-RestMethod -UseBasicParsing -Uri 'https://opencode.ai/browse/install.ps1'))) -a opencode --no-wait
             Refresh-Path
         } catch {
             Warn "Could not automatically download browse CLI: $_"

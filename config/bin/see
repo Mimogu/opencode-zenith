@@ -719,7 +719,28 @@ def sync_vision_agent(rk: dict) -> str | None:
 
     def mutate(cfg: dict) -> None:
         models = cfg.setdefault("providers", {}).setdefault("omniroute", {}).setdefault("models", {})
-        models.setdefault(best, {"name": f"{best} (vision, auto-added by see --calibrate)"})
+        entry = models.setdefault(
+            best,
+            {
+                "name": f"{best} (vision, auto-added by see --calibrate)",
+                "attachment": True,
+                "modalities": {"input": ["text", "image"], "output": ["text"]},
+            },
+        )
+        if isinstance(entry, dict):
+            if "attachment" not in entry:
+                entry["attachment"] = True
+            mods = entry.get("modalities")
+            if not isinstance(mods, dict):
+                entry["modalities"] = {"input": ["text", "image"], "output": ["text"]}
+            else:
+                inp = mods.get("input")
+                if not isinstance(inp, list):
+                    mods["input"] = ["text", "image"]
+                elif "image" not in inp:
+                    mods["input"] = [*inp, "image"]
+                if not isinstance(mods.get("output"), list):
+                    mods["output"] = ["text"]
 
     oclib.update_config(mutate)
     src = VISION_AGENT.read_text(encoding="utf-8")

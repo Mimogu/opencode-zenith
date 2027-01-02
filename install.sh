@@ -588,7 +588,7 @@ install_opencode_wrapper "opencode-desktop" "desktop" \
   "/opt/opencode-desktop/opencode-desktop"
 
 for f in "${CONFIG_DIR}/lib/"agy_*.py; do
-  [ -f "$f" ] && cp "$f" "${HOME}/.local/lib/" 2>/dev/null || true
+  [ -f "$f" ] && ln -sfnT "$f" "${HOME}/.local/lib/$(basename "$f")" 2>/dev/null || true
 done
 
 if [ "${ZENITH_OFFLINE:-0}" = 1 ]; then

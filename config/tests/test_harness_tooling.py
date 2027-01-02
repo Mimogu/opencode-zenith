@@ -211,6 +211,73 @@ class SeeRoutingGateTest(unittest.TestCase):
             no_omni = {**policy, "providers": ["opencode"]}
             self.assertFalse(see_mod.vision_allowed("gemini/gemini-2.5-flash", calibrate=False, policy=no_omni))
 
+    def test_sync_vision_agent_sets_and_backfills_vision_metadata(self):
+        import time
+
+        see_path = str(CFG / "bin" / "see")
+        loader = importlib.machinery.SourceFileLoader("see_bin_sync_mod", see_path)
+        spec = importlib.util.spec_from_loader("see_bin_sync_mod", loader)
+        assert spec and spec.loader
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp)
+            (cfg / "agents").mkdir(parents=True)
+            vision_agent = cfg / "agents" / "vision.md"
+            vision_agent.write_text("---\nname: vision\nmodel: omniroute/old-model\n---\n", encoding="utf-8")
+            (cfg / "zenith-config.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "routingProfile": "subscription-saver",
+                    "providers": ["opencode", "omniroute"],
+                    "localModels": [],
+                    "excludedModels": [],
+                    "nonFreeModels": [],
+                    "paidModels": [],
+                    "paidActions": [],
+                }),
+                encoding="utf-8",
+            )
+            (cfg / "opencode.json").write_text(
+                json.dumps({
+                    "providers": {
+                        "omniroute": {
+                            "models": {
+                                "auto/vision": {
+                                    "name": "auto/vision (vision, auto-added by see --calibrate)",
+                                    "limit": {"context": 128000},
+                                }
+                            }
+                        }
+                    }
+                }),
+                encoding="utf-8",
+            )
+            now = int(time.time())
+            with patch.dict(os.environ, {"OPENCODE_CONFIG_DIR": str(cfg)}):
+                see_mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(see_mod)
+                with patch.object(see_mod.oclib, "CONFIG_DIR", str(cfg)), \
+                        patch.object(see_mod.oclib, "CONFIG_PATH", str(cfg / "opencode.json")):
+                    # 1) New model entry gets attachment=True and image input modality
+                    rk_new = {"models": {"gemini/gemini-2.5-flash": {"runs": [{"score": 0.95, "latency": 2.0, "at": now}]}}}
+                    best1 = see_mod.sync_vision_agent(rk_new)
+                    self.assertEqual(best1, "gemini/gemini-2.5-flash")
+                    oc1 = json.loads((cfg / "opencode.json").read_text(encoding="utf-8"))
+                    m1 = oc1["providers"]["omniroute"]["models"]["gemini/gemini-2.5-flash"]
+                    self.assertTrue(m1["attachment"])
+                    self.assertEqual(m1["modalities"], {"input": ["text", "image"], "output": ["text"]})
+                    self.assertIn("model: omniroute/gemini/gemini-2.5-flash", vision_agent.read_text(encoding="utf-8"))
+
+                    # 2) Existing legacy auto-added entry without attachment/modalities is backfilled while keeping custom keys
+                    rk_legacy = {"models": {"auto/vision": {"runs": [{"score": 0.99, "latency": 1.5, "at": now}]}}}
+                    best2 = see_mod.sync_vision_agent(rk_legacy)
+                    self.assertEqual(best2, "auto/vision")
+                    oc2 = json.loads((cfg / "opencode.json").read_text(encoding="utf-8"))
+                    m2 = oc2["providers"]["omniroute"]["models"]["auto/vision"]
+                    self.assertTrue(m2["attachment"])
+                    self.assertEqual(m2["modalities"], {"input": ["text", "image"], "output": ["text"]})
+                    self.assertEqual(m2["limit"], {"context": 128000})
+                    self.assertIn("model: omniroute/auto/vision", vision_agent.read_text(encoding="utf-8"))
+
 
 class DeployBundleAndProviderSyncTest(unittest.TestCase):
     def test_copy_bundle_excludes_private_runtime_data_and_preserves_live_user_files(self):

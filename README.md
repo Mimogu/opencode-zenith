@@ -5,7 +5,7 @@
 **A self-healing, cache-locked, memory-powered engineering harness for [OpenCode](https://opencode.ai) — built to get frontier results without burning your quota.**
 
 [![OpenCode](https://img.shields.io/badge/OpenCode-%E2%89%A5%202.7.0-0ea5e9?style=for-the-badge)](https://opencode.ai)
-[![Tests](https://img.shields.io/badge/Tests-800%20Passing-22c55e?style=for-the-badge)](#-reference-hub-click-to-expand)
+[![Tests](https://img.shields.io/badge/Tests-803%20Passing-22c55e?style=for-the-badge)](#-reference-hub-click-to-expand)
 [![Skills](https://img.shields.io/badge/Skills-291%20Vault-8b5cf6?style=for-the-badge)](docs/skills-catalog.md)
 [![Commands](https://img.shields.io/badge/Commands-48%20Slash-6366f1?style=for-the-badge)](docs/skills-catalog.md#1-slash-commands-command)
 [![Zero-Key Safe](https://img.shields.io/badge/Routing-Zero--Key%20Safe-10b981?style=for-the-badge)](#-daily-recipes)
@@ -19,7 +19,7 @@ Created & Maintained by **[Mimogu](https://github.com/Mimogu)**
 
 | Plugins | Slash Commands | Bundled Skills | Active Agents | Verified Test Suite | Playbook Eval |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| **12** | **48** | **291** *(8 core + 283 vault)* | **23** | **800 passing** *(500 Bun · 35 Node · 265 Py)* | **45 / 45** |
+| **12** | **48** | **291** *(8 core + 283 vault)* | **23** | **803 passing** *(500 Bun · 35 Node · 268 Py)* | **45 / 45** |
 
 ---
 
@@ -391,17 +391,17 @@ Disable any individual harness layer without editing files (see [docs/GUIDE.md](
 
 **Read-Only Diagnostic CLIs (Zero Model Calls):**
 ```bash
-zenith-doctor                   # Policy, config, plugins, MCP, and env health check
+zenith-doctor                   # Policy, opencode.json, plugins, runnable MCPs & browse.timeout check
 ~/.config/opencode/oc-status.py # Fast (<1s) live ladders, cooldowns, services, memory & Ollama
 zenith-cache --days 7           # Prompt-cache hit rates by model
 zenith-usage --days 7           # Rolling token & step totals
 ```
 
-**Repository test suite (800 passing tests: 500 Bun across 38 suites + 35 Node + 265 Python, plus 45/45 playbook eval)** — Run from the repository root. Use `python3 scripts/audit.py` without `--installed` to audit only the checkout. The Linux smoke test and desktop updater tests require Bubblewrap.
+**Repository test suite (803 passing tests: 500 Bun across 38 suites + 35 Node + 268 Python, plus 45/45 playbook eval)** — Run from the repository root. Use `python3 scripts/audit.py` without `--installed` to audit only the checkout (including 12/12 Bun plugin export checks, `bash -n`, and PowerShell 5.1 static checks). The Linux smoke test and desktop updater tests require Bubblewrap.
 ```bash
 python3 scripts/audit.py --installed
 pyright
-ruff check config/*.py config/lib/*.py config/scripts/*.py config/tools/*.py config/tests/*.py scripts/*.py
+ruff check config/*.py config/lib/*.py config/scripts/*.py config/tools/*.py config/tests/*.py scripts/*.py config/bin/see
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s config/tests -p 'test_*.py'
 node --test config/tests/failover_cliff.test.mjs config/tests/test_skill_router.mjs
 bun test --timeout 15000 config/tests/*.test.mjs
@@ -429,7 +429,7 @@ scripts/smoke-linux.sh
 
 - **Update:** Re-run `./install.sh` (or `git pull && ./install.sh` on Linux; `windows\install.bat` on Windows). Your API keys (`free-models.env`), `zenith-config.json`, `memory-vault/`, memory database (`l2_memory.db`), custom skills, and your own `opencode.json` providers, models, MCP servers and manually pinned default model (e.g. `google-ai-plan/gemini-4-neon`) are **never overwritten**; legacy `.env.example` flags (`OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_PLAYBOOKS=1`, `6`/`6` pruning) are migrated automatically while preserving `0600` permissions, retired models (`nemotron-3-ultra-550b-a55b`, `step-5-preview`, `laguna-xs-2.1`, `ddgw/*`) are dropped dynamically, and your previous config is backed up automatically.
 - **Uninstall:** Run `./uninstall.sh` (Linux) or `windows\uninstall.bat` (Windows); add `-y` (or `ZENITH_YES=1`) to answer yes to every prompt. Stops timers/services and the on-demand stack, removes `~/.local/bin` symlinks, preserves `~/.agent-vault`, and prompts before removing `~/.config/opencode`. Base runtimes (Git, Python, Node, Bun, OpenCode CLI) stay installed.
-- **Cross-platform launcher & Windows parity:** On Linux, `install.sh` wraps `~/.local/bin/opencode` and `~/.local/bin/opencode-desktop` with a **`uv_cwd` deleted-CWD crash guard** (falling back to `$HOME` if your shell's working directory was deleted while preserving custom wrappers). On Windows, `windows\install.ps1` (strictly PowerShell 5.1 compatible) creates `.cmd` shims in `%USERPROFILE%\.config\opencode\bin` (on your PATH) for `opencode` (with the same deleted-CWD guard and quote-breakout-safe `deploy_bundle.py --print-env` loader rejecting literal `"` values for `cmd.exe` `set`), every `zenith-*` CLI, and every `config/bin/*` tool (`see`, `zenith-doctor`, `oc-skills`, …; bash tools run through Git Bash), runs provider sync / legacy `free-models.env` & Windows User env migration / model alignment even when `-NoOmniRoute` is passed on low-spec laptops, uses the canonical `browse` MCP object timeout (`startup`/`catalog`/`execution`), and applies `Test-RetiredModel` filtering to `omniroute-combos.json`.
+- **Cross-platform launcher & Windows parity:** On Linux, `install.sh` wraps `~/.local/bin/opencode` and `~/.local/bin/opencode-desktop` with a **`uv_cwd` deleted-CWD crash guard** (falling back to `$HOME` if your shell's working directory was deleted while preserving custom wrappers) and symlinks `~/.local/lib/agy_*.py` cleanly into `~/.config/opencode/lib/`. On Windows, `windows\install.ps1` (strictly PowerShell 5.1 compatible, with unconditional startup TLS 1.2 and `-UseBasicParsing` on all web requests) creates `.cmd` shims in `%USERPROFILE%\.config\opencode\bin` (on your PATH) for `opencode` (with the same deleted-CWD guard and quote-breakout-safe `deploy_bundle.py --print-env` loader rejecting literal `"` values for `cmd.exe` `set`), every `zenith-*` CLI, and every `config/bin/*` tool (`see`, `zenith-doctor`, `oc-skills`, …; bash tools run through Git Bash), runs provider sync / legacy `free-models.env` & Windows User env migration / model alignment even when `-NoOmniRoute` is passed on low-spec laptops, uses the canonical `browse` MCP object timeout (`startup`/`catalog`/`execution`), and applies `Test-RetiredModel` filtering to `omniroute-combos.json`.
 
 ---
 

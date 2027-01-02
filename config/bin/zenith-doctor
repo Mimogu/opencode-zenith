@@ -35,21 +35,82 @@ else
 fi
 echo ""
 echo "-- MCP servers --"
-python3 - "${OPENCODE_CONFIG:-$CFG/opencode.json}" 2>/dev/null << 'PYEOF' || echo "  Could not read MCP config"
-import json, sys
+DOCTOR_STATUS=0
+if ! python3 - "${OPENCODE_CONFIG:-$CFG/opencode.json}" << 'PYEOF'
+import json
+import os
+import shutil
+import sys
+
+cfg_path = sys.argv[1]
+if not os.path.isfile(cfg_path):
+    print(f"  MISSING: {cfg_path}")
+    sys.exit(1)
 try:
-    with open(sys.argv[1], encoding="utf-8") as f:
+    with open(cfg_path, encoding="utf-8-sig") as f:
         d = json.load(f)
-    mcp = d.get("mcp", {})
-    servers = mcp.get("servers", mcp) if isinstance(mcp, dict) else {}
-    for name, s in servers.items():
-        if not isinstance(s, dict):
-            continue
-        enabled = bool(s["enabled"]) if "enabled" in s else not bool(s.get("disabled", False))
-        print(f"  {name}: enabled={enabled} type={s.get('type')}")
 except Exception as e:
-    print(f"  Error: {e}")
+    print(f"  ERROR: invalid JSON in {cfg_path}: {e}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(d, dict):
+    print(f"  ERROR: {cfg_path} root must be a JSON object", file=sys.stderr)
+    sys.exit(1)
+
+bad = 0
+mcp = d.get("mcp", {})
+servers = mcp.get("servers", mcp) if isinstance(mcp, dict) else {}
+if not isinstance(servers, dict):
+    print("  ERROR: mcp.servers must be an object", file=sys.stderr)
+    sys.exit(1)
+
+for name, s in servers.items():
+    if not isinstance(s, dict):
+        continue
+    enabled = bool(s["enabled"]) if "enabled" in s else not bool(s.get("disabled", False))
+    stype = s.get("type")
+    print(f"  {name}: enabled={enabled} type={stype}")
+    if name == "browse":
+        timeout = s.get("timeout")
+        ok_timeout = (
+            isinstance(timeout, dict)
+            and all(
+                isinstance(timeout.get(k), int) and not isinstance(timeout.get(k), bool) and timeout[k] > 0
+                for k in ("startup", "catalog", "execution")
+            )
+        )
+        if not ok_timeout:
+            print(
+                f"  ERROR: mcp.servers.browse.timeout must be an object {{startup, catalog, execution}}, got {timeout!r}",
+                file=sys.stderr,
+            )
+            bad += 1
+    if not enabled:
+        continue
+    if stype == "local":
+        cmd = s.get("command")
+        parts = cmd if isinstance(cmd, list) else (str(cmd).split() if cmd else [])
+        exe = str(parts[0]) if parts else ""
+        if not exe:
+            print(f"  ERROR: local MCP {name} has empty command", file=sys.stderr)
+            bad += 1
+        elif os.path.isabs(exe):
+            if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+                print(f"  ERROR: local MCP {name} command not executable: {exe}", file=sys.stderr)
+                bad += 1
+        elif shutil.which(exe) is None:
+            print(f"  ERROR: local MCP {name} command not found in PATH: {exe}", file=sys.stderr)
+            bad += 1
+    elif stype == "remote":
+        url = s.get("url")
+        if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+            print(f"  ERROR: remote MCP {name} has invalid url: {url!r}", file=sys.stderr)
+            bad += 1
+
+sys.exit(1 if bad else 0)
 PYEOF
+then
+  DOCTOR_STATUS=1
+fi
 echo ""
 echo "-- Environment --"
 if [[ -r "$CFG/free-models.env" ]]; then
@@ -71,4 +132,8 @@ for v in OPENCODE_PRUNE_KEEP OPENCODE_PRUNE_CHUNK OPENCODE_NO_SKILL_ROUTER OPENC
   fi
 done
 echo ""
+if [[ "$DOCTOR_STATUS" -ne 0 ]]; then
+  echo "Doctor check FAILED." >&2
+  exit "$DOCTOR_STATUS"
+fi
 echo "Doctor check complete."

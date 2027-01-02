@@ -432,7 +432,7 @@ Zenith expands commands when you send a message. To see suggestions while you ty
 ### Quick Health Checks
 Before changing settings, run Zenith's read-only diagnostics (zero model calls):
 ```bash
-zenith-doctor                    # Checks config, policy, plugins, MCPs, and env
+zenith-doctor                    # Validates opencode.json, policy, plugins, runnable MCPs & browse.timeout
 ~/.config/opencode/oc-status.py  # Fast (<1s) live ladders, cooldowns, services, and memory
 undo-list                        # Lists undo-guard snapshots available for /rewind
 ```
@@ -554,6 +554,6 @@ Launching OpenCode from a shell whose working directory was deleted causes Node/
 
 ### Windows Notes
 - Shims live in `%USERPROFILE%\.config\opencode\bin` (added to your user PATH): `opencode.cmd` / `opencode2.cmd` (with deleted-CWD `uv_cwd` crash guard + `deploy_bundle.py --print-env` loader that rejects literal double quotes `"` alongside `\r`/`\n`/`\x00` to prevent `cmd.exe` `set` quote breakout), `zenith-dream|loop|race|evolve|swarm.cmd`, and one `.cmd` per `config/bin` tool (Python tools run with your Python; bash tools through Git Bash).
-- `windows\install.ps1` (100% PowerShell 5.1 compatible) configures the `browse` MCP server with the canonical object timeout `@{ startup = 60000; catalog = 60000; execution = 600000 }`, strips retired models (`nemotron-3-ultra-550b-a55b`, `step-5-preview`, `laguna-xs-2.1`, `ddgw/*`) from `omniroute-combos.json` via `Test-RetiredModel`, runs direct-provider key setup + `deploy_bundle.py --sync-providers --align-models` even when **`-NoOmniRoute`** is passed on low-spec laptops, and clears stale legacy Windows User env overrides (`OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_PLAYBOOKS=1`, `OPENCODE_PRUNE_KEEP=6`, `OPENCODE_PRUNE_CHUNK=6`, `OPENCODE_SILENT_EVERY=7`) when migrating legacy defaults.
+- `windows\install.ps1` (100% PowerShell 5.1 compatible, enabling TLS 1.2 unconditionally at startup and passing `-UseBasicParsing` on all web requests) configures the `browse` MCP server with the canonical object timeout `@{ startup = 60000; catalog = 60000; execution = 600000 }`, strips retired models (`nemotron-3-ultra-550b-a55b`, `step-5-preview`, `laguna-xs-2.1`, `ddgw/*`) from `omniroute-combos.json` via `Test-RetiredModel`, runs direct-provider key setup + `deploy_bundle.py --sync-providers --align-models` even when **`-NoOmniRoute`** is passed on low-spec laptops, and clears stale legacy Windows User env overrides (`OPENCODE_NO_SKILL_ROUTER=1`, `OPENCODE_NO_PLAYBOOKS=1`, `OPENCODE_PRUNE_KEEP=6`, `OPENCODE_PRUNE_CHUNK=6`, `OPENCODE_SILENT_EVERY=7`) when migrating legacy defaults.
 - Scheduled tasks replace the Linux timers: **OpenCode Model Lab** (daily 04:00), **OpenCode Dream** (every 6 h), **OpenCode Evolve** (Sunday 05:00).
 - `windows\uninstall.bat -y` (or `ZENITH_YES=1`) answers yes to every prompt and also removes the `bin` folder from your PATH.

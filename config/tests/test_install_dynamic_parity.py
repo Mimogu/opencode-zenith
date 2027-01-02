@@ -1,6 +1,7 @@
 """Offline parity and dynamic-resolution tests for deploy_bundle.py, install.sh, and windows/install.ps1."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -384,6 +385,33 @@ class DeployBundleDynamicResolutionTest(unittest.TestCase):
             self.assertEqual(cal["_active"], "custom-embed")
             self.assertEqual(cal["custom-embed"], {"fact_min": 0.72})
 
+    def test_deploy_bundle_preserves_exact_sha256_of_live_ladders_and_calibration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "live"
+            deploy_bundle.copy_bundle(CFG, dst)
+            ladders_path = dst / "ladders.json"
+            cal_path = dst / "memory-calibration.json"
+            self.assertTrue(ladders_path.is_file())
+            self.assertTrue(cal_path.is_file())
+
+            # Inject custom live ranking & calibration while retaining all bundle keys (no retired models)
+            ladders = json.loads(ladders_path.read_text(encoding="utf-8"))
+            ladders.setdefault("categories", {})["build"] = ["nvidia/custom/live-winner"]
+            ladders_path.write_text(json.dumps(ladders, indent=2) + "\n", encoding="utf-8")
+
+            cal = json.loads(cal_path.read_text(encoding="utf-8"))
+            cal["_active"] = "custom-embed"
+            cal["custom-embed"] = {"fact_min": 0.68}
+            cal_path.write_text(json.dumps(cal, indent=2) + "\n", encoding="utf-8")
+
+            ladders_sha = hashlib.sha256(ladders_path.read_bytes()).hexdigest()
+            cal_sha = hashlib.sha256(cal_path.read_bytes()).hexdigest()
+
+            deploy_bundle.copy_bundle(CFG, dst)
+
+            self.assertEqual(hashlib.sha256(ladders_path.read_bytes()).hexdigest(), ladders_sha)
+            self.assertEqual(hashlib.sha256(cal_path.read_bytes()).hexdigest(), cal_sha)
+
     def test_print_env_cli_parses_safely_and_skips_placeholders(self):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = Path(tmp)
@@ -511,6 +539,166 @@ class LinuxInstallWrapperParityTest(unittest.TestCase):
             self.assertEqual(res3.returncode, 0, res3.stderr)
             self.assertEqual(custom_wrapper.read_text(encoding="utf-8"), "#!/bin/sh\necho user-custom\n")
 
+    @unittest.skipIf(os.name == "nt", "POSIX shell execution test for install.sh + uninstall.sh")
+    def test_offline_install_reinstall_doctor_plugins_and_uninstall_e2e(self):
+        install_sh = REPO_ROOT / "install.sh"
+        uninstall_sh = REPO_ROOT / "uninstall.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            fake_sys_bin = root / "sysbin"
+            home.mkdir()
+            fake_sys_bin.mkdir()
+
+            fake_oc = fake_sys_bin / "opencode"
+            fake_oc.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_oc.chmod(0o755)
+
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "PATH": f"{fake_sys_bin}:/usr/bin:/bin",
+                "ZENITH_OFFLINE": "1",
+                "ZENITH_NON_INTERACTIVE": "1",
+            }
+            res1 = subprocess.run(["bash", str(install_sh)], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(res1.returncode, 0, res1.stderr + res1.stdout)
+
+            cfg = home / ".config" / "opencode"
+            local_bin = home / ".local" / "bin"
+            local_lib = home / ".local" / "lib"
+
+            # 1) opencode-stack installed, executable, identical, and bash -n clean
+            stack_bin = local_bin / "opencode-stack"
+            self.assertTrue(stack_bin.is_file() and os.access(stack_bin, os.X_OK))
+            self.assertEqual(stack_bin.read_bytes(), (REPO_ROOT / "scripts" / "opencode-stack").read_bytes())
+            if shutil.which("bash"):
+                bn = subprocess.run(["bash", "-n", str(stack_bin)], capture_output=True, text=True, check=False)
+                self.assertEqual(bn.returncode, 0, bn.stderr)
+
+            # 2) agy_*.py libraries symlinked cleanly into ~/.local/lib/
+            for lib_name in ("agy_keywords.py", "agy_memory_engine.py", "agy_recall.py"):
+                lp = local_lib / lib_name
+                self.assertTrue(lp.is_symlink(), f"Expected symlink for {lp}")
+                self.assertEqual(lp.resolve(), (cfg / "lib" / lib_name).resolve())
+
+            # 3) Generated opencode.json valid JSON with $schema and canonical object browse.timeout
+            oc_data = json.loads((cfg / "opencode.json").read_text(encoding="utf-8"))
+            self.assertEqual(oc_data.get("$schema"), "https://opencode.ai/config.json")
+            self.assertEqual(
+                oc_data["mcp"]["servers"]["browse"]["timeout"],
+                {"startup": 60000, "catalog": 60000, "execution": 600000},
+            )
+
+            # 4) Idempotent re-install preserves exact SHA256 of ladders.json & memory-calibration.json
+            ladders_path = cfg / "ladders.json"
+            cal_path = cfg / "memory-calibration.json"
+            ladders_sha = hashlib.sha256(ladders_path.read_bytes()).hexdigest()
+            cal_sha = hashlib.sha256(cal_path.read_bytes()).hexdigest()
+            res2 = subprocess.run(["bash", str(install_sh)], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(res2.returncode, 0, res2.stderr + res2.stdout)
+            self.assertEqual(hashlib.sha256(ladders_path.read_bytes()).hexdigest(), ladders_sha)
+            self.assertEqual(hashlib.sha256(cal_path.read_bytes()).hexdigest(), cal_sha)
+
+            # 5) All 12 installed plugins import cleanly in Bun with { id, setup }
+            bun_bin = shutil.which("bun")
+            if bun_bin:
+                probe_js = (
+                    "import fs from 'node:fs'; import path from 'node:path';\n"
+                    "const dir = process.argv[1];\n"
+                    "let n = 0;\n"
+                    "for (const name of fs.readdirSync(dir).sort()) {\n"
+                    "  if (name.startsWith('.') || name === 'node_modules' || name === 'package.json') continue;\n"
+                    "  const full = path.join(dir, name);\n"
+                    "  let entry = full;\n"
+                    "  if (fs.statSync(full).isDirectory()) {\n"
+                    "    for (const c of ['index.js', 'index.mjs', 'index.ts']) {\n"
+                    "      if (fs.existsSync(path.join(full, c))) { entry = path.join(full, c); break; }\n"
+                    "    }\n"
+                    "  }\n"
+                    "  const mod = await import(entry);\n"
+                    "  const d = mod?.default;\n"
+                    "  if (!d || typeof d !== 'object' || typeof d.id !== 'string' || !d.id.trim() || typeof d.setup !== 'function') {\n"
+                    "    throw new Error('Bad export for ' + name);\n"
+                    "  }\n"
+                    "  n++;\n"
+                    "}\n"
+                    "if (n < 12) throw new Error('Expected >=12 plugins, got ' + n);\n"
+                )
+                bun_res = subprocess.run(
+                    [bun_bin, "-e", probe_js, str(cfg / "plugins")],
+                    env={**env, "OPENCODE_CONFIG_DIR": str(cfg)},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(bun_res.returncode, 0, bun_res.stderr + bun_res.stdout)
+
+                # 6) zenith-doctor exits 0 on healthy isolated install, and non-zero on broken opencode.json
+                doc_env = {**env, "PATH": f"{os.path.dirname(bun_bin)}:{env['PATH']}"}
+                doc_ok = subprocess.run(
+                    [str(local_bin / "zenith-doctor")],
+                    env=doc_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(doc_ok.returncode, 0, doc_ok.stderr + doc_ok.stdout)
+
+                # audit.py --installed passes with 0 errors against isolated HOME
+                aud_res = subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "scripts" / "audit.py"), "--installed"],
+                    env=doc_env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(aud_res.returncode, 0, aud_res.stderr + aud_res.stdout)
+                self.assertIn("errors: 0", aud_res.stdout)
+
+                # Negative doctor checks: flat int browse.timeout & invalid JSON must fail non-zero
+                saved_oc = (cfg / "opencode.json").read_text(encoding="utf-8")
+                bad_oc = json.loads(saved_oc)
+                bad_oc["mcp"]["servers"]["browse"]["timeout"] = 60000
+                (cfg / "opencode.json").write_text(json.dumps(bad_oc), encoding="utf-8")
+                doc_bad_to = subprocess.run(
+                    [str(local_bin / "zenith-doctor")], env=doc_env, capture_output=True, text=True, check=False
+                )
+                self.assertNotEqual(doc_bad_to.returncode, 0)
+
+                (cfg / "opencode.json").write_text("{broken json", encoding="utf-8")
+                doc_bad_json = subprocess.run(
+                    [str(local_bin / "zenith-doctor")], env=doc_env, capture_output=True, text=True, check=False
+                )
+                self.assertNotEqual(doc_bad_json.returncode, 0)
+                (cfg / "opencode.json").write_text(saved_oc, encoding="utf-8")
+
+            # 7) Uninstall removes managed helpers/wrappers/libs/config while keeping vault + custom user wrapper
+            custom_desktop = local_bin / "opencode-desktop"
+            custom_desktop.write_text("#!/bin/sh\necho custom-user-desktop\n", encoding="utf-8")
+            custom_desktop.chmod(0o755)
+            un_res = subprocess.run(
+                ["bash", str(uninstall_sh), "--yes"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(un_res.returncode, 0, un_res.stderr + un_res.stdout)
+            self.assertFalse(cfg.exists(), "uninstall.sh --yes should remove ~/.config/opencode")
+            self.assertFalse(stack_bin.exists(), "uninstall.sh should remove opencode-stack")
+            self.assertFalse((local_bin / "opencode").exists(), "uninstall.sh should remove managed opencode wrapper")
+            self.assertFalse((local_bin / "zenith-doctor").exists(), "uninstall.sh should remove managed bin symlinks")
+            self.assertFalse((local_bin / "zenith-dream").exists(), "uninstall.sh should remove managed script symlinks")
+            for lib_name in ("agy_keywords.py", "agy_memory_engine.py", "agy_recall.py"):
+                self.assertFalse((local_lib / lib_name).exists(), f"uninstall.sh should remove {lib_name}")
+            self.assertTrue((home / ".agent-vault" / "INDEX.md").is_file(), "uninstall.sh must preserve ~/.agent-vault")
+            self.assertEqual(
+                custom_desktop.read_text(encoding="utf-8"),
+                "#!/bin/sh\necho custom-user-desktop\n",
+                "uninstall.sh must preserve custom non-Zenith wrappers",
+            )
+
 
 class WindowsInstallParityTest(unittest.TestCase):
     def setUp(self):
@@ -542,11 +730,14 @@ class WindowsInstallParityTest(unittest.TestCase):
         self.assertIn("ddgw/*", self.text)
         self.assertIn("-not (Test-RetiredModel", self.text)
 
-    def test_powershell_5_1_compatibility_no_ps7_null_operators(self):
+    def _assert_ps51_safe(self, ps1_path: Path) -> None:
+        text = ps1_path.read_text(encoding="utf-8")
         in_here = None
-        for lineno, line in enumerate(self.text.splitlines(), 1):
-            self.assertNotIn("??", line, f"PS7-only null-coalescing operator `??` on line {lineno}")
-            self.assertNotIn("?.", line, f"PS7-only null-conditional operator `?.` on line {lineno}")
+        depth = 0
+        tls12_top_level = False
+        for lineno, line in enumerate(text.splitlines(), 1):
+            self.assertNotIn("??", line, f"{ps1_path.name}:{lineno}: PS7-only `??`")
+            self.assertNotIn("?.", line, f"{ps1_path.name}:{lineno}: PS7-only `?.`")
             s = line.strip()
             if in_here:
                 if line == in_here:
@@ -562,18 +753,45 @@ class WindowsInstallParityTest(unittest.TestCase):
                 continue
             scrub = re.sub(r"'[^']*'|\"(?:[^\"`]|`.)*\"", '"S"', line)
             scrub = re.sub(r"#.*$", "", scrub)
-            if re.search(r"\bGet-Content\b", scrub):
+            self.assertNotIn("&&", scrub, f"{ps1_path.name}:{lineno}: PS7-only `&&` chain operator")
+            self.assertNotIn("||", scrub, f"{ps1_path.name}:{lineno}: PS7-only `||` chain operator")
+            self.assertIsNone(
+                re.search(r"-AsHashtable\b", scrub, re.IGNORECASE),
+                f"{ps1_path.name}:{lineno}: PS7-only `-AsHashtable`",
+            )
+            self.assertIsNone(
+                re.search(r"-AdditionalChildPath\b", scrub, re.IGNORECASE),
+                f"{ps1_path.name}:{lineno}: PS7-only `-AdditionalChildPath`",
+            )
+            self.assertIsNone(
+                re.search(r"-Encoding\s+utf8NoBOM\b", scrub, re.IGNORECASE),
+                f"{ps1_path.name}:{lineno}: PS7-only `-Encoding utf8NoBOM`",
+            )
+            if re.search(r"\bGet-Content\b", scrub, re.IGNORECASE):
                 self.assertRegex(
                     scrub,
-                    r"-Encoding\s+UTF8\b",
-                    f"PS 5.1 BOM-less UTF-8 hazard: Get-Content missing `-Encoding UTF8` on line {lineno}: {s}",
+                    r"(?i)-Encoding\s+UTF8\b",
+                    f"{ps1_path.name}:{lineno}: Get-Content missing `-Encoding UTF8`: {s}",
                 )
-            if re.search(r"\bInvoke-WebRequest\b", scrub):
+            if re.search(r"\b(?:Invoke-WebRequest|Invoke-RestMethod|irm|iwr)\b", scrub, re.IGNORECASE):
                 self.assertRegex(
                     scrub,
-                    r"-UseBasicParsing\b",
-                    f"PS 5.1 IE-engine hazard: Invoke-WebRequest missing `-UseBasicParsing` on line {lineno}: {s}",
+                    r"(?i)-UseBasicParsing\b",
+                    f"{ps1_path.name}:{lineno}: web request missing `-UseBasicParsing`: {s}",
                 )
+            if depth == 0 and "SecurityProtocol" in scrub and "Tls12" in scrub:
+                tls12_top_level = True
+            depth += scrub.count("{") - scrub.count("}")
+        if ps1_path.name == "install.ps1":
+            self.assertTrue(
+                tls12_top_level,
+                "windows/install.ps1 must enable TLS 1.2 unconditionally at top-level (depth 0)",
+            )
+
+    def test_powershell_5_1_compatibility_no_ps7_null_operators(self):
+        for ps1 in sorted((REPO_ROOT / "windows").glob("*.ps1")):
+            with self.subTest(script=ps1.name):
+                self._assert_ps51_safe(ps1)
         self.assertIn('[Console]::OutputEncoding = [System.Text.Encoding]::UTF8', self.text)
         self.assertIn('$curVal.Trim()', self.text)
         self.assertIn('$uVal.Trim()', self.text)

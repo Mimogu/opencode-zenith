@@ -26,6 +26,14 @@ cfg=$HOME/.config/opencode
 test ! -e "$cfg/free-models.env"
 test ! -e "$cfg/state/reviewer-ranking.json"
 test ! -e "$cfg/node_modules"
+ladders_sha=$(sha256sum "$cfg/ladders.json" | awk '{print $1}')
+cal_sha=$(sha256sum "$cfg/memory-calibration.json" | awk '{print $1}')
+"$root/install.sh"
+test "$(sha256sum "$cfg/ladders.json" | awk '{print $1}')" = "$ladders_sha"
+test "$(sha256sum "$cfg/memory-calibration.json" | awk '{print $1}')" = "$cal_sha"
+test ! -e "$cfg/free-models.env"
+test ! -e "$cfg/node_modules"
+echo "Idempotent re-install: ladders.json and memory-calibration.json SHA256 preserved"
 python3 "$root/scripts/audit.py" --installed
 "$cli" serve --port 17881 >"$HOME/server.log" 2>&1 &
 pid=$!
